@@ -1,0 +1,127 @@
+"""What Wingman remembers: leads, their messages, drafted replies and per-category modes."""
+
+from datetime import datetime
+from typing import Any, Literal, get_args
+
+from sqlalchemy import JSON, Enum, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from wingman_leads.db.base import Base, UTCDateTime, utcnow
+
+Direction = Literal["in", "out"]
+MessageKind = Literal["text", "other"]
+Sender = Literal["lead", "assistant", "owner", "api"]
+DraftStatus = Literal[
+    "pending",
+    "sent",
+    "sent_edited",
+    "auto_sent",
+    "replied_by_owner",
+    "handled_outside",
+    "superseded",
+    "expired",
+]
+CategoryMode = Literal["approval", "auto"]
+
+
+def _choice(literal: Any, name: str) -> Enum:
+    """A string column limited to the literal's values: VARCHAR + CHECK, no native enum."""
+    return Enum(*get_args(literal), name=name, native_enum=False, create_constraint=True)
+
+
+class Lead(Base):
+    """One contact on one channel."""
+
+    __tablename__ = "leads"
+    __table_args__ = (UniqueConstraint("channel", "external_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str] = mapped_column(String(255))
+    display_name: Mapped[str | None] = mapped_column(String(255))
+    # Where the lead came from: "live", "simulator", or an import of past chats.
+    source: Mapped[str] = mapped_column(String(32), default="live")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_inbound_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    draft_due_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
+    # Set while one worker pass is drafting for this lead.
+    draft_claimed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The newest inbound message that has been answered or dealt with. Never moves backwards.
+    resolved_up_to_message_id: Mapped[int | None]
+
+    messages: Mapped[list["Message"]] = relationship(
+        back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"
+    )
+    drafts: Mapped[list["Draft"]] = relationship(
+        back_populates="lead", order_by="Draft.id", cascade="all, delete-orphan"
+    )
+
+
+class Message(Base):
+    """One message in or out. `external_id` is the channel's own message id, stored once."""
+
+    __tablename__ = "messages"
+    # NULLs never collide, so outbound messages without a channel id are not constrained.
+    __table_args__ = (UniqueConstraint("channel", "external_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    channel: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str | None] = mapped_column(String(255))
+    direction: Mapped[Direction] = mapped_column(_choice(Direction, "direction"))
+    kind: Mapped[MessageKind] = mapped_column(_choice(MessageKind, "kind"))
+    body: Mapped[str | None] = mapped_column(Text)
+    sender: Mapped[Sender] = mapped_column(_choice(Sender, "sender"))
+    draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
+    source: Mapped[str] = mapped_column(String(32), default="live")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    lead: Mapped[Lead] = relationship(back_populates="messages")
+
+
+class Draft(Base):
+    """A reply the assistant wrote, with everything needed to trace and measure it later.
+
+    The list fields are plain JSON: assign a new list to change them, don't mutate in place.
+    """
+
+    __tablename__ = "drafts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    status: Mapped[DraftStatus] = mapped_column(
+        _choice(DraftStatus, "status"), default="pending", index=True
+    )
+    categories: Mapped[list[str]] = mapped_column(JSON, default=list)
+    reply: Mapped[str] = mapped_column(Text)
+    # What was actually sent, when the owner edited the reply first.
+    final_text: Mapped[str | None] = mapped_column(Text)
+    citations: Mapped[list[str]] = mapped_column(JSON, default=list)
+    needs_human: Mapped[bool] = mapped_column(default=False)
+    needs_human_reason: Mapped[str] = mapped_column(Text, default="")
+    # Each failure is {"code": ..., "detail": ...}.
+    check_failures: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
+    error: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(String(100))
+    prompt_version: Mapped[str] = mapped_column(String(64))
+    knowledge_version: Mapped[str] = mapped_column(String(64))
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    cache_read_tokens: Mapped[int] = mapped_column(default=0)
+    cache_write_tokens: Mapped[int] = mapped_column(default=0)
+    # The newest inbound message this draft answers.
+    covers_up_to_message_id: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    lead: Mapped[Lead] = relationship(back_populates="drafts")
+
+
+class CategorySetting(Base):
+    """Whether replies in a question category wait for approval or go out automatically."""
+
+    __tablename__ = "category_settings"
+
+    category_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    mode: Mapped[CategoryMode] = mapped_column(_choice(CategoryMode, "mode"), default="approval")
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
