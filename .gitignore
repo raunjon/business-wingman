@@ -6,3 +6,9 @@ __pycache__/
 .ruff_cache/
 *.db
 evals/private/
+
+# Wingman: real data and the live knowledge folder never enter the repo
+data/
+/knowledge/
+.env.*
+!.env.example
