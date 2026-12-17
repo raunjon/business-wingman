@@ -1,0 +1,45 @@
+- id: what-happens
+  question: What actually happens at the event?
+  answer: >-
+    You arrive, the host welcomes you and introduces you to a few people. We play
+    two short group games so conversations start easily, then the rest of the
+    evening is free mingling with food and drinks.
+
+- id: coming-alone
+  question: Can I come alone?
+  answer: >-
+    Yes. Most guests come on their own, and the host makes sure you meet people
+    from the moment you arrive.
+
+- id: bring-a-friend
+  question: Can I bring a friend?
+  answer: >-
+    Yes, as long as your friend is single and books their own ticket.
+
+- id: gender-balance
+  question: What is the gender balance like?
+  answer: >-
+    We keep the guest list roughly balanced between men and women and close
+    bookings for one side when it fills up.
+
+- id: whats-included
+  question: What is included in the ticket?
+  answer: >-
+    Entry, the hosted games, one drink and snacks. Further drinks are at your own
+    cost at the venue's bar.
+
+- id: dress-code
+  question: Is there a dress code?
+  answer: Smart casual. Come as you would for a nice dinner out.
+
+- id: how-to-book
+  question: How do I book?
+  answer: >-
+    Pay through the event's payment link and you are booked. If you'd rather talk
+    first, a team member can call you.
+
+- id: parking
+  question: Is there parking at the venue?
+  answer: >-
+    There is limited street parking nearby. Most guests take a cab or an
+    auto-rickshaw.

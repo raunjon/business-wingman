@@ -1,0 +1,10 @@
+# Basic facts about the business that every reply depends on.
+name: ShopCo Bakes
+timezone: Asia/Kolkata
+currency: INR
+# Ways leads and staff write the currency; prices in replies are checked in any of these.
+currency_symbols: ["₹", "Rs", "Rs.", "INR"]
+# Said once to every new customer, so nobody thinks they are talking to a person.
+bot_disclosure: "Hi! I'm ShopCo Bakes' order assistant. The baker checks every order."
+# Seconds to wait for a customer to finish typing before replying to a burst of messages.
+debounce_seconds: 20

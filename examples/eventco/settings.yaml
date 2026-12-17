@@ -1,0 +1,10 @@
+# Basic facts about the business that every reply depends on.
+name: EventCo
+timezone: Asia/Kolkata
+currency: INR
+# Ways leads and staff write the currency; prices in replies are checked in any of these.
+currency_symbols: ["₹", "Rs", "Rs.", "INR"]
+# Said once to every new lead, so nobody thinks they are talking to a person.
+bot_disclosure: "Hi! I'm EventCo's assistant. A member of our team checks every conversation."
+# Seconds to wait for a lead to finish typing before replying to a burst of messages.
+debounce_seconds: 20
