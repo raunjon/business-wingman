@@ -16,6 +16,8 @@ def isolated_env(monkeypatch, tmp_path):
         "WINGMAN_EFFORT",
         "WINGMAN_MODEL",
         "KNOWLEDGE_DIR",
+        "AUTO_READY_MIN_DECIDED",
+        "AUTO_READY_MIN_UNEDITED_RATE",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -32,6 +34,22 @@ def test_settings_from_env(monkeypatch):
     assert settings.dashboard_password.get_secret_value() == "pw"
     assert settings.simulator_enabled is True
     assert settings.worker_interval_seconds == 2.0
+
+
+def test_auto_ready_thresholds(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
+    monkeypatch.setenv("SESSION_SECRET", "s")
+    settings = get_settings()
+    assert (settings.auto_ready_min_decided, settings.auto_ready_min_unedited_rate) == (20, 0.9)
+
+    monkeypatch.setenv("AUTO_READY_MIN_DECIDED", "30")
+    monkeypatch.setenv("AUTO_READY_MIN_UNEDITED_RATE", "0.95")
+    settings = get_settings()
+    assert (settings.auto_ready_min_decided, settings.auto_ready_min_unedited_rate) == (30, 0.95)
+
+    monkeypatch.setenv("AUTO_READY_MIN_UNEDITED_RATE", "1.5")
+    with pytest.raises(ValidationError, match="auto_ready_min_unedited_rate"):
+        get_settings()
 
 
 def test_settings_requires_password(monkeypatch):
