@@ -1,14 +1,22 @@
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
-from wingman_leads.settings import get_settings
+from wingman_leads.settings import get_knowledge_dir, get_settings
 
 
 @pytest.fixture(autouse=True)
 def isolated_env(monkeypatch, tmp_path):
     """Run each test in an empty folder so a developer's real .env is never read."""
     monkeypatch.chdir(tmp_path)
-    for name in ("DASHBOARD_PASSWORD", "SESSION_SECRET", "WINGMAN_EFFORT", "WINGMAN_MODEL"):
+    for name in (
+        "DASHBOARD_PASSWORD",
+        "SESSION_SECRET",
+        "WINGMAN_EFFORT",
+        "WINGMAN_MODEL",
+        "KNOWLEDGE_DIR",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -46,3 +54,13 @@ def test_settings_reject_unknown_effort(monkeypatch):
 
     with pytest.raises(ValidationError, match="wingman_effort"):
         get_settings()
+
+
+def test_knowledge_dir_needs_no_secrets(monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_DIR", "/srv/knowledge")
+
+    assert get_knowledge_dir() == Path("/srv/knowledge")
+
+
+def test_knowledge_dir_default():
+    assert get_knowledge_dir() == Path("./knowledge")
