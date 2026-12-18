@@ -5,7 +5,7 @@
 
 {% if error %}<p class="error notice" role="alert">{{ error }}</p>{% endif %}
 
-<section class="card stack" aria-labelledby="knowledge-heading">
+<section class="card panel" aria-labelledby="knowledge-heading">
   <h2 id="knowledge-heading">Knowledge</h2>
   <p>Live version <code>{{ knowledge_version }}</code></p>
   {% if reload and reload.ok %}
@@ -23,7 +23,7 @@
   </form>
 </section>
 
-<section class="card stack" aria-labelledby="categories-heading">
+<section class="card panel" aria-labelledby="categories-heading">
   <h2 id="categories-heading">Categories</h2>
   <p class="muted small">
     Decided counts drafts you sent, edited, replied to yourself or handled outside WhatsApp.

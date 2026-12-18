@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse, Response
 
 from wingman_leads.core.automation import category_stats, set_mode
-from wingman_leads.db.base import utcnow
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.web.auth import require_login
 
@@ -26,7 +25,7 @@ def change_mode(request: Request, category_id: str, mode: Annotated[str, Form()]
     deps = request.app.state.deps
     with deps.session_factory() as session:
         try:
-            set_mode(session, category_id, mode, k=deps.holder.current, now=utcnow())
+            set_mode(session, category_id, mode, k=deps.holder.current, now=deps.clock())
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
     return RedirectResponse("/settings", status_code=303)

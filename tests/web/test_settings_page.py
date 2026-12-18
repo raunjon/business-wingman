@@ -6,7 +6,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core import automation
+from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.db.base import Base, make_engine, make_session_factory
 from wingman_leads.db.models import CategorySetting, Draft, Lead
 from wingman_leads.knowledge.holder import KnowledgeHolder
@@ -41,7 +43,7 @@ def session_factory(tmp_path):
 @pytest.fixture
 def client(holder, session_factory) -> TestClient:
     settings = Settings(dashboard_password=PASSWORD, session_secret="test-secret", _env_file=None)
-    deps = AppDeps(settings=settings, holder=holder, session_factory=session_factory)
+    deps = make_deps(settings, holder, session_factory)
     client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
     assert client.post("/login", data={"password": PASSWORD}).status_code == 303
     return client
@@ -77,12 +79,21 @@ def add_decided_drafts(session_factory, category_id: str, *, sent: int, edited: 
         s.commit()
 
 
+def make_deps(settings, holder, session_factory) -> AppDeps:
+    return AppDeps(
+        settings=settings,
+        holder=holder,
+        core=MessagingCore({"simulator": SimulatorChannel()}, lambda: 20),
+        session_factory=session_factory,
+    )
+
+
 # ---------------------------------------------------------------- page
 
 
 def test_settings_requires_login(holder, session_factory):
     settings = Settings(dashboard_password=PASSWORD, session_secret="s", _env_file=None)
-    deps = AppDeps(settings=settings, holder=holder, session_factory=session_factory)
+    deps = make_deps(settings, holder, session_factory)
     anon = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
 
     assert anon.get("/settings").status_code == 303
@@ -123,7 +134,7 @@ def test_badge_uses_configured_thresholds(holder, session_factory):
         auto_ready_min_decided=automation.MIN_DECIDED + 10,
         _env_file=None,
     )
-    deps = AppDeps(settings=settings, holder=holder, session_factory=session_factory)
+    deps = make_deps(settings, holder, session_factory)
     client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
     client.post("/login", data={"password": PASSWORD})
     add_decided_drafts(session_factory, "price", sent=automation.MIN_DECIDED)

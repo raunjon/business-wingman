@@ -118,11 +118,53 @@ input, textarea, select {
 .small { font-size: 0.875rem; }
 .error { color: var(--error); margin: 0; }
 
-h2 { font-size: 1.15rem; margin: 0; }
-.stack { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
-.stack > * { margin: 0; }
+h2 { font-size: 1.1rem; margin: 0 0 0.5rem; }
+
+.queue, .conversation { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+
+.card-link { display: block; color: inherit; text-decoration: none; min-height: var(--tap); }
+
+.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; margin: 0.25rem 0; }
+.tag {
+  font-size: 0.8rem;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.why { margin: 0.25rem 0; padding-left: 1.2rem; color: var(--error); font-size: 0.9rem; }
+
+.draft-text { white-space: pre-wrap; margin: 0.5rem 0; }
+
+.conversation { margin: 1rem 0; }
+.bubble {
+  display: grid;
+  max-width: 85%;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.bubble .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble-out { justify-self: end; background: var(--bg); }
+
+.notice { margin: 1rem 0; }
+.error-box { color: var(--error); border-color: var(--error); margin: 0 0 1rem; }
+
+.back { display: inline-flex; align-items: center; min-height: var(--tap); }
+
+.wide { width: 100%; }
+.stack { display: grid; gap: 0.5rem; margin-top: 0.5rem; }
+section.card { display: grid; gap: 0.5rem; margin-top: 1rem; }
+section.card form { margin: 0; }
+.actions { display: grid; gap: 0.5rem; margin: 1rem 0 2rem; }
+.actions form { margin: 0; }
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+
+/* Settings page */
+.panel > * { margin: 0; }
 .block { display: block; font-weight: 400; }
-.notice { margin-bottom: 1rem; }
 .success { color: var(--accent); font-weight: 600; }
 .error ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
 code { overflow-wrap: anywhere; }
