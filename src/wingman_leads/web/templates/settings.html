@@ -38,6 +38,21 @@
 <section class="card panel" aria-labelledby="knowledge-heading">
   <h2 id="knowledge-heading">Knowledge</h2>
   <p>Live version <code>{{ knowledge_version }}</code> · <a href="/knowledge">View the knowledge base</a></p>
+  {% if offerings %}
+  <p class="muted small" id="offerings-source">
+    Offerings come from the API in <code>offerings_url</code>, fetched again every
+    {{ "%g" | format(refresh_seconds) }} seconds and on Reload. Last checked
+    {{ offerings.checked_at.strftime("%d %b %H:%M:%S UTC") }}.
+  </p>
+  {% if offerings.errors %}
+  <div class="error" role="alert" id="offerings-error">
+    <p><strong>The last offerings fetch failed.</strong> Version {{ knowledge_version }} is still live{% if offerings.from_saved_copy %}, with the offerings saved before the API failed{% endif %}:</p>
+    <ul>
+      {% for problem in offerings.errors %}<li>{{ problem }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  {% endif %}
   {% if reload and reload.ok %}
   <p class="success" role="status">Reloaded: version {{ reload.version }}</p>
   {% elif reload %}

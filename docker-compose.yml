@@ -35,6 +35,8 @@ services:
       KNOWLEDGE_DIR: /app/knowledge
     volumes:
       - ${KNOWLEDGE_DIR:-./examples/eventco}:/app/knowledge:ro
+      # The saved copy of offerings fetched from an offerings_url, kept across restarts.
+      - appdata:/data
     ports:
       - "8000:8000"
     healthcheck:
@@ -46,3 +48,4 @@ services:
 
 volumes:
   pgdata:
+  appdata:

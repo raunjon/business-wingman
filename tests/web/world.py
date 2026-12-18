@@ -63,14 +63,20 @@ def result(**overrides) -> DraftResult:
 class World:
     """The app plus handles on its database, channel and clock, for arranging and asserting."""
 
-    def __init__(self, tmp_path: Path, *, simulator_enabled: bool = True):
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        simulator_enabled: bool = True,
+        holder: KnowledgeHolder | None = None,
+    ):
         engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
         Base.metadata.create_all(engine)
         self.engine = engine
         self.factory = make_session_factory(engine)
         self.channel = RecordingChannel()
         self.core = MessagingCore({"simulator": self.channel}, lambda: DEBOUNCE)
-        self.holder = KnowledgeHolder(EVENTCO)
+        self.holder = holder if holder is not None else KnowledgeHolder(EVENTCO)
         self.clock = Clock(START)
         # The app's drafter: tests queue results on it with `queue_drafts`.
         self.drafter = FakeDrafter([])

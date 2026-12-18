@@ -18,7 +18,7 @@ def check_knowledge(k: Knowledge) -> list[str]:
     problems: list[str] = []
     for file_name, items in (
         ("business.md", k.business),
-        ("offerings.yaml", k.offerings),
+        (k.offerings_source, k.offerings),
         ("faqs.yaml", k.faqs),
         ("policies.md", k.policies),
         ("categories.yaml", k.categories),
@@ -34,14 +34,14 @@ def check_knowledge(k: Knowledge) -> list[str]:
 
     if k.offerings and not any(o.status == "current" for o in k.offerings):
         problems.append(
-            "offerings.yaml: no offering has status 'current', so Wingman has nothing to sell; "
-            "mark the one you are selling now as current"
+            f"{k.offerings_source}: no offering has status 'current', so Wingman has nothing "
+            "to sell; mark the one you are selling now as current"
         )
 
     for offering in k.offerings:
         if offering.payment_link is not None and not offering.payment_link.startswith("https://"):
             problems.append(
-                f"offerings.yaml: '{offering.id}' payment_link must start with https:// "
+                f"{k.offerings_source}: '{offering.id}' payment_link must start with https:// "
                 f"(got '{offering.payment_link}')"
             )
     return problems

@@ -86,6 +86,8 @@ def _render(
             "choice": choice,
             "fake_drafter": deps.settings.drafter == "fake",
             "drafting_saved": request.query_params.get("saved") == "drafting",
+            "offerings": deps.holder.offerings_status,
+            "refresh_seconds": deps.settings.offerings_refresh_seconds,
         },
         status_code=status_code,
     )

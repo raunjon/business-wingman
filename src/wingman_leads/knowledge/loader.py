@@ -2,10 +2,17 @@
 
 Problems are collected across all six files and raised together, so an owner fixing
 the folder sees every mistake at once instead of one per attempt.
+
+When settings.yaml sets ``offerings_url``, the offerings come from that endpoint's JSON
+instead of offerings.yaml (fetching is the caller's job; see ``offerings_api``). They are
+validated by the same model, and the fetched content is part of the knowledge version.
 """
 
 import hashlib
+import json
 import re
+from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +37,11 @@ FILES = (
     "policies.md",
     "categories.yaml",
 )
+OFFERINGS_FILE = "offerings.yaml"
+# How problems with offerings fetched from `offerings_url` are labelled.
+OFFERINGS_API = "offerings API"
+# Reported when offerings_url is set but no body was passed in (the fetch failed).
+NOT_FETCHED = f"{OFFERINGS_API}: no offerings were fetched from offerings_url"
 
 _FIELD_MESSAGES = {
     "missing": "is missing",
@@ -37,21 +49,76 @@ _FIELD_MESSAGES = {
 }
 
 
-def load_knowledge(folder: Path) -> Knowledge:
+@dataclass(frozen=True)
+class FolderFiles:
+    """The knowledge folder's files as read from disk: their bytes, and why any could not be read.
+
+    Kept by the holder, so a periodic offerings refresh rebuilds the knowledge from the files of
+    the live version instead of whatever is on disk mid-edit."""
+
+    folder: Path
+    raw: dict[str, bytes]
+    missing: tuple[str, ...] = ()
+    unreadable: tuple[str, ...] = ()
+
+
+def read_folder(folder: Path) -> FolderFiles:
     folder = Path(folder)
-    errors: list[str] = []
     raw: dict[str, bytes] = {}
+    missing: list[str] = []
+    unreadable: list[str] = []
     for name in FILES:
         try:
             raw[name] = (folder / name).read_bytes()
         except FileNotFoundError:
-            errors.append(f"{name}: file is missing from {folder}")
+            missing.append(name)
         except OSError as exc:
-            errors.append(f"{name}: could not be read ({exc.strerror})")
+            unreadable.append(f"{name}: could not be read ({exc.strerror})")
+    return FolderFiles(folder, raw, tuple(missing), tuple(unreadable))
 
+
+def offerings_url(files: FolderFiles) -> str | None:
+    """The `offerings_url` in settings.yaml, or None if there is none or the file doesn't load."""
+    try:
+        data = yaml.safe_load(files.raw["settings.yaml"].decode("utf-8"))
+    except (KeyError, UnicodeDecodeError, yaml.YAMLError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("offerings_url"):
+        return None
+    try:
+        return BusinessSettings.model_validate(data).offerings_url
+    except ValidationError:
+        return None
+
+
+def load_knowledge(folder: Path, offerings_json: bytes | None = None) -> Knowledge:
+    return build_knowledge(read_folder(folder), offerings_json)
+
+
+def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> Knowledge:
+    """Validate the files, with the offerings taken from `offerings_json` (the body fetched from
+    `offerings_url`) when settings.yaml sets one."""
+    errors: list[str] = list(files.unreadable)
+    raw = files.raw
     settings = _load_settings(raw, errors)
+    from_api = settings is not None and settings.offerings_url is not None
+
+    for name in files.missing:
+        if name == OFFERINGS_FILE and from_api:
+            continue
+        errors.append(f"{name}: file is missing from {files.folder}")
+    if from_api and OFFERINGS_FILE in raw:
+        errors.append(
+            f"{OFFERINGS_FILE}: settings.yaml sets offerings_url, which replaces this file; "
+            "delete one of them"
+        )
+
     business = _load_sections("business.md", raw, errors)
-    offerings = _load_list("offerings.yaml", Offering, raw, errors)
+    if from_api:
+        offerings, offerings_digest = _load_offerings_json(offerings_json, errors)
+    else:
+        offerings = _load_list(OFFERINGS_FILE, Offering, raw, errors)
+        offerings_digest = None
     faqs = _load_list("faqs.yaml", Faq, raw, errors)
     policies = _load_sections("policies.md", raw, errors)
     categories = _load_list("categories.yaml", Category, raw, errors)
@@ -71,17 +138,50 @@ def load_knowledge(folder: Path) -> Knowledge:
         faqs=faqs,
         policies=policies,
         categories=categories,
-        version=_version(raw),
+        version=_version(raw, offerings_digest),
     )
 
 
-def _version(raw: dict[str, bytes]) -> str:
+def _version(raw: dict[str, bytes], offerings_digest: bytes | None) -> str:
     digest = hashlib.sha256()
     for name in FILES:
+        if name not in raw:
+            continue
         content = raw[name]
         digest.update(f"{name}\0{len(content)}\0".encode())
         digest.update(content)
+    if offerings_digest is not None:
+        # The fetched offerings are part of the version, so a draft's version names exactly the
+        # offerings it was checked against. Hashed in a canonical form: a response that differs
+        # only in spacing or key order is the same version.
+        digest.update(f"{OFFERINGS_API}\0{len(offerings_digest)}\0".encode())
+        digest.update(offerings_digest)
     return digest.hexdigest()[:12]
+
+
+def _load_offerings_json(
+    body: bytes | None, errors: list[str]
+) -> tuple[list[Offering], bytes | None]:
+    if body is None:
+        errors.append(NOT_FETCHED)
+        return [], None
+    try:
+        # Prices stay exact: 1499.99 is read as a Decimal, never a float.
+        data = json.loads(body.decode("utf-8"), parse_float=Decimal)
+    except UnicodeDecodeError:
+        errors.append(f"{OFFERINGS_API}: the response is not UTF-8 text")
+        return [], None
+    except json.JSONDecodeError as exc:
+        errors.append(
+            f"{OFFERINGS_API}: the response is not valid JSON "
+            f"(line {exc.lineno}, column {exc.colno}: {exc.msg})"
+        )
+        return [], None
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), default=str).encode()
+    if not isinstance(data, list):
+        errors.append(f"{OFFERINGS_API}: should be a JSON list of offerings, [{{...}}, ...]")
+        return [], canonical
+    return _validate_entries(OFFERINGS_API, Offering, data, errors, "a JSON object"), canonical
 
 
 def _parse_yaml(name: str, raw: dict[str, bytes], errors: list[str]) -> tuple[bool, Any]:
@@ -142,13 +242,19 @@ def _load_list[M: BaseModel](
         errors.append(f"{name}: should be a list of entries, each starting with '- '")
         return []
 
+    return _validate_entries(name, model, data, errors, "a set of 'field: value' lines")
+
+
+def _validate_entries[M: BaseModel](
+    name: str, model: type[M], data: list[Any], errors: list[str], shape: str
+) -> list[M]:
     items: list[M] = []
     for position, entry in enumerate(data, start=1):
         label = f"entry {position}"
         if isinstance(entry, dict) and "id" in entry:
             label += f" (id '{entry['id']}')"
         if not isinstance(entry, dict):
-            errors.append(f"{name}: {label} should be a set of 'field: value' lines")
+            errors.append(f"{name}: {label} should be {shape}")
             continue
         try:
             items.append(model.model_validate(entry))

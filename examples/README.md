@@ -18,4 +18,6 @@ Each folder has the same six files:
 
 In the Markdown files each `## ` heading starts a section the assistant can cite.
 
+Instead of `offerings.yaml`, a business can serve its offerings from its own system as JSON by setting `offerings_url` in `settings.yaml`. [`api/eventco-offerings.json`](api/eventco-offerings.json) is what eventco's endpoint would return: the same offerings, as a JSON list with the same fields. To try it locally, delete `offerings.yaml` from a copy of `eventco`, serve that file (for example `python -m http.server 8080` in `examples/api`) and set `offerings_url: http://localhost:8080/eventco-offerings.json`.
+
 To try one, point `KNOWLEDGE_DIR` at it in `.env`, e.g. `KNOWLEDGE_DIR=./examples/eventco`.

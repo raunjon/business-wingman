@@ -1,5 +1,5 @@
 # Wingman: `wingman serve` on port 8000. Knowledge is read from /app/knowledge (the eventco example until a
-# folder is mounted over it); SQLite data, when used, lives in /data.
+# folder is mounted over it); SQLite data, when used, and the saved copy of API offerings live in /data.
 FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /usr/local/bin/uv
@@ -27,7 +27,8 @@ USER wingman
 
 ENV PATH=/app/.venv/bin:$PATH \
     KNOWLEDGE_DIR=/app/knowledge \
-    DATABASE_URL=sqlite:////data/wingman.db
+    DATABASE_URL=sqlite:////data/wingman.db \
+    OFFERINGS_SAVED_COPY=/data/offerings.json
 
 EXPOSE 8000
 CMD ["wingman", "serve"]

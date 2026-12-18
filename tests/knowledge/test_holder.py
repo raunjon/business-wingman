@@ -127,14 +127,14 @@ def test_readers_are_not_blocked_by_a_slow_reload(folder: Path, monkeypatch):
     previous = holder.current
     loading = threading.Event()
     release = threading.Event()
-    real_load = holder_module.load_knowledge
+    real_build = holder_module.build_knowledge
 
-    def slow_load(path: Path):
+    def slow_build(files, offerings_json):
         loading.set()
         assert release.wait(5)
-        return real_load(path)
+        return real_build(files, offerings_json)
 
-    monkeypatch.setattr(holder_module, "load_knowledge", slow_load)
+    monkeypatch.setattr(holder_module, "build_knowledge", slow_build)
     _edit_faq_answer(folder)
     reloader = threading.Thread(target=holder.reload)
     reloader.start()

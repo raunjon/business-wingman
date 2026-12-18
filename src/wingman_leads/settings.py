@@ -25,6 +25,8 @@ class KnowledgeSettings(BaseSettings):
     model_config = _ENV
 
     knowledge_dir: Path = Path("./knowledge")
+    # Sent as a bearer token when settings.yaml sets offerings_url.
+    offerings_api_token: SecretStr | None = None
 
 
 class Settings(DatabaseSettings, KnowledgeSettings):
@@ -48,6 +50,10 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     public_base_url: str = "http://localhost:8000"
     simulator_enabled: bool = True
     worker_interval_seconds: float = 2.0
+    # With offerings_url in settings.yaml: how often the offerings are fetched again, and where
+    # the last accepted copy is kept for a start while the API is down.
+    offerings_refresh_seconds: float = Field(default=300, gt=0)
+    offerings_saved_copy: Path = Path("./data/offerings.json")
 
     # When a category is offered for automatic sending: at least this many drafts decided by
     # the owner, and at least this share of them sent unedited.

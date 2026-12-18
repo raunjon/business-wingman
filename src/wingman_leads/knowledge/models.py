@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -22,6 +23,10 @@ _URL = re.compile(r"https?://(?:[^\s<>()\[\]\"']|\([^\s<>()\[\]\"']*\))+")
 _PHONE = re.compile(r"(?<!\d)\+?\(?\d(?:(?:[ \t-]?\(|\)[ \t-]?|[ \t-])?\d){7,14}(?!\d)")
 
 
+# Hosts an offerings_url may reach over plain http, for development.
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -33,6 +38,28 @@ class BusinessSettings(_Model):
     currency_symbols: list[str]
     bot_disclosure: str
     debounce_seconds: int = 20
+    # Where the offerings come from instead of offerings.yaml: an endpoint returning them as JSON.
+    offerings_url: str | None = None
+
+    @field_validator("offerings_url")
+    @classmethod
+    def _safe_offerings_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        try:
+            parts = urlsplit(value)
+            host = parts.hostname
+        except ValueError:
+            host = None
+            parts = None
+        if parts is not None and host and parts.scheme == "https":
+            return value
+        if parts is not None and parts.scheme == "http" and host in LOCAL_HOSTS:
+            return value
+        raise ValueError(
+            f"'{value}' must start with https:// (http:// is allowed only for localhost)"
+        )
 
     @field_validator("timezone")
     @classmethod
@@ -90,6 +117,11 @@ class Knowledge(_Model):
     policies: list[Section]
     categories: list[Category]
     version: str
+
+    @property
+    def offerings_source(self) -> str:
+        """Where the offerings came from, as problems about them name it."""
+        return "offerings API" if self.settings.offerings_url else "offerings.yaml"
 
     def _entries(self) -> dict[str, Entry]:
         entries: dict[str, Entry] = {}

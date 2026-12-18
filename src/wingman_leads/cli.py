@@ -11,11 +11,11 @@ from pydantic import ValidationError
 from wingman_leads import __version__
 from wingman_leads.db.migrate import upgrade_to_head
 from wingman_leads.knowledge.check import check_knowledge
-from wingman_leads.knowledge.holder import KnowledgeHolder
-from wingman_leads.knowledge.loader import load_knowledge
+from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, offerings_url, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
-from wingman_leads.settings import get_knowledge_dir, get_settings
-from wingman_leads.web.app import build_deps, create_app
+from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError, api_token
+from wingman_leads.settings import KnowledgeSettings, get_settings
+from wingman_leads.web.app import build_deps, create_app, make_holder
 
 app = typer.Typer(help="Wingman: an AI that works your WhatsApp leads.", no_args_is_help=True)
 
@@ -38,15 +38,27 @@ def check(
         typer.Argument(help="Knowledge folder to check. Default: KNOWLEDGE_DIR."),
     ] = None,
 ) -> None:
-    """Check a knowledge folder. Prints OK <version> and exits 0, or lists problems and exits 1."""
-    folder = folder if folder is not None else get_knowledge_dir()
+    """Check a knowledge folder. Prints OK <version> and exits 0, or lists problems and exits 1.
+    If settings.yaml sets offerings_url, the offerings are fetched from it and checked too."""
+    knowledge_settings = KnowledgeSettings()
+    folder = folder if folder is not None else knowledge_settings.knowledge_dir
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
 
+    files = read_folder(folder)
+    url = offerings_url(files)
+    body = None
+    fetch_problems: list[str] = []
+    if url is not None:
+        try:
+            body = OfferingsApi(token=api_token(knowledge_settings.offerings_api_token)).fetch(url)
+        except OfferingsFetchError as exc:
+            fetch_problems = [str(exc)]
     try:
-        knowledge = load_knowledge(folder)
+        knowledge = build_knowledge(files, body)
     except KnowledgeError as exc:
-        _fail(folder, exc.errors)
+        # After a failed fetch, the fetch's own line says why there are no offerings.
+        _fail(folder, fetch_problems + [e for e in exc.errors if e != NOT_FETCHED])
 
     problems = check_knowledge(knowledge)
     if problems:
@@ -73,7 +85,7 @@ def serve(
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
     try:
-        holder = KnowledgeHolder(folder)
+        holder = make_holder(settings)
     except KnowledgeError as exc:
         _fail(folder, exc.errors)
 

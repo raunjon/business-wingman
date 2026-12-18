@@ -25,6 +25,9 @@ server (fake drafter by default) and serve `wingman serve` on port 8000, with `/
 survives redeploys. Each deploy runs `wingman check` on it first and leaves the running container alone if that
 fails. To change it, replace the files and press **Reload** on the Settings page (or
 `docker restart wingman-wingman`). Previews always use the example knowledge built into their image.
+If its `settings.yaml` sets `offerings_url`, the offerings are fetched from that API (with `OFFERINGS_API_TOKEN`
+from `.env`) on start, on Reload and every five minutes, and the deploy check fetches them too; the last
+accepted copy is kept on master's data volume.
 
 ```
 cd /var/www/docker/wingman

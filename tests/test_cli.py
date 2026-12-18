@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 from wingman_leads import __version__
 from wingman_leads.cli import app
 from wingman_leads.knowledge.loader import load_knowledge
+from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -16,7 +17,13 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 def isolated_env(monkeypatch, tmp_path):
     """Run in an empty folder with no settings, so a developer's .env is never read."""
     monkeypatch.chdir(tmp_path)
-    for name in ("KNOWLEDGE_DIR", "DASHBOARD_PASSWORD", "SESSION_SECRET"):
+    for name in (
+        "KNOWLEDGE_DIR",
+        "DASHBOARD_PASSWORD",
+        "SESSION_SECRET",
+        "OFFERINGS_API_TOKEN",
+        "OFFERINGS_SAVED_COPY",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -173,3 +180,109 @@ def test_serve_keeps_http_request_urls_out_of_the_logs(serve_env, monkeypatch):
     assert result.exit_code == 0, result.output
     assert logging.getLogger("wingman_leads.core.worker").isEnabledFor(logging.INFO)
     assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+
+
+# ---------------------------------------------------------------- offerings from an API (BW-26)
+
+OFFERINGS_URL = "https://shop.example.com/api/offerings"
+SAMPLE = (EXAMPLES / "api" / "eventco-offerings.json").read_bytes()
+
+
+def api_folder(tmp_path: Path) -> Path:
+    folder = tmp_path / "api-eventco"
+    shutil.copytree(EXAMPLES / "eventco", folder)
+    (folder / "offerings.yaml").unlink()
+    with (folder / "settings.yaml").open("a") as f:
+        f.write(f"offerings_url: {OFFERINGS_URL}\n")
+    return folder
+
+
+@pytest.fixture
+def fetched(monkeypatch):
+    """Replace the HTTP fetch: records (url, token) and returns `answer`, or raises it."""
+    calls = []
+    state = {"answer": SAMPLE}
+
+    def fetch(self, url):
+        calls.append((url, self._token))
+        if isinstance(state["answer"], Exception):
+            raise state["answer"]
+        return state["answer"]
+
+    monkeypatch.setattr(OfferingsApi, "fetch", fetch)
+    return calls, state
+
+
+def test_check_fetches_offerings_from_the_url(tmp_path: Path, fetched, monkeypatch):
+    calls, _ = fetched
+    monkeypatch.setenv("OFFERINGS_API_TOKEN", "tok")
+
+    result = CliRunner().invoke(app, ["check", str(api_folder(tmp_path))])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("OK ")
+    assert calls == [(OFFERINGS_URL, "tok")]
+
+
+def test_check_fails_with_url_and_offerings_yaml(tmp_path: Path, fetched):
+    folder = api_folder(tmp_path)
+    shutil.copy(EXAMPLES / "eventco" / "offerings.yaml", folder / "offerings.yaml")
+
+    result = CliRunner().invoke(app, ["check", str(folder)])
+
+    assert result.exit_code == 1
+    assert "offerings.yaml" in result.output and "offerings_url" in result.output
+
+
+def test_check_reports_a_failed_fetch(tmp_path: Path, fetched):
+    _, state = fetched
+    state["answer"] = OfferingsFetchError("offerings API: answered HTTP 500 (expected 200)")
+
+    result = CliRunner().invoke(app, ["check", str(api_folder(tmp_path))])
+
+    assert result.exit_code == 1
+    assert "1 problem in" in result.output
+    assert "answered HTTP 500" in result.output
+
+
+def test_check_reports_bad_api_offerings(tmp_path: Path, fetched):
+    _, state = fetched
+    state["answer"] = b'[{"id": "ev1", "name": "x", "status": "sold out"}]'
+
+    result = CliRunner().invoke(app, ["check", str(api_folder(tmp_path))])
+
+    assert result.exit_code == 1
+    assert "offerings API: entry 1 (id 'ev1'), field 'status'" in result.output
+
+
+def test_serve_refuses_with_the_api_down_and_no_saved_copy(
+    serve_env, monkeypatch, tmp_path: Path, fetched
+):
+    _, calls = serve_env
+    _, state = fetched
+    state["answer"] = OfferingsFetchError("offerings API: could not be reached (ConnectError)")
+    monkeypatch.setenv("KNOWLEDGE_DIR", str(api_folder(tmp_path)))
+    monkeypatch.setenv("OFFERINGS_SAVED_COPY", str(tmp_path / "data" / "offerings.json"))
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 1
+    assert "could not be reached" in result.output and "no saved copy" in result.output
+    assert calls == []
+
+
+def test_serve_starts_from_the_saved_copy_with_the_api_down(
+    serve_env, monkeypatch, tmp_path: Path, fetched
+):
+    _, calls = serve_env
+    _, state = fetched
+    monkeypatch.setenv("KNOWLEDGE_DIR", str(api_folder(tmp_path)))
+    monkeypatch.setenv("OFFERINGS_SAVED_COPY", str(tmp_path / "data" / "offerings.json"))
+    assert CliRunner().invoke(app, ["serve"]).exit_code == 0  # saves the copy
+    first_version = calls[0][0].state.deps.holder.current.version
+    state["answer"] = OfferingsFetchError("offerings API: could not be reached (ConnectError)")
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 0, result.output
+    assert calls[1][0].state.deps.holder.current.version == first_version
