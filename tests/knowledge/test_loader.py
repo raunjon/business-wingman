@@ -216,3 +216,34 @@ def test_phone_numbers_are_kept_apart(eventco_copy: Path):
 
     assert {"9820012345", "9876543210", "9811122233", "9822233344", "02226401234"} <= phones
     assert not any(len(p) > 15 for p in phones)
+
+
+def _with_faq_answer(folder: Path, answer: str) -> Path:
+    path = folder / "faqs.yaml"
+    quoted = answer.replace("'", "''")
+    path.write_text(path.read_text() + f"\n- id: extra\n  question: Extra?\n  answer: '{quoted}'\n")
+    return folder
+
+
+def test_country_code_before_parenthesised_area_code(eventco_copy: Path):
+    k = load_knowledge(
+        _with_faq_answer(eventco_copy, "Call +1 (415) 555-2671 or +44 (20) 7946 0958.")
+    )
+
+    assert {"14155552671", "442079460958"} <= k.known_phones()
+    assert "4155552671" not in k.known_phones()
+
+
+def test_urls_keep_balanced_parentheses(eventco_copy: Path):
+    k = load_knowledge(
+        _with_faq_answer(
+            eventco_copy,
+            "See https://en.wikipedia.org/wiki/Mumbai_(city), "
+            "(or https://example.com/a) and [map](https://example.com/map).",
+        )
+    )
+
+    urls = k.known_urls()
+    assert "https://en.wikipedia.org/wiki/Mumbai_(city)" in urls
+    assert "https://example.com/a" in urls
+    assert "https://example.com/map" in urls

@@ -12,10 +12,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-_URL = re.compile(r"https?://[^\s<>()\[\]\"']+")
-# 8 to 15 digits (the E.164 maximum), with at most one space, dash or ")" between
-# digits. Newlines never join, so numbers listed on separate lines stay separate.
-_PHONE = re.compile(r"(?<!\d)\+?\(?\d(?:(?:[ \t-]|\)[ \t]?)?\d){7,14}(?!\d)")
+# A URL may contain balanced parentheses (Mumbai_(city)); an unbalanced ")" ends it,
+# so "(see https://example.com/a)" and "[map](https://example.com/map)" stay clean.
+_URL = re.compile(r"https?://(?:[^\s<>()\[\]\"']|\([^\s<>()\[\]\"']*\))+")
+# 8 to 15 digits (the E.164 maximum). Between two digits there may be one space,
+# tab or dash, optionally followed by "(" (as in "+1 (415)"), or a ")" with an
+# optional separator after it. Newlines never join, so numbers listed on separate
+# lines stay separate.
+_PHONE = re.compile(r"(?<!\d)\+?\(?\d(?:(?:[ \t-]?\(|\)[ \t-]?|[ \t-])?\d){7,14}(?!\d)")
 
 
 class _Model(BaseModel):
