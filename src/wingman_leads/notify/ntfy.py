@@ -1,7 +1,7 @@
 """Phone notifications through ntfy (https://ntfy.sh or a self-hosted server)."""
 
 import logging
-from email.header import Header
+from base64 import b64encode
 
 import httpx
 
@@ -31,7 +31,11 @@ class NtfyNotifier:
 
 
 def _header_value(text: str) -> str:
-    """HTTP headers are ASCII; ntfy decodes RFC 2047 encoded words for anything else."""
-    if text.isascii():
+    """HTTP headers are ASCII; ntfy decodes RFC 2047 encoded words for anything else.
+
+    One encoded word on one line: email-style folding (what `email.header.Header` does for long
+    values) puts a newline in the value, which HTTP clients refuse to send.
+    """
+    if text.isascii() and "\n" not in text and "\r" not in text:
         return text
-    return Header(text, "utf-8").encode()
+    return f"=?utf-8?b?{b64encode(text.encode()).decode()}?="

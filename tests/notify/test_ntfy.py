@@ -1,4 +1,5 @@
 import logging
+from email.header import decode_header
 
 import httpx
 import pytest
@@ -87,3 +88,19 @@ def test_make_notifier_uses_ntfy_only_when_configured(url, topic, kind):
     notifier = make_notifier(url, topic, httpx.Client())
 
     assert isinstance(notifier, kind)
+
+
+def test_long_non_ascii_title_is_one_header_line():
+    requests = []
+    notifier = NtfyNotifier("https://ntfy.example.com", "t", recording_client(requests))
+    title = "Café notification needs approval ✓ " * 4
+
+    notifier.notify(title, "b", "https://w.example.com/leads/1")
+
+    value = requests[0].headers["Title"]
+    assert "\n" not in value and "\r" not in value
+    decoded = "".join(
+        part.decode(charset) if isinstance(part, bytes) else part
+        for part, charset in decode_header(value)
+    )
+    assert decoded == title
