@@ -6,12 +6,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core import automation
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.db.base import Base, make_engine, make_session_factory
 from wingman_leads.db.models import CategorySetting, Draft, Lead
 from wingman_leads.knowledge.holder import KnowledgeHolder
+from wingman_leads.notify.base import NullNotifier
 from wingman_leads.settings import Settings
 from wingman_leads.web.app import AppDeps, create_app
 
@@ -85,6 +87,8 @@ def make_deps(settings, holder, session_factory) -> AppDeps:
         holder=holder,
         core=MessagingCore({"simulator": SimulatorChannel()}, lambda: 20),
         session_factory=session_factory,
+        drafter=FakeDrafter([]),
+        notifier=NullNotifier(),
     )
 
 

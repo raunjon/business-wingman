@@ -220,3 +220,31 @@ def test_lock_reads_lead_committed_by_another_session(core, tmp_path, now):
         assert lead.last_inbound_at == now + timedelta(seconds=30)
         assert lead.draft_due_at == now + timedelta(seconds=30 + DEBOUNCE)
     engine.dispose()
+
+
+def test_source_marks_a_new_lead_and_its_messages(session, now):
+    core = MessagingCore({"simulator": SimulatorChannel()}, lambda: 20)
+    first = core.receive_inbound(
+        session,
+        channel="simulator",
+        external_lead_id="sim-1",
+        external_message_id="s1",
+        kind="text",
+        body="hi",
+        received_at=now,
+        source="simulator",
+    )
+    # A later message can't relabel an existing lead.
+    core.receive_inbound(
+        session,
+        channel="simulator",
+        external_lead_id="sim-1",
+        external_message_id="s2",
+        kind="text",
+        body="again",
+        received_at=now,
+    )
+
+    lead = session.get(Lead, first.lead_id)
+    assert lead.source == "simulator"
+    assert {m.source for m in lead.messages} == {"simulator"}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Simulator · Wingman{% endblock %}
+{% block content %}
+<h1>Simulator</h1>
+<p class="muted small">Play a lead. Messages go through Wingman exactly as a real chat's would,
+  and are marked as simulator data.</p>
+
+{% if leads %}
+<nav class="tags" aria-label="Simulator leads">
+  {% for l in leads %}
+  <a class="tag{% if l.id == picked %} tag-on{% endif %}" href="/simulator?lead={{ l.id }}">{{ l.name }}</a>
+  {% endfor %}
+  <a class="tag" href="/simulator">+ New lead</a>
+</nav>
+{% endif %}
+
+{% if picked %}
+<ol class="conversation" id="sim-chat"
+    hx-get="/simulator/{{ picked }}/messages" hx-trigger="every 2s" hx-swap="innerHTML">
+  {% include "_sim_messages.html" %}
+</ol>
+{% endif %}
+
+<form method="post" action="/simulator/send" class="card stack"
+      hx-post="/simulator/send" hx-target="#sim-chat" hx-swap="innerHTML"
+      {% if not picked %}hx-disable{% endif %}
+      hx-on::after-request="if (event.detail.successful) this.querySelector('[name=text]').value = ''">
+  {% if picked %}
+  <input type="hidden" name="lead_name" value="{{ picked_name }}">
+  <p class="small muted">Writing as <strong>{{ picked_name }}</strong></p>
+  {% else %}
+  <label for="lead_name">Lead name</label>
+  <input id="lead_name" name="lead_name" required placeholder="e.g. Asha Rao">
+  {% endif %}
+  <label for="text">Message</label>
+  <textarea id="text" name="text" rows="3" placeholder="How much is the next event?"></textarea>
+  <button type="submit" class="button wide" name="kind" value="text">Send</button>
+  <button type="submit" class="button button-quiet wide" name="kind" value="other"
+          formnovalidate>Send a photo</button>
+</form>
+
+<form method="post" action="/simulator/run-due" class="actions" hx-post="/simulator/run-due" hx-swap="none">
+  <input type="hidden" name="lead" value="{{ picked or '' }}">
+  <button type="submit" class="button button-quiet wide">Run due now (skip the wait)</button>
+  <p class="small muted">Drafts are written a few seconds after the lead's last message.
+    This writes them now. Approve them in the <a href="/">queue</a>.</p>
+</form>
+{% endblock %}
