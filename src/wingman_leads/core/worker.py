@@ -17,9 +17,12 @@ No database lock is held while the model is called. Logs carry lead and draft id
 """
 
 import logging
+import threading
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
@@ -34,6 +37,9 @@ from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import CategorySetting, Draft, Lead, Message
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.notify.base import Notifier
+
+if TYPE_CHECKING:
+    from wingman_leads.web.app import AppDeps
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +63,55 @@ class _Work:
     covers_up_to_message_id: int
     history: list[HistoryItem]
     non_text: bool
+
+
+class WorkerThread(threading.Thread):
+    """Runs `process_due` every `interval` seconds in the background until `stop()`.
+
+    A pass that fails is logged (error type and stack only, never the error's message, which
+    could quote a lead's text or number) and the next pass runs as usual.
+    """
+
+    def __init__(self, deps: "AppDeps", interval: float):
+        super().__init__(name="wingman-worker", daemon=True)
+        self._deps = deps
+        self._interval = interval
+        self._stopping = threading.Event()
+
+    def run(self) -> None:
+        log.info("worker started, a pass every %ss", self._interval)
+        while not self._stopping.is_set():
+            self.run_once(now=self._deps.clock())
+            self._stopping.wait(self._interval)
+        log.info("worker stopped")
+
+    def stop(self, timeout: float = 5) -> None:
+        """Ask the loop to end and wait for the pass in progress, if any, to finish."""
+        self._stopping.set()
+        if self.is_alive():
+            self.join(timeout)
+            if self.is_alive():
+                log.warning("worker still busy after %ss; leaving it to exit", timeout)
+
+    def run_once(self, now: datetime) -> list[int]:
+        """One pass over the leads due at `now`. Never raises."""
+        deps = self._deps
+        try:
+            with deps.session_factory() as session:
+                return process_due(
+                    session,
+                    now=now,
+                    knowledge=deps.holder.current,
+                    drafter=deps.drafter,
+                    core=deps.core,
+                    notifier=deps.notifier,
+                    base_url=deps.settings.public_base_url,
+                    clock=deps.clock,
+                )
+        except Exception as error:
+            stack = "".join(traceback.format_tb(error.__traceback__))
+            log.error("worker pass failed: %s\n%s", type(error).__name__, stack)
+            return []
 
 
 def process_due(

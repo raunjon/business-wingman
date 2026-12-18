@@ -31,6 +31,9 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     wingman_model: str = "claude-opus-5-5"
     wingman_effort: Literal["low", "medium", "high"] = "medium"
     drafter: Literal["claude", "fake"] = "claude"
+    # Read here so a key kept only in `.env` reaches the client; unset, the SDK finds its own
+    # credentials (an exported ANTHROPIC_API_KEY or other SDK authentication).
+    anthropic_api_key: SecretStr | None = None
 
     dashboard_password: SecretStr
     session_secret: SecretStr

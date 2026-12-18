@@ -46,3 +46,23 @@ jobs:
       - run: uv run alembic upgrade head
       - run: uv run alembic check
       - run: uv run alembic downgrade base
+
+  # The quick start on a clean machine: `docker compose up` with .env.example reaches the login page.
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Write .env from the example
+        run: |
+          cp .env.example .env
+          sed -i 's/^DASHBOARD_PASSWORD=.*/DASHBOARD_PASSWORD=ci-password/; s/^SESSION_SECRET=.*/SESSION_SECRET=ci-secret/; s/^DRAFTER=.*/DRAFTER=fake/' .env
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Login page and health
+        run: |
+          curl -fsS http://localhost:8000/login | grep -qi password
+          curl -fsS http://localhost:8000/healthz
+      - name: Logs
+        if: always()
+        run: docker compose logs app
+      - run: docker compose down -v
+        if: always()

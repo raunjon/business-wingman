@@ -1,4 +1,9 @@
-# Postgres for local development. The app service arrives with the Dockerfile (BW-23).
+# `docker compose up --build`: Postgres 16 plus Wingman at http://localhost:8000.
+#
+# Settings come from .env (copy .env.example; DASHBOARD_PASSWORD and SESSION_SECRET are required, and the app
+# exits naming whichever is missing). KNOWLEDGE_DIR there names the folder on this machine that is
+# mounted into the app read-only; without one, the eventco example is used. `docker compose up db` alone gives
+# local development a Postgres on port 5432.
 services:
   db:
     image: postgres:16
@@ -15,6 +20,29 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # These replace .env's values: inside the container the database is `db` and the knowledge is mounted.
+      DATABASE_URL: postgresql+psycopg://wingman:wingman@db/wingman
+      KNOWLEDGE_DIR: /app/knowledge
+    volumes:
+      - ${KNOWLEDGE_DIR:-./examples/eventco}:/app/knowledge:ro
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
 
 volumes:
   pgdata:

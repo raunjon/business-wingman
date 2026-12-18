@@ -2,6 +2,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, inspect
 from typer.testing import CliRunner
 
 from wingman_leads import __version__
@@ -84,3 +85,91 @@ def test_check_missing_folder():
 
     assert result.exit_code == 1
     assert "no-such-folder" in result.output and "not a folder" in result.output
+
+
+@pytest.fixture
+def serve_env(monkeypatch, tmp_path: Path):
+    """Everything `wingman serve` needs, on a SQLite file; uvicorn is replaced by a recorder."""
+    db_file = tmp_path / "data" / "wingman.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("KNOWLEDGE_DIR", str(EXAMPLES / "eventco"))
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
+    monkeypatch.setenv("SESSION_SECRET", "secret")
+    monkeypatch.setenv("DRAFTER", "fake")
+    calls = []
+    monkeypatch.setattr(
+        "wingman_leads.cli.uvicorn.run",
+        lambda app, **kwargs: calls.append((app, kwargs)),
+    )
+    return db_file, calls
+
+
+def test_serve_migrates_and_starts_the_app(serve_env):
+    db_file, calls = serve_env
+
+    result = CliRunner().invoke(app, ["serve", "--port", "8123"])
+
+    assert result.exit_code == 0, result.output
+    assert {"leads", "messages", "drafts", "category_settings"} <= tables(db_file)
+    ((web_app, kwargs),) = calls
+    assert kwargs["host"] == "0.0.0.0" and kwargs["port"] == 8123
+    assert web_app.state.deps.holder.current.version == load_knowledge(EXAMPLES / "eventco").version
+
+
+def test_serve_refuses_broken_knowledge(serve_env, monkeypatch, tmp_path: Path):
+    db_file, calls = serve_env
+    folder = tmp_path / "broken"
+    shutil.copytree(EXAMPLES / "eventco", folder)
+    (folder / "faqs.yaml").unlink()
+    monkeypatch.setenv("KNOWLEDGE_DIR", str(folder))
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 1
+    assert "faqs.yaml" in result.output
+    assert calls == []
+    assert not db_file.exists()  # nothing migrated either
+
+
+def test_serve_refuses_missing_knowledge_folder(serve_env, monkeypatch, tmp_path: Path):
+    _, calls = serve_env
+    monkeypatch.setenv("KNOWLEDGE_DIR", str(tmp_path / "nowhere"))
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 1
+    assert "not a folder" in result.output
+    assert calls == []
+
+
+def test_serve_refuses_missing_settings(serve_env, monkeypatch):
+    _, calls = serve_env
+    monkeypatch.delenv("DASHBOARD_PASSWORD")
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 1
+    assert "DASHBOARD_PASSWORD" in result.output
+    assert calls == []
+
+
+def tables(db_file: Path) -> set[str]:
+    engine = create_engine(f"sqlite:///{db_file}")
+    names = set(inspect(engine).get_table_names())
+    engine.dispose()
+    return names
+
+
+def test_serve_keeps_http_request_urls_out_of_the_logs(serve_env, monkeypatch):
+    # httpx logs every request URL at INFO, and the ntfy URL carries the secret topic.
+    import logging
+
+    for name in ("httpx", "httpcore", "wingman_leads"):
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
+    monkeypatch.setattr(logging.getLogger(), "level", logging.WARNING)
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 0, result.output
+    assert logging.getLogger("wingman_leads.core.worker").isEnabledFor(logging.INFO)
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)

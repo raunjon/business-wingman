@@ -1,0 +1,33 @@
+# Wingman: `wingman serve` on port 8000. Knowledge is read from /app/knowledge (the eventco example until a
+# folder is mounted over it); SQLite data, when used, lives in /data.
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /usr/local/bin/uv
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Dependencies first, so code changes don't reinstall them.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+
+COPY README.md LICENSE ./
+COPY src ./src
+RUN uv sync --locked --no-dev
+
+COPY examples/eventco ./knowledge
+
+RUN useradd --system --uid 10001 --home-dir /app wingman \
+    && mkdir /data && chown wingman /data
+USER wingman
+
+ENV PATH=/app/.venv/bin:$PATH \
+    KNOWLEDGE_DIR=/app/knowledge \
+    DATABASE_URL=sqlite:////data/wingman.db
+
+EXPOSE 8000
+CMD ["wingman", "serve"]

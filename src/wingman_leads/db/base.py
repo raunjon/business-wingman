@@ -64,7 +64,9 @@ def _ensure_sqlite_folder(url: str) -> None:
 
 def make_engine(url: str) -> Engine:
     _ensure_sqlite_folder(url)
-    engine = create_engine(url)
+    # Errors never quote the statement's values: they can be a lead's message or phone number,
+    # and errors end up in the logs.
+    engine = create_engine(url, hide_parameters=True)
     if engine.dialect.name == "sqlite":
         # SQLite ignores foreign keys unless asked, per connection.
         @event.listens_for(engine, "connect")
