@@ -1,0 +1,148 @@
+"""What a business tells Wingman about itself, as validated objects.
+
+Every entry a reply can cite has an id of the form ``<kind>:<id>``: ``business:about-us``,
+``offering:ev1``, ``faq:parking``, ``policy:refunds``.
+"""
+
+import re
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, ConfigDict, field_validator
+
+# A URL may contain balanced parentheses (Mumbai_(city)); an unbalanced ")" ends it,
+# so "(see https://example.com/a)" and "[map](https://example.com/map)" stay clean.
+_URL = re.compile(r"https?://(?:[^\s<>()\[\]\"']|\([^\s<>()\[\]\"']*\))+")
+# 8 to 15 digits (the E.164 maximum). Between two digits there may be one space,
+# tab or dash, optionally followed by "(" (as in "+1 (415)"), or a ")" with an
+# optional separator after it. Newlines never join, so numbers listed on separate
+# lines stay separate.
+_PHONE = re.compile(r"(?<!\d)\+?\(?\d(?:(?:[ \t-]?\(|\)[ \t-]?|[ \t-])?\d){7,14}(?!\d)")
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class BusinessSettings(_Model):
+    name: str
+    timezone: str
+    currency: str
+    currency_symbols: list[str]
+    bot_disclosure: str
+    debounce_seconds: int = 20
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(
+                f"'{value}' is not a known timezone; use a name like 'Asia/Kolkata'"
+            ) from None
+        return value
+
+    @property
+    def zone(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+
+class Offering(_Model):
+    id: str
+    name: str
+    status: Literal["current", "upcoming", "past"]
+    starts_at: datetime | None = None
+    location: str | None = None
+    price: Decimal | None = None
+    payment_link: str | None = None
+    details: str = ""
+
+
+class Faq(_Model):
+    id: str
+    question: str
+    answer: str
+
+
+class Section(_Model):
+    id: str
+    title: str
+    body: str
+
+
+class Category(_Model):
+    id: str
+    description: str
+    sensitive: bool = False
+
+
+Entry = Offering | Faq | Section
+
+
+class Knowledge(_Model):
+    settings: BusinessSettings
+    business: list[Section]
+    offerings: list[Offering]
+    faqs: list[Faq]
+    policies: list[Section]
+    categories: list[Category]
+    version: str
+
+    def _entries(self) -> dict[str, Entry]:
+        entries: dict[str, Entry] = {}
+        for kind, items in (
+            ("business", self.business),
+            ("offering", self.offerings),
+            ("faq", self.faqs),
+            ("policy", self.policies),
+        ):
+            for item in items:
+                entries[f"{kind}:{item.id}"] = item
+        return entries
+
+    def entry_ids(self) -> set[str]:
+        return set(self._entries())
+
+    def entry(self, entry_id: str) -> Entry | None:
+        return self._entries().get(entry_id)
+
+    def category(self, category_id: str) -> Category | None:
+        return next((c for c in self.categories if c.id == category_id), None)
+
+    def _texts(self) -> list[str]:
+        texts: list[str] = [self.settings.bot_disclosure]
+        for section in self.business + self.policies:
+            texts += [section.title, section.body]
+        for offering in self.offerings:
+            texts += [offering.name, offering.location or "", offering.details]
+            texts.append(offering.payment_link or "")
+        for faq in self.faqs:
+            texts += [faq.question, faq.answer]
+        return texts
+
+    def known_urls(self) -> set[str]:
+        urls: set[str] = set()
+        for text in self._texts():
+            urls.update(match.rstrip(".,;:!?") for match in _URL.findall(text))
+        return urls
+
+    def known_phones(self) -> set[str]:
+        """Phone numbers anywhere in the knowledge, as digits only."""
+        phones: set[str] = set()
+        for text in self._texts():
+            for match in _PHONE.findall(_URL.sub(" ", text)):
+                phones.add(re.sub(r"\D", "", match))
+        return phones
+
+
+class KnowledgeError(Exception):
+    """Everything wrong with a knowledge folder, one plain-language line per problem."""
+
+    def __init__(self, errors: list[str]):
+        self.errors = errors
+        super().__init__(
+            "Problems in the knowledge folder:\n" + "\n".join(f"- {e}" for e in errors)
+        )
