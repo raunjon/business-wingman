@@ -158,3 +158,18 @@ def tables(db_file: Path) -> set[str]:
     names = set(inspect(engine).get_table_names())
     engine.dispose()
     return names
+
+
+def test_serve_keeps_http_request_urls_out_of_the_logs(serve_env, monkeypatch):
+    # httpx logs every request URL at INFO, and the ntfy URL carries the secret topic.
+    import logging
+
+    for name in ("httpx", "httpcore", "wingman_leads"):
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
+    monkeypatch.setattr(logging.getLogger(), "level", logging.WARNING)
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 0, result.output
+    assert logging.getLogger("wingman_leads.core.worker").isEnabledFor(logging.INFO)
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)

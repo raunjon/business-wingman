@@ -61,7 +61,7 @@ def serve(
 ) -> None:
     """Run Wingman: check the knowledge, migrate the database, then serve the dashboard and run
     the background worker. Refuses to start if the knowledge folder has problems."""
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
+    _configure_logging()
     try:
         settings = get_settings()
     except ValidationError as exc:
@@ -80,6 +80,14 @@ def serve(
     upgrade_to_head(settings.database_url)
     typer.echo(f"Knowledge {holder.current.version}; database migrated. Serving on {host}:{port}")
     uvicorn.run(create_app(build_deps(settings, holder)), host=host, port=port)
+
+
+def _configure_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
+    logging.getLogger("wingman_leads").setLevel(logging.INFO)
+    # httpx logs every request URL at INFO; the ntfy URL carries the topic, which is a secret.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def _fail(folder: Path, problems: list[str]) -> None:
