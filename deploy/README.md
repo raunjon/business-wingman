@@ -1,0 +1,42 @@
+# Staging and PR previews
+
+Wingman runs on the staging server (10.0.0.135), apart from the rwlabs stack:
+
+| What | URL | Built by |
+| --- | --- | --- |
+| master | https://wingman.ranwinlabs.com | `.github/workflows/deploy-staging.yml`, on every push to master |
+| each open PR | https://bw-&lt;n&gt;.ranwinlabs.com (`pr-<n>` if the branch has no BW number) | `.github/workflows/preview.yml`; removed when the PR closes |
+
+Both are skipped until the branch has a `Dockerfile` (BW-23). Each container gets its own SQLite database on a
+Docker volume: a preview's is deleted with it, master's survives redeploys. All of them read one `.env` on the
+server (fake drafter by default) and serve `wingman serve` on port 8000, with `/healthz` as the health check.
+
+## On the server
+
+```
+/var/www/docker/wingman/
+├── preview.sh     copy of deploy/preview.sh
+└── .env           from deploy/preview.env.example (chmod 600)
+~/actions-runners/wingman/   self-hosted runner for raunjon/business-wingman, label wingman-staging
+```
+
+```
+cd /var/www/docker/wingman
+./preview.sh list
+./preview.sh down bw-23
+docker logs --tail=50 wingman-bw-23
+```
+
+After changing `deploy/preview.sh`, copy it to the server:
+`scp deploy/preview.sh raunak@10.0.0.135:/var/www/docker/wingman/preview.sh`.
+
+Routing reuses the rwlabs staging Traefik (the Cloudflare tunnel sends `*.ranwinlabs.com` to it): the containers
+join the `rwlabs-staging_default` network and carry `traefik.*` labels. Nothing else of rwlabs is shared.
+
+## Security: this repo is public
+
+The runner has the Docker socket, which is root on the staging server, and a pull request's workflow runs the
+PR's own copy of the workflow files. The workflows skip fork PRs, but a fork can edit that check away, so the real
+guard is the repo setting **Actions > General > Approval for running fork pull request workflows: Require approval
+for all external contributors**. Never approve a fork's run without reading everything under `.github/` and
+`deploy/` in it, and never use this runner from a `pull_request_target` workflow.

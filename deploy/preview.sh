@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# Wingman on the staging server (10.0.0.135): a preview per pull request at https://<key>.ranwinlabs.com, and master
+# at https://wingman.ranwinlabs.com. Installed at /var/www/docker/wingman/preview.sh (see deploy/README.md).
+#
+#   ./preview.sh up <branch> <source-dir> [--pr <n>] [--sha <sha>] [--open-prs "<n> <n>" [--open-prs-as-of <epoch>]]
+#   ./preview.sh staging <source-dir> [--sha <sha>]   # (re)deploy master at wingman.ranwinlabs.com, data kept
+#   ./preview.sh down <key|branch> [--pr <n>]          # e.g. bw-23, or the branch (only if it still owns the slot)
+#   ./preview.sh list
+#   ./preview.sh prune [--max-age-days 7] [--open-prs "<n> <n>" [--open-prs-as-of <epoch>]]
+#   ./preview.sh key <branch> [--pr <n>]               # print the preview key for a branch
+#   ./preview.sh --dry-run ...                         # print what would run, change nothing
+#
+# Usually run by the preview and deploy-staging workflows on the wingman runner.
+#
+# Routing borrows the rwlabs staging stack's Traefik: the Cloudflare tunnel sends *.ranwinlabs.com to it, and it
+# routes any container on its network that carries traefik.* labels. Nothing else of rwlabs is shared.
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+DOMAIN=ranwinlabs.com
+NETWORK=rwlabs-staging_default
+TRAEFIK_CONTAINER=rwlabs-staging-traefik-1
+ENV_FILE=$PWD/.env                 # DASHBOARD_PASSWORD, SESSION_SECRET, DRAFTER, ... shared by every container
+APP_PORT=8000                      # `wingman serve` default
+HEALTH_PATH=/healthz
+STAGING_KEY=wingman
+MAX_PREVIEWS=5
+MAX_AGE_DAYS=7
+LABEL=wingman.preview
+LOCK_FILE="${TMPDIR:-/tmp}/wingman-deploy.lock"
+HEALTH_TRIES=${PREVIEW_HEALTH_TRIES:-40}
+HEALTH_SLEEP=${PREVIEW_HEALTH_SLEEP:-3}
+
+usage() {
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' | sed '1s/^/Usage: /'
+  exit "${1:-0}"
+}
+
+dry_run=false
+
+# Echoes to stderr so the line still shows when the command's own output is discarded.
+run() {
+  echo "+ $*" >&2
+  $dry_run || "$@"
+}
+
+die() { echo "$*" >&2; exit 1; }
+
+# BW-23-dockerfile -> bw-23 (the first BW-<n> that starts a word; leading zeros dropped). A branch without a ticket
+# number falls back to its PR: pr-<n>.
+key_for() {
+  local branch=$1 pr=${2:-} match
+  match=$(printf '%s' "$branch" | grep -oiE '(^|[^a-z0-9])bw-[0-9]+' | head -n 1 | grep -oiE 'bw-[0-9]+' || true)
+  if [ -n "$match" ]; then
+    echo "bw-$((10#${match#*-}))"
+  elif [ -n "$pr" ]; then
+    echo "pr-$pr"
+  else
+    die "Branch '$branch' has no BW-<number> in its name and no PR was given; previews are keyed by ticket or PR."
+  fi
+}
+
+container_for() { echo "wingman-$1"; }
+image_for() { echo "wingman/app:$1"; }
+volume_for() { echo "wingman-$1-data"; }
+url_for() { echo "https://$1.$DOMAIN"; }
+
+# One line per existing preview container (not staging): key|branch|pr|built-at.
+previews() {
+  docker ps -a --filter "label=$LABEL.key" --format \
+    "{{.Label \"$LABEL.key\"}}|{{.Label \"$LABEL.branch\"}}|{{.Label \"$LABEL.pr\"}}|{{.Label \"$LABEL.built-at\"}}"
+}
+
+cmd_list() {
+  local now key branch pr built
+  now=$(date +%s)
+  printf '%-10s %-45s %-5s %-6s %s\n' KEY BRANCH PR AGE URL
+  previews | while IFS='|' read -r key branch pr built; do
+    [ -n "$key" ] || continue
+    printf '%-10s %-45s %-5s %-6s %s\n' "$key" "$branch" "${pr:--}" "$(( (now - ${built:-$now}) / 3600 ))h" "$(url_for "$key")"
+  done
+  if docker ps -a --format '{{.Names}}' | grep -qx "$(container_for "$STAGING_KEY")"; then
+    printf '%-10s %-45s %-5s %-6s %s\n' "$STAGING_KEY" master - - "$(url_for "$STAGING_KEY")"
+  fi
+}
+
+slot() { previews | awk -F'|' -v k="$1" '$1 == k' | head -n 1; }
+
+# One build or removal at a time.
+take_lock() {
+  $dry_run && return 0
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    echo "==> Another wingman deploy or preview is running; waiting for it to finish"
+    flock 9
+  fi
+}
+
+remove_preview() {
+  echo "==> Removing $1 ($(url_for "$1"))"
+  run docker rm -f "$(container_for "$1")" >/dev/null
+  run docker volume rm "$(volume_for "$1")" >/dev/null 2>&1 || true
+  run docker image rm "$(image_for "$1")" >/dev/null 2>&1 || true
+}
+
+# Remove previews older than $1 days and, when $2 is "yes", PR previews whose PR isn't in the open list $3. $4 is
+# when that list was taken (epoch, or empty): a preview built after it may belong to a PR the list missed.
+prune_previews() {
+  local max_days=$1 check_prs=$2 open_prs=$3 as_of=${4:-} now key branch pr built reason
+  now=$(date +%s)
+  previews | while IFS='|' read -r key branch pr built; do
+    [ -n "$key" ] || continue
+    reason=""
+    if [ "$check_prs" = yes ] && [ -n "$pr" ] && { [ -z "$as_of" ] || [ "${built:-0}" -le "$as_of" ]; }; then
+      case " $open_prs " in *" $pr "*) ;; *) reason="PR #$pr is closed" ;; esac
+    fi
+    if [ -z "$reason" ] && [ $(( now - ${built:-$now} )) -gt $(( max_days * 86400 )) ]; then
+      reason="not rebuilt in $max_days days"
+    fi
+    if [ -n "$reason" ]; then
+      echo "    $key ($branch): $reason"
+      remove_preview "$key"
+    fi
+  done
+}
+
+# Waits until Traefik answers $HEALTH_PATH for Host $1, which proves the container is up and routed.
+wait_healthy() {
+  local host=$1 try
+  # 127.0.0.1, not localhost: busybox wget may pick ::1.
+  for try in $(seq 1 "$HEALTH_TRIES"); do
+    if docker exec "$TRAEFIK_CONTAINER" wget -qO- --header "Host: $host" "http://127.0.0.1$HEALTH_PATH" >/dev/null 2>&1; then
+      return 0
+    fi
+    [ "$try" -lt "$HEALTH_TRIES" ] && sleep "$HEALTH_SLEEP"
+  done
+  return 1
+}
+
+# Build $source_dir as $key and (re)start its container. Extra `docker run` labels come after the arguments.
+build_and_run() {
+  local key=$1 source_dir=$2
+  shift 2
+  local labels=("$@")
+  local container image host volume
+  container=$(container_for "$key")
+  image=$(image_for "$key")
+  volume=$(volume_for "$key")
+  host="$key.$DOMAIN"
+
+  [ -f "$source_dir/Dockerfile" ] || die "$source_dir has no Dockerfile; nothing to deploy."
+  [ -f "$ENV_FILE" ] || die "Missing $ENV_FILE (copy deploy/preview.env.example there and fill it in)."
+
+  echo "==> Building $image from $source_dir"
+  run docker build "${labels[@]}" -t "$image" "$source_dir"
+
+  echo "==> Starting $container"
+  run docker rm -f "$container" >/dev/null 2>&1 || true
+  run docker run -d --name "$container" --network "$NETWORK" --restart unless-stopped \
+    --env-file "$ENV_FILE" \
+    -e "DATABASE_URL=sqlite:////data/wingman.db" \
+    -e "PUBLIC_BASE_URL=https://$host" \
+    -v "$volume:/data" \
+    "${labels[@]}" \
+    --label "traefik.enable=true" \
+    --label "traefik.http.routers.wingman-$key.rule=Host(\`$host\`)" \
+    --label "traefik.http.routers.wingman-$key.entrypoints=web" \
+    --label "traefik.http.services.wingman-$key.loadbalancer.server.port=$APP_PORT" \
+    "$image" >/dev/null
+
+  if ! $dry_run; then
+    echo "==> Waiting for $HEALTH_PATH through Traefik"
+    if ! wait_healthy "$host"; then
+      echo "    $key is not healthy. Logs: docker logs --tail=50 $container" >&2
+      exit 1
+    fi
+  fi
+  echo "==> Ready"
+  url_for "$key"
+}
+
+cmd_up() {
+  local branch="" source_dir="" pr="" sha="" open_prs="" check_prs=no as_of=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pr) [ $# -ge 2 ] || usage 1; pr=$2; shift 2 ;;
+      --sha) [ $# -ge 2 ] || usage 1; sha=$2; shift 2 ;;
+      --open-prs) [ $# -ge 2 ] || usage 1; open_prs=$2; check_prs=yes; shift 2 ;;
+      --open-prs-as-of) [ $# -ge 2 ] || usage 1; as_of=$2; shift 2 ;;
+      -*) echo "Unknown option: $1" >&2; usage 1 ;;
+      *) if [ -z "$branch" ]; then branch=$1; elif [ -z "$source_dir" ]; then source_dir=$1; else usage 1; fi; shift ;;
+    esac
+  done
+  [ -n "$branch" ] && [ -n "$source_dir" ] || usage 1
+  # Labels are read back as key|branch|pr|built-at, so a "|" (legal in git) would break every preview's listing.
+  [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] ||
+    die "Branch '$branch' has characters previews don't support; use letters, digits, '.', '_', '-' and '/'."
+  [ -z "$pr" ] || [[ "$pr" =~ ^[0-9]+$ ]] || die "--pr must be a number."
+
+  local key current others
+  key=$(key_for "$branch" "$pr")
+  [ "$key" != "$STAGING_KEY" ] || die "'$STAGING_KEY' is reserved for master."
+
+  take_lock
+
+  echo "==> Pruning old previews"
+  prune_previews "$MAX_AGE_DAYS" "$check_prs" "$open_prs" "$as_of"
+
+  others=$(previews | awk -F'|' -v k="$key" '$1 != "" && $1 != k { print $1 " (" $2 ")" }')
+  if [ -n "$others" ] && [ "$(printf '%s\n' "$others" | wc -l)" -ge "$MAX_PREVIEWS" ]; then
+    echo "Already $MAX_PREVIEWS previews running; remove one first (./preview.sh down <key>):" >&2
+    printf '%s\n' "$others" | sed 's/^/    /' >&2
+    exit 1
+  fi
+
+  current=$(slot "$key" | cut -d'|' -f2)
+  if [ -n "$current" ] && [ "$current" != "$branch" ]; then
+    echo "==> $key is in use: replacing $current with $branch (its data is reset)"
+    run docker rm -f "$(container_for "$key")" >/dev/null 2>&1 || true
+    run docker volume rm "$(volume_for "$key")" >/dev/null 2>&1 || true
+  fi
+
+  build_and_run "$key" "$source_dir" \
+    --label "$LABEL.key=$key" \
+    --label "$LABEL.branch=$branch" \
+    --label "$LABEL.sha=$sha" \
+    --label "$LABEL.pr=$pr" \
+    --label "$LABEL.built-at=$(date +%s)"
+}
+
+cmd_staging() {
+  local source_dir="" sha=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --sha) [ $# -ge 2 ] || usage 1; sha=$2; shift 2 ;;
+      -*) echo "Unknown option: $1" >&2; usage 1 ;;
+      *) [ -z "$source_dir" ] || usage 1; source_dir=$1; shift ;;
+    esac
+  done
+  [ -n "$source_dir" ] || usage 1
+
+  take_lock
+  # Not labelled $LABEL.key, so prune and list-as-preview never touch it; its data volume survives redeploys.
+  build_and_run "$STAGING_KEY" "$source_dir" \
+    --label "wingman.staging=true" \
+    --label "wingman.staging.sha=$sha" \
+    --label "wingman.staging.built-at=$(date +%s)"
+}
+
+cmd_down() {
+  local target="" pr="" key branch="" current
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pr) [ $# -ge 2 ] || usage 1; pr=$2; shift 2 ;;
+      -*) echo "Unknown option: $1" >&2; usage 1 ;;
+      *) [ -z "$target" ] || usage 1; target=$1; shift ;;
+    esac
+  done
+  [ -n "$target" ] || usage 1
+  if [[ "$target" =~ ^(bw|pr)-[0-9]+$ ]]; then
+    key=$target
+  else
+    branch=$target
+    key=$(key_for "$branch" "$pr")
+  fi
+
+  take_lock
+
+  current=$(slot "$key")
+  if [ -z "$current" ]; then
+    echo "==> No preview for $key; nothing to remove"
+    return 0
+  fi
+  current=$(printf '%s' "$current" | cut -d'|' -f2)
+  if [ -n "$branch" ] && [ "$current" != "$branch" ]; then
+    echo "==> $key is now owned by $current, not $branch; leaving it running"
+    return 0
+  fi
+  remove_preview "$key"
+}
+
+cmd_prune() {
+  local max_days=$MAX_AGE_DAYS open_prs="" check_prs=no as_of=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --max-age-days) [ $# -ge 2 ] || usage 1; max_days=$2; shift 2 ;;
+      --open-prs) [ $# -ge 2 ] || usage 1; open_prs=$2; check_prs=yes; shift 2 ;;
+      --open-prs-as-of) [ $# -ge 2 ] || usage 1; as_of=$2; shift 2 ;;
+      *) echo "Unknown option: $1" >&2; usage 1 ;;
+    esac
+  done
+
+  take_lock
+
+  echo "==> Pruning previews (older than $max_days days$([ "$check_prs" = yes ] && echo ", or PR closed"))"
+  prune_previews "$max_days" "$check_prs" "$open_prs" "$as_of"
+  echo "==> Removing unused wingman images"
+  run docker image prune -f --filter "label=$LABEL.key" >/dev/null
+}
+
+[ $# -eq 0 ] && usage 1
+if [ "$1" = "--dry-run" ]; then dry_run=true; shift; fi
+[ $# -eq 0 ] && usage 1
+
+command=$1
+shift
+case "$command" in
+  -h|--help) usage ;;
+  key)
+    [ $# -eq 1 ] || [ $# -eq 3 ] || usage 1
+    if [ $# -eq 3 ]; then [ "$2" = --pr ] || usage 1; key_for "$1" "$3"; else key_for "$1" ""; fi ;;
+  list) cmd_list ;;
+  up) cmd_up "$@" ;;
+  staging) cmd_staging "$@" ;;
+  down) cmd_down "$@" ;;
+  prune) cmd_prune "$@" ;;
+  *) echo "Unknown command: $command" >&2; echo >&2; usage 1 ;;
+esac
