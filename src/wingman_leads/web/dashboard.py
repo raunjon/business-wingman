@@ -53,9 +53,7 @@ def queue(request: Request) -> Response:
     k = deps.holder.current
     with deps.session_factory() as session:
         cards = [_card(d, k, now) for d in pending_queue(session)]
-    return request.app.state.templates.TemplateResponse(
-        request, "queue.html", {"cards": cards}
-    )
+    return request.app.state.templates.TemplateResponse(request, "queue.html", {"cards": cards})
 
 
 @router.get("/leads/{lead_id}")
