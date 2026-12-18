@@ -178,8 +178,9 @@ def extract_dates(text: str, now: datetime, tz: str) -> list[date]:
     explicit = [(start, end) for start, end, _ in found]
 
     def next_to_explicit(start: int, end: int) -> bool:
+        # Only the text between the weekday and the date, whichever comes first.
         return any(
-            _GLUE.fullmatch(clean[end:e_start]) or _GLUE.fullmatch(clean[e_end:start])
+            _GLUE.fullmatch(clean[end:e_start] if e_start >= end else clean[e_end:start])
             for e_start, e_end in explicit
             if e_start >= end or e_end <= start
         )
@@ -232,8 +233,10 @@ def extract_times(text: str) -> list[time]:
 
 # ---------------------------------------------------------------- phone numbers
 
-# Digits with single spaces or hyphens between them, optionally after a +.
-_PHONE = re.compile(r"(?<![\w+.,/])\+?\d(?:[ \-]?\d)+(?![\w.,/]*\d)")
+# Digits with single spaces or hyphens between them, optionally after a +. Commas, dots and
+# slashes end a run, so "9876543210,9876543211" is two numbers; pieces of amounts and dates
+# ("1,50,00,000", "21/12/2026") are each far shorter than a phone number.
+_PHONE = re.compile(r"(?<![\w+])\+?\d(?:[ \-]?\d)+(?!\d)")
 _MIN_PHONE_DIGITS = 10
 
 
