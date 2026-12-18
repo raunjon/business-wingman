@@ -7,10 +7,15 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class Settings(BaseSettings):
+class DatabaseSettings(BaseSettings):
+    """Just the database location, so tools like Alembic can read it without the app's secrets."""
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     database_url: str = "sqlite:///./data/wingman.db"
+
+
+class Settings(DatabaseSettings):
     knowledge_dir: Path = Path("./knowledge")
 
     wingman_model: str = "claude-opus-5-5"

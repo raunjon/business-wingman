@@ -1,15 +1,14 @@
 """Alembic environment. The database URL comes from the `sqlalchemy.url` option when a caller
-sets one (tests do), otherwise from DATABASE_URL, otherwise the app's SQLite default."""
+sets one (tests do), otherwise from the app's own settings: an exported DATABASE_URL, then
+DATABASE_URL in `.env`, then the SQLite default. So migrations hit the database the app uses."""
 
-import os
 from logging.config import fileConfig
 
 from alembic import context
 
 from wingman_leads.db import models  # noqa: F401  (registers the tables on Base.metadata)
 from wingman_leads.db.base import Base, make_engine
-
-DEFAULT_URL = "sqlite:///./data/wingman.db"
+from wingman_leads.settings import DatabaseSettings
 
 config = context.config
 if config.config_file_name is not None and config.attributes.get("configure_logger", True):
@@ -19,7 +18,7 @@ target_metadata = Base.metadata
 
 
 def database_url() -> str:
-    return config.get_main_option("sqlalchemy.url") or os.environ.get("DATABASE_URL") or DEFAULT_URL
+    return config.get_main_option("sqlalchemy.url") or DatabaseSettings().database_url
 
 
 def run_migrations_offline() -> None:
