@@ -13,6 +13,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wingman_leads.assistant.models import model_label
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.core.views import lead_view, pending_queue
@@ -161,6 +162,9 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
         # Each detail is already a plain sentence ("Says ₹999, but ...").
         "check_failures": [f.get("detail") or f.get("code", "") for f in draft.check_failures],
         "citations": [_citation(c, k) for c in draft.citations],
+        # "none" marks a draft held for a person without calling a model (a photo, say).
+        "model": None if draft.model == "none" else draft.model,
+        "model_label": model_label(draft.model),
     }
 
 

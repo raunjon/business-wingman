@@ -21,7 +21,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
 from wingman_leads.assistant.drafter import ClaudeDrafter, Drafter, FakeDrafter
+from wingman_leads.assistant.models import DraftingChoice
 from wingman_leads.channels.simulator import SimulatorChannel
+from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
@@ -29,7 +31,7 @@ from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import Settings
-from wingman_leads.web import auth, dashboard, settings_page, simulator
+from wingman_leads.web import auth, dashboard, knowledge_page, settings_page, simulator
 
 WEB_DIR = Path(__file__).parent
 SESSION_COOKIE = "wingman_session"
@@ -55,6 +57,7 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
     """Everything a running Wingman needs, from its settings. Loading the knowledge raises
     ``KnowledgeError`` if the folder has problems; pass an already loaded ``holder`` to skip."""
     holder = holder if holder is not None else KnowledgeHolder(settings.knowledge_dir)
+    session_factory = make_session_factory(make_engine(settings.database_url))
     if settings.drafter == "fake":
         drafter: Drafter = FakeDrafter([])
     else:
@@ -62,7 +65,7 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         client = (
             anthropic.Anthropic(api_key=key.get_secret_value()) if key else anthropic.Anthropic()
         )
-        drafter = ClaudeDrafter(client, settings.wingman_model, settings.wingman_effort)
+        drafter = ClaudeDrafter(client, lambda: _stored_choice(session_factory, settings))
     if settings.ntfy_url and settings.ntfy_topic:
         notifier: Notifier = NtfyNotifier(settings.ntfy_url, settings.ntfy_topic, httpx.Client())
     else:
@@ -74,10 +77,16 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         settings=settings,
         holder=holder,
         core=core,
-        session_factory=make_session_factory(make_engine(settings.database_url)),
+        session_factory=session_factory,
         drafter=drafter,
         notifier=notifier,
     )
+
+
+def _stored_choice(session_factory: sessionmaker[Session], settings: Settings) -> DraftingChoice:
+    """Read for every draft, so a choice saved on the Settings page applies to the next one."""
+    with session_factory() as session:
+        return current_choice(session, settings)
 
 
 def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
@@ -124,6 +133,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(dashboard.router)
     app.include_router(settings_page.router)
+    app.include_router(knowledge_page.router)
     # Switched off, the simulator's routes don't exist at all (404), not just hidden.
     if deps.settings.simulator_enabled:
         app.include_router(simulator.router)

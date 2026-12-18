@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from wingman_leads.assistant.drafter import ClaudeDrafter, Drafter, FakeDrafter
+from wingman_leads.assistant.models import DraftingChoice
 from wingman_leads.assistant.prompt import PROMPT_VERSION, build_system_prompt
 from wingman_leads.assistant.schema import DraftResult, HistoryItem
 from wingman_leads.knowledge.loader import load_knowledge
@@ -64,8 +65,8 @@ class StubClient:
         return reply
 
 
-def _drafter(client):
-    return ClaudeDrafter(client, model="claude-opus-5-5", effort="medium")
+def _drafter(client, model="claude-opus-5-5", effort="medium"):
+    return ClaudeDrafter(client, lambda: DraftingChoice(model, effort))
 
 
 def test_valid_answer_is_parsed_and_tokens_counted(k):
@@ -220,3 +221,32 @@ def test_fake_drafter_returns_queue_in_order_then_a_holding_draft(k):
 def test_both_drafters_satisfy_the_protocol():
     assert isinstance(FakeDrafter([]), Drafter)
     assert isinstance(_drafter(StubClient()), Drafter)
+
+
+def test_haiku_requests_ask_for_no_server_side_fallback(k):
+    """Claude Haiku 5.5 has no server-side fallback; its requests don't ask for one."""
+    client = StubClient(_response(VALID.model_dump_json(), model="claude-haiku-5-5"))
+    outcome = _drafter(client, model="claude-haiku-5-5", effort="low").draft(k, HISTORY, NOW)
+
+    call = client.calls[0]
+    assert call["model"] == "claude-haiku-5-5"
+    assert "fallbacks" not in call and "betas" not in call
+    assert call["output_config"]["effort"] == "low"
+    assert outcome.model == "claude-haiku-5-5"
+
+
+def test_model_and_effort_are_asked_for_on_every_draft(k):
+    """A choice changed between drafts (on the Settings page) applies to the next one."""
+    choices = iter(
+        [DraftingChoice("claude-opus-5-5", "high"), DraftingChoice("claude-haiku-5-5", "low")]
+    )
+    client = StubClient(_response(VALID.model_dump_json()), _response(VALID.model_dump_json()))
+    drafter = ClaudeDrafter(client, lambda: next(choices))
+
+    drafter.draft(k, HISTORY, NOW)
+    drafter.draft(k, HISTORY, NOW)
+
+    assert [(c["model"], c["output_config"]["effort"]) for c in client.calls] == [
+        ("claude-opus-5-5", "high"),
+        ("claude-haiku-5-5", "low"),
+    ]

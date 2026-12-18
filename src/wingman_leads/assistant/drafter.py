@@ -8,12 +8,14 @@ Logs never include the conversation or the reply: only outcomes, token counts an
 """
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 import anthropic
 from pydantic import ValidationError
 
+from wingman_leads.assistant.models import DraftingChoice, supported_model
 from wingman_leads.assistant.prompt import PROMPT_VERSION, build_system_prompt, build_user_turn
 from wingman_leads.assistant.schema import DraftOutcome, DraftResult, HistoryItem
 from wingman_leads.knowledge.models import Knowledge
@@ -38,13 +40,16 @@ class Drafter(Protocol):
 
 
 class ClaudeDrafter:
-    """Drafts with the Claude API: structured output, a cached system prompt, and server-side
-    fallbacks so a safety refusal on the main model is retried on another before giving up."""
+    """Drafts with the Claude API: structured output, a cached system prompt, and, on models
+    that have them, server-side fallbacks so a safety refusal is retried on another model.
 
-    def __init__(self, client: anthropic.Anthropic, model: str, effort: str) -> None:
+    ``choose`` gives the model and effort; it is asked once per draft, so a choice changed on
+    the Settings page applies to the next draft without a restart.
+    """
+
+    def __init__(self, client: anthropic.Anthropic, choose: Callable[[], DraftingChoice]) -> None:
         self._client = client
-        self._model = model
-        self._effort = effort
+        self._choose = choose
 
     def draft(
         self,
@@ -53,9 +58,10 @@ class ClaudeDrafter:
         now: datetime,
         offering_id: str | None = None,
     ) -> DraftOutcome:
-        request = self._request(k, history, now, offering_id)
+        choice = self._choose()
+        request = _request(choice, k, history, now, offering_id)
         outcome = DraftOutcome(
-            result=None, error=None, model=self._model, prompt_version=PROMPT_VERSION
+            result=None, error=None, model=choice.model, prompt_version=PROMPT_VERSION
         )
         for attempt in range(1, ATTEMPTS + 1):
             try:
@@ -66,7 +72,7 @@ class ClaudeDrafter:
                 return outcome
 
             _add_usage(outcome, response)
-            outcome.model = getattr(response, "model", None) or self._model
+            outcome.model = getattr(response, "model", None) or choice.model
 
             if response.stop_reason == "refusal":
                 details = getattr(response, "stop_details", None)
@@ -96,34 +102,42 @@ class ClaudeDrafter:
         outcome.error = "invalid_output"
         return outcome
 
-    def _request(
-        self, k: Knowledge, history: list[HistoryItem], now: datetime, offering_id: str | None
-    ) -> dict[str, Any]:
-        return {
-            "model": self._model,
-            "max_tokens": MAX_TOKENS,
-            "betas": [FALLBACK_BETA],
-            "fallbacks": "default",
-            # The knowledge is the same for every lead, so it is cached; the per-request
-            # part (time, offering, conversation) comes after it in the user turn.
-            "system": [
-                {
-                    "type": "text",
-                    "text": build_system_prompt(k),
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ],
-            "messages": [
-                {
-                    "role": "user",
-                    "content": build_user_turn(history, now, k.settings.timezone, offering_id),
-                }
-            ],
-            "output_config": {
-                "effort": self._effort,
-                "format": {"type": "json_schema", "schema": DraftResult.model_json_schema()},
-            },
-        }
+
+def _request(
+    choice: DraftingChoice,
+    k: Knowledge,
+    history: list[HistoryItem],
+    now: datetime,
+    offering_id: str | None,
+) -> dict[str, Any]:
+    request: dict[str, Any] = {
+        "model": choice.model,
+        "max_tokens": MAX_TOKENS,
+        # The knowledge is the same for every lead, so it is cached; the per-request
+        # part (time, offering, conversation) comes after it in the user turn.
+        "system": [
+            {
+                "type": "text",
+                "text": build_system_prompt(k),
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        "messages": [
+            {
+                "role": "user",
+                "content": build_user_turn(history, now, k.settings.timezone, offering_id),
+            }
+        ],
+        "output_config": {
+            "effort": choice.effort,
+            "format": {"type": "json_schema", "schema": DraftResult.model_json_schema()},
+        },
+    }
+    model = supported_model(choice.model)
+    if model is None or model.server_fallback:
+        request["betas"] = [FALLBACK_BETA]
+        request["fallbacks"] = "default"
+    return request
 
 
 def _parse(response: Any) -> DraftResult | None:

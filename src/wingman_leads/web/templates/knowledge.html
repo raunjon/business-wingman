@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Knowledge · Wingman{% endblock %}
+{% block content %}
+<p><a href="/settings" class="back">&larr; Settings</a></p>
+<h1>Knowledge</h1>
+<p>
+  Live version <code>{{ k.version }}</code>.
+  Each entry shows the id that drafts cite. To change anything, edit the files and press
+  <strong>Reload</strong> on the Settings page.
+</p>
+
+<section class="card panel" aria-labelledby="settings-heading">
+  <h2 id="settings-heading">Business</h2>
+  <dl class="facts">
+    <dt>Name</dt><dd>{{ k.settings.name }}</dd>
+    <dt>Time zone</dt><dd>{{ k.settings.timezone }}</dd>
+    <dt>Currency</dt><dd>{{ k.settings.currency }} ({{ k.settings.currency_symbols | join(", ") }})</dd>
+    <dt>Opening disclosure</dt><dd>{{ k.settings.bot_disclosure }}</dd>
+  </dl>
+  {% for entry_id, s in business %}
+  <article class="entry" id="{{ entry_id }}">
+    <h3>{{ s.title }} <code class="entry-id">{{ entry_id }}</code></h3>
+    <p class="prose">{{ s.body }}</p>
+  </article>
+  {% endfor %}
+</section>
+
+<section class="card panel" aria-labelledby="offerings-heading">
+  <h2 id="offerings-heading">Offerings</h2>
+  {% for entry_id, o, when in offerings %}
+  <article class="entry" id="{{ entry_id }}">
+    <h3>{{ o.name }} <code class="entry-id">{{ entry_id }}</code></h3>
+    <dl class="facts">
+      <dt>Status</dt><dd>{{ o.status }}</dd>
+      {% if when %}<dt>Date</dt><dd>{{ when }}</dd>{% endif %}
+      {% if o.location %}<dt>Place</dt><dd>{{ o.location }}</dd>{% endif %}
+      {% if o.price is not none %}<dt>Price</dt><dd>{{ k.settings.currency_symbols[0] if k.settings.currency_symbols else k.settings.currency }}{{ o.price }}</dd>{% endif %}
+      {% if o.payment_link %}<dt>Payment link</dt><dd><a href="{{ o.payment_link }}" rel="noopener noreferrer">{{ o.payment_link }}</a></dd>{% endif %}
+    </dl>
+    {% if o.details %}<p class="prose">{{ o.details }}</p>{% endif %}
+  </article>
+  {% endfor %}
+</section>
+
+<section class="card panel" aria-labelledby="faqs-heading">
+  <h2 id="faqs-heading">FAQs</h2>
+  {% for entry_id, f in faqs %}
+  <article class="entry" id="{{ entry_id }}">
+    <h3>{{ f.question }} <code class="entry-id">{{ entry_id }}</code></h3>
+    <p class="prose">{{ f.answer }}</p>
+  </article>
+  {% endfor %}
+</section>
+
+<section class="card panel" aria-labelledby="policies-heading">
+  <h2 id="policies-heading">Policies</h2>
+  {% for entry_id, s in policies %}
+  <article class="entry" id="{{ entry_id }}">
+    <h3>{{ s.title }} <code class="entry-id">{{ entry_id }}</code></h3>
+    <p class="prose">{{ s.body }}</p>
+  </article>
+  {% endfor %}
+</section>
+
+<section class="card panel" aria-labelledby="categories-heading">
+  <h2 id="categories-heading">Categories</h2>
+  <p class="muted small">Sensitive categories always go to a person.</p>
+  <ul class="plain">
+    {% for c in k.categories %}
+    <li id="category-{{ c.id }}">
+      <code class="entry-id">{{ c.id }}</code> {{ c.description }}
+      {% if c.sensitive %}<span class="badge">Sensitive</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

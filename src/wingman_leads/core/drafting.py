@@ -1,0 +1,55 @@
+"""Which Claude model and effort drafts are written with.
+
+The owner's choice on the Settings page is stored in the database, so it survives restarts and
+redeploys and applies to the next draft without one. With no choice stored, `WINGMAN_MODEL` and
+`WINGMAN_EFFORT` give the starting values, and without `WINGMAN_MODEL` the cheapest supported
+model is used.
+"""
+
+from datetime import datetime
+
+from sqlalchemy.orm import Session
+
+from wingman_leads.assistant.models import (
+    CHEAPEST,
+    EFFORTS,
+    SUPPORTED_MODELS,
+    DraftingChoice,
+    supported_model,
+)
+from wingman_leads.db.models import DraftingSetting
+from wingman_leads.settings import Settings
+
+_ROW_ID = 1
+
+
+def starting_choice(settings: Settings) -> DraftingChoice:
+    """What drafts use before the owner has chosen anything."""
+    return DraftingChoice(settings.wingman_model or CHEAPEST.id, settings.wingman_effort)
+
+
+def current_choice(session: Session, settings: Settings) -> DraftingChoice:
+    row = session.get(DraftingSetting, _ROW_ID)
+    # A stored model that this version no longer supports falls back to the starting values,
+    # rather than failing every draft.
+    if row is None or supported_model(row.model) is None:
+        return starting_choice(settings)
+    return DraftingChoice(row.model, row.effort)
+
+
+def save_choice(session: Session, model: str, effort: str, *, now: datetime) -> DraftingChoice:
+    """Store the owner's choice. Raises ValueError, in words for the owner, for anything that
+    isn't a supported model and effort."""
+    if supported_model(model) is None:
+        names = ", ".join(m.name for m in SUPPORTED_MODELS)
+        raise ValueError(f"'{model}' is not a model Wingman supports. Choose one of: {names}.")
+    if effort not in EFFORTS:
+        raise ValueError(f"'{effort}' is not an effort level. Choose low, medium or high.")
+    row = session.get(DraftingSetting, _ROW_ID)
+    if row is None:
+        row = DraftingSetting(id=_ROW_ID, model=model, effort=effort, changed_at=now)
+        session.add(row)
+    else:
+        row.model, row.effort, row.changed_at = model, effort, now
+    session.commit()
+    return DraftingChoice(model, effort)  # type: ignore[arg-type]

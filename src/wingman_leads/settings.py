@@ -3,8 +3,10 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from wingman_leads.assistant.models import SUPPORTED_MODELS, Effort, supported_model
 
 _ENV = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -28,8 +30,10 @@ class KnowledgeSettings(BaseSettings):
 class Settings(DatabaseSettings, KnowledgeSettings):
     model_config = _ENV
 
-    wingman_model: str = "claude-opus-5-5"
-    wingman_effort: Literal["low", "medium", "high"] = "medium"
+    # Only the starting values: a model and effort chosen on the Settings page are stored in the
+    # database and win over these. Unset, drafts use the cheapest supported model.
+    wingman_model: str | None = None
+    wingman_effort: Effort = "medium"
     drafter: Literal["claude", "fake"] = "claude"
     # Read here so a key kept only in `.env` reaches the client; unset, the SDK finds its own
     # credentials (an exported ANTHROPIC_API_KEY or other SDK authentication).
@@ -49,6 +53,16 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     # the owner, and at least this share of them sent unedited.
     auto_ready_min_decided: int = Field(default=20, ge=1)
     auto_ready_min_unedited_rate: float = Field(default=0.9, ge=0, le=1)
+
+    @field_validator("wingman_model")
+    @classmethod
+    def _supported_model(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            return None  # `WINGMAN_MODEL=` left blank in .env means "not set"
+        if value is not None and supported_model(value) is None:
+            names = ", ".join(m.id for m in SUPPORTED_MODELS)
+            raise ValueError(f"'{value}' is not a supported model; use one of {names}")
+        return value
 
 
 def get_settings() -> Settings:

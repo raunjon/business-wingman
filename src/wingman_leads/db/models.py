@@ -1,4 +1,5 @@
-"""What Wingman remembers: leads, their messages, drafted replies and per-category modes."""
+"""What Wingman remembers: leads, their messages, drafted replies, per-category modes and the
+drafting model chosen on the Settings page."""
 
 from datetime import datetime
 from typing import Any, Literal, get_args
@@ -6,6 +7,7 @@ from typing import Any, Literal, get_args
 from sqlalchemy import JSON, Enum, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from wingman_leads.assistant.models import Effort
 from wingman_leads.db.base import Base, UTCDateTime, utcnow
 
 Direction = Literal["in", "out"]
@@ -128,4 +130,16 @@ class CategorySetting(Base):
 
     category_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     mode: Mapped[CategoryMode] = mapped_column(_choice(CategoryMode, "mode"), default="approval")
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class DraftingSetting(Base):
+    """The model and effort the owner chose on the Settings page. At most one row (id 1); with
+    none, the environment's starting values apply."""
+
+    __tablename__ = "drafting_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model: Mapped[str] = mapped_column(String(100))
+    effort: Mapped[Effort] = mapped_column(_choice(Effort, "effort"))
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
