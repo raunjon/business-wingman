@@ -1,0 +1,178 @@
+"""What the owner does with a draft: Send, Edit then send, Reply myself, Handled outside.
+
+Each action is recorded on the draft (status, what was actually sent, when it was decided), so
+later stats can tell how often a category's drafts go out unedited.
+
+Every action locks the lead row first, the same lock `process_due` takes when it publishes a
+draft and `receive_inbound` takes when a message arrives, so an owner action, a new message and
+a publishing draft never interleave: whichever commits first is what the others see.
+
+Each action is one unit of work and commits it. On an error nothing is committed, except that a
+draft whose 24-hour window has closed is saved as `expired` before `WindowClosed` is raised.
+"""
+
+from datetime import datetime
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from wingman_leads.core.messaging import MessagingCore, WindowClosed
+from wingman_leads.db.models import Draft, Lead, Message
+
+_WHY_NOT_PENDING = {
+    "sent": "it has already been sent",
+    "sent_edited": "it has already been sent (edited)",
+    "auto_sent": "it was already sent automatically",
+    "replied_by_owner": "you already replied to this lead yourself",
+    "handled_outside": "it was marked as handled outside the chat",
+    "superseded": "the lead wrote again since it was drafted; a new draft will cover everything",
+    "expired": "the 24-hour reply window closed before it was sent",
+}
+
+
+class DraftNotPending(Exception):
+    """The draft is no longer waiting for the owner, so acting on it would send twice or send
+    an outdated answer."""
+
+    def __init__(self, draft_id: int, status: str):
+        self.draft_id = draft_id
+        self.status = status
+        why = _WHY_NOT_PENDING.get(status, f"its status is '{status}'")
+        super().__init__(f"This draft can't be sent: {why} (status: {status}).")
+
+
+def approve(
+    session: Session,
+    draft_id: int,
+    *,
+    core: MessagingCore,
+    now: datetime,
+    final_text: str | None = None,
+) -> None:
+    """Send a pending draft as the owner: as drafted, or with the owner's edit (`final_text`).
+
+    The draft becomes `sent`, or `sent_edited` when the edit differs from the reply (ignoring
+    surrounding whitespace); `final_text` keeps what was actually sent next to the original.
+    Raises `DraftNotPending` for any other status, `WindowClosed` (saving the draft as
+    `expired`) outside the 24-hour window, and `ValueError` if there is no text to send.
+    """
+    lead_id = session.scalar(select(Draft.lead_id).where(Draft.id == draft_id))
+    if lead_id is None:
+        raise LookupError(f"no draft with id {draft_id}")
+    try:
+        lead = _locked_lead(session, lead_id)
+        # Read under the lock: another tap on Send may have just committed.
+        draft = session.scalars(
+            select(Draft).where(Draft.id == draft_id).execution_options(populate_existing=True)
+        ).one()
+        if draft.status != "pending":
+            raise DraftNotPending(draft.id, draft.status)
+
+        edited = (
+            final_text is not None
+            and final_text.strip() != ""
+            and (final_text.strip() != draft.reply.strip())
+        )
+        text = (final_text if edited else draft.reply).strip()
+        if not text:
+            raise ValueError("this draft is empty; write a reply (Edit) before sending")
+
+        if not core.window_open(lead, now):
+            draft.status = "expired"
+            draft.decided_at = now
+            session.commit()
+            raise WindowClosed(lead.last_inbound_at)
+
+        core.send_text(
+            session, lead_id=lead.id, text=text, sender="owner", now=now, draft_id=draft.id
+        )
+        draft.status = "sent_edited" if edited else "sent"
+        draft.final_text = text
+        draft.decided_at = now
+        _resolve(lead, draft.covers_up_to_message_id)
+        session.commit()
+    except WindowClosed:
+        raise
+    except Exception:
+        session.rollback()
+        raise
+
+
+def reply_myself(
+    session: Session, lead_id: int, text: str, *, core: MessagingCore, now: datetime
+) -> None:
+    """The owner writes their own reply instead of using the draft.
+
+    The text is sent as the owner; any pending draft becomes `replied_by_owner` (not used); a
+    draft scheduled but not yet written is cancelled. Raises `WindowClosed` outside the 24-hour
+    window, changing nothing.
+    """
+    try:
+        lead = _locked_lead(session, lead_id)
+        core.send_text(session, lead_id=lead.id, text=text, sender="owner", now=now)
+        _close_lead(session, lead, "replied_by_owner", now)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+
+def handled_outside(session: Session, lead_id: int, *, now: datetime) -> None:
+    """The owner dealt with the lead another way (a call, in person). Nothing is sent; any
+    pending draft becomes `handled_outside` and a draft scheduled but not yet written is
+    cancelled."""
+    try:
+        lead = _locked_lead(session, lead_id)
+        _close_lead(session, lead, "handled_outside", now)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+
+def _close_lead(session: Session, lead: Lead, status: str, now: datetime) -> None:
+    """Close the lead's pending drafts with `status` and mark every message so far answered."""
+    pending = session.scalars(
+        select(Draft).where(Draft.lead_id == lead.id, Draft.status == "pending")
+    )
+    for draft in pending:
+        draft.status = status
+        draft.decided_at = now
+    # Cancels a scheduled draft; a worker drafting right now sees the watermark and discards.
+    lead.draft_due_at = None
+    latest_inbound = session.scalar(
+        select(func.max(Message.id)).where(Message.lead_id == lead.id, Message.direction == "in")
+    )
+    _resolve(lead, latest_inbound)
+
+
+def _resolve(lead: Lead, message_id: int | None) -> None:
+    """Advance the lead's answered-up-to watermark; it never moves backwards."""
+    if message_id is None:
+        return
+    if lead.resolved_up_to_message_id is None or message_id > lead.resolved_up_to_message_id:
+        lead.resolved_up_to_message_id = message_id
+
+
+def _locked_lead(session: Session, lead_id: int) -> Lead:
+    """Lock the lead for the rest of the transaction and read it afresh.
+
+    SQLite ignores `FOR UPDATE`, so a no-op write takes the lock first: SQLite's write lock
+    (a second action waits for this one to commit, then reads what it did) and the row lock on
+    Postgres. Without it, two Sends could both see the draft pending and both reach the channel.
+    """
+    session.execute(
+        update(Lead)
+        .where(Lead.id == lead_id)
+        .values(id=Lead.id)
+        .execution_options(synchronize_session=False)
+    )
+    lead = session.scalar(
+        select(Lead)
+        .where(Lead.id == lead_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if lead is None:
+        raise LookupError(f"no lead with id {lead_id}")
+    return lead

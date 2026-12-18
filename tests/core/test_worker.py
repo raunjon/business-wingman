@@ -1,3 +1,4 @@
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftResult
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core import worker
+from wingman_leads.core.actions import handled_outside, reply_myself
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, process_due
 from wingman_leads.db.base import Base, make_engine, make_session_factory
@@ -373,28 +375,72 @@ def test_inbound_during_drafting_keeps_new_due(session, k, core, notifier, chann
     assert drafts(session)[-1].status == "auto_sent"
 
 
+def test_owner_reply_racing_publish_discards_draft(factory, session, k, core, notifier, now):
+    """The owner's Reply myself holds the lead lock (still sending) while the worker publishes:
+    publishing waits for it, then sees the lead answered and discards its draft."""
+    first = inbound(core, session, now)
+    set_auto(session, "price")
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowChannel(RecordingChannel):
+        def send_text(self, to, text):
+            entered.set()
+            release.wait(5)
+            return super().send_text(to, text)
+
+    slow = SlowChannel()
+    owner_core = MessagingCore({"simulator": slow}, lambda: DEBOUNCE)
+
+    def owner():
+        with factory() as s:
+            reply_myself(s, first.lead_id, "Calling you now.", core=owner_core, now=due(now))
+
+    owner_thread = threading.Thread(target=owner)
+
+    class OwnerStartsReplying(FakeDrafter):
+        def draft(self, *args, **kwargs):
+            owner_thread.start()
+            assert entered.wait(5)  # the owner now holds the lock, mid-send
+            # Let the owner commit only once publishing is already waiting for the lock.
+            threading.Timer(0.3, release.set).start()
+            return super().draft(*args, **kwargs)
+
+    assert run(session, k, OwnerStartsReplying([clean()]), core, notifier, due(now)) == []
+    owner_thread.join(10)
+
+    [stale] = drafts(session)
+    assert stale.status == "superseded"
+    assert [m.sender for m in outbound(session)] == ["owner"]
+    assert core.channels["simulator"].sent == [] and notifier.sent == []
+
+
+@pytest.mark.parametrize("action", ["reply_myself", "handled_outside"])
 @pytest.mark.parametrize("auto", [False, True])
 def test_owner_action_during_drafting_discards_draft(
-    session, k, core, notifier, channel, now, auto
+    session, k, core, notifier, channel, now, auto, action
 ):
     first = inbound(core, session, now)
     if auto:
         set_auto(session, "price")
+    owner_reply = "Calling you now."
 
     class OwnerAnswers(FakeDrafter):
         def draft(self, *args, **kwargs):
-            # What "Reply myself" / "Handled outside" (BW-17) will do to the lead.
-            lead = session.get(Lead, first.lead_id)
-            lead.resolved_up_to_message_id = first.message_id
-            lead.draft_due_at = None
-            session.commit()
+            if action == "reply_myself":
+                reply_myself(session, first.lead_id, owner_reply, core=core, now=due(now))
+            else:
+                handled_outside(session, first.lead_id, now=due(now))
             return super().draft(*args, **kwargs)
 
     assert run(session, k, OwnerAnswers([clean()]), core, notifier, due(now)) == []
 
     [stale] = drafts(session)
     assert stale.status == "superseded"
-    assert channel.sent == [] and notifier.sent == []
+    assert notifier.sent == []
+    # The assistant sent nothing; the only outbound is the owner's own reply, if any.
+    expected = [("lead-1", owner_reply)] if action == "reply_myself" else []
+    assert channel.sent == expected
+    assert all(m.sender == "owner" for m in outbound(session))
     lead = session.get(Lead, first.lead_id)
     assert lead.draft_due_at is None and lead.draft_claimed_at is None
 
