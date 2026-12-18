@@ -1,8 +1,9 @@
 """Engine, sessions and the declarative base shared by every model."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 
-from sqlalchemy import DateTime, Engine, MetaData, create_engine, event
+from sqlalchemy import DateTime, Engine, MetaData, create_engine, event, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
@@ -50,7 +51,19 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def _ensure_sqlite_folder(url: str) -> None:
+    """SQLite creates the database file but not its folder (e.g. the git-ignored `data/`)."""
+    parsed = make_url(url)
+    database = parsed.database
+    if parsed.get_backend_name() != "sqlite" or not database or database == ":memory:":
+        return
+    if database.startswith("file:"):  # URI filenames are left to the caller
+        return
+    Path(database).parent.mkdir(parents=True, exist_ok=True)
+
+
 def make_engine(url: str) -> Engine:
+    _ensure_sqlite_folder(url)
     engine = create_engine(url)
     if engine.dialect.name == "sqlite":
         # SQLite ignores foreign keys unless asked, per connection.
