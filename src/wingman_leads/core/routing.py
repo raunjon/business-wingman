@@ -6,8 +6,9 @@ lead wrote in English and the 24-hour reply window is open. Anything else goes t
 with every reason it was held.
 
 Reasons are shown on the dashboard and sent in phone notifications, so they are fixed phrases
-plus ids from the knowledge folder: never message text, draft text or a check's detail (which
-can quote a phone number). The details stay on the draft.
+plus category ids found in the knowledge folder: never message text, draft text, a category id
+the model made up, or a check's detail (which can quote a phone number). The details stay on
+the draft.
 """
 
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from wingman_leads.checks.run import SENSITIVE_CATEGORY, UNKNOWN_CATEGORY, Check
 from wingman_leads.knowledge.models import Knowledge
 
 AUTO = "auto"
+UNKNOWN_CATEGORY_REASON = "a category the business doesn't have"
 
 
 @dataclass(frozen=True)
@@ -49,7 +51,10 @@ def decide(
         for category_id in dict.fromkeys(result.categories):
             category = k.category(category_id)
             if category is None:
-                category_reasons.append(f"'{category_id}' isn't one of the business's categories")
+                # The model wrote this id, so it may hold anything, even a lead's number.
+                # Only ids found in the knowledge folder are safe to repeat.
+                if UNKNOWN_CATEGORY_REASON not in category_reasons:
+                    category_reasons.append(UNKNOWN_CATEGORY_REASON)
             elif category.sensitive:
                 category_reasons.append(f"'{category_id}' is sensitive")
             elif modes.get(category_id, "approval") != AUTO:

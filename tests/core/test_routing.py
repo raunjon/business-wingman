@@ -64,7 +64,7 @@ BLOCKED = [
     (
         "unknown_category",
         dict(draft=result(categories=["other"])),
-        "'other' isn't one of the business's categories",
+        "a category the business doesn't have",
     ),
     ("no_category", dict(draft=result(categories=[])), "no question category was recognised"),
     (
@@ -121,11 +121,21 @@ def test_every_blocking_reason_is_listed(k):
     ]
 
 
+def test_unknown_categories_give_one_fixed_reason(k):
+    decided = route(k, result(categories=["other", "Call +91 98765 43210", "price"]))
+
+    assert decided.reasons == ["a category the business doesn't have"]
+
+
 def test_reasons_never_carry_draft_or_lead_text(k):
-    """Reasons go into phone notifications, so they are fixed phrases plus business-defined ids."""
+    """Reasons go into phone notifications: fixed phrases plus ids from the knowledge folder."""
     decided = route(
         k,
-        result(needs_human=True, needs_human_reason="Lead +91 98765 43210 asked about refunds"),
+        result(
+            categories=["price", "refund for +91 98765 43210"],
+            needs_human=True,
+            needs_human_reason="Lead +91 98765 43210 asked about refunds",
+        ),
         failures=[CheckFailure(UNKNOWN_PHONE, "+91 98765 43210 isn't in the knowledge files")],
     )
 
