@@ -59,12 +59,18 @@ def page(request: Request, lead: str | None = None) -> Response:
 @router.post("/send")
 def send(
     request: Request,
+    lead: Annotated[str, Form()] = "",
     lead_name: Annotated[str, Form()] = "",
     text: Annotated[str, Form()] = "",
     kind: Annotated[Literal["text", "other"], Form()] = "text",
 ) -> Response:
-    """Deliver one message as the lead, through the messaging core."""
-    external_id = slug(lead_name)
+    """Deliver one message as the lead, through the messaging core.
+
+    `lead` is an existing simulator lead's id (the page's form for a picked lead sends it), so
+    its messages always reach that lead. Otherwise `lead_name` names a new or existing lead.
+    """
+    name = lead_name.strip()
+    external_id = lead or slug(name)
     if not external_id:
         raise HTTPException(400, "Give the lead a name with at least one letter or digit.")
     if kind == "text" and not text.strip():
@@ -72,6 +78,8 @@ def send(
 
     deps = request.app.state.deps
     with deps.session_factory() as session:
+        if lead:
+            _lead(session, lead)  # 404 for an id that isn't a simulator lead
         deps.core.receive_inbound(
             session,
             channel=CHANNEL,
@@ -80,7 +88,8 @@ def send(
             kind=kind,
             body=text.strip() if kind == "text" else None,
             received_at=deps.clock(),
-            display_name=lead_name.strip(),
+            # A message to a picked lead leaves its name as it is.
+            display_name=None if lead else name,
             source=SOURCE,
         )
         session.commit()

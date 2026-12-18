@@ -268,3 +268,36 @@ def test_run_due_without_htmx_returns_to_a_long_named_lead(world):
 
     assert response.headers["location"] == f"/simulator?lead={external_id}"
     assert world.client.get(response.headers["location"]).status_code == 200
+
+
+def test_existing_lead_form_keeps_one_conversation(world):
+    # A leading space and the 64-character cut once gave the name and the id different slugs.
+    name = " " + "a" * 64
+    send(world, name=name)
+    external_id = lead(world, "a" * 64).external_id
+
+    # The page's form for a picked lead sends its id, not its name.
+    world.client.post("/simulator/send", data={"lead": external_id, "text": "Second message"})
+    # Typing the same name again also reaches the same lead.
+    send(world, name=name, text="Third message")
+
+    with world.factory() as session:
+        assert len(session.scalars(select(Lead)).all()) == 1
+    assert [m.body for m in messages(world)] == [QUESTION, "Second message", "Third message"]
+    assert lead(world, "a" * 64).display_name == "a" * 64
+
+
+def test_page_form_for_a_picked_lead_sends_its_id(world):
+    send(world)
+
+    page = world.client.get("/simulator?lead=asha-rao").text
+
+    assert 'name="lead" value="asha-rao"' in page
+    assert 'name="lead_name"' not in page
+
+
+def test_send_to_unknown_lead_id_is_404(world):
+    response = world.client.post("/simulator/send", data={"lead": "nobody", "text": "hi"})
+
+    assert response.status_code == 404
+    assert messages(world) == []
