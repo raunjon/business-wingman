@@ -1,0 +1,208 @@
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import select
+
+from wingman_leads.assistant.schema import DraftResult
+from wingman_leads.checks.run import CheckFailure, run_checks
+from wingman_leads.db.models import Draft, Lead
+from wingman_leads.knowledge.loader import load_knowledge
+from wingman_leads.knowledge.models import Faq, Knowledge
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+# Wednesday 16 Dec 2026, 10 AM in Mumbai; EventCo's current event (ev1) is Sat 19 Dec, 7 PM.
+NOW = datetime(2026, 12, 16, 10, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+EV1 = "Saturday Mixer, Bandra"
+
+
+@pytest.fixture(scope="module")
+def k() -> Knowledge:
+    return load_knowledge(EXAMPLES / "eventco")
+
+
+@pytest.fixture
+def k_with_phone(k: Knowledge) -> Knowledge:
+    call_us = Faq(id="call-us", question="Can I call you?", answer="Yes, on 98765 43210.")
+    return k.model_copy(update={"faqs": [*k.faqs, call_us]})
+
+
+def draft(
+    reply: str,
+    citations: list[str] | None = None,
+    categories: list[str] | None = None,
+) -> DraftResult:
+    return DraftResult(
+        categories=categories if categories is not None else ["date_venue", "price"],
+        reply=reply,
+        citations=citations if citations is not None else ["offering:ev1"],
+        confidence="high",
+        needs_human=False,
+        needs_human_reason="",
+        language="en",
+    )
+
+
+def test_clean_draft_passes(k):
+    assert run_checks(draft("It's on Sat 19 Dec at 7 pm, ₹1500."), k, NOW) == []
+
+
+def test_this_sat_for_the_19_dec_event_passes_on_16_dec(k):
+    assert run_checks(draft("See you this Sat at 7 pm!"), k, NOW) == []
+
+
+@pytest.mark.parametrize("price", ["₹1,500", "Rs 1.5k", "Rs. 1,500/-", "1500 INR"])
+def test_formatted_price_passes(k, price):
+    assert run_checks(draft(f"Tickets are {price}."), k, NOW) == []
+
+
+def test_time_in_cited_details_passes(k):
+    # ev1's details say "Ends around 10 PM".
+    assert run_checks(draft("It runs from 7 pm and ends around 10 pm."), k, NOW) == []
+
+
+def test_past_offering_facts_pass_when_it_is_cited(k):
+    reply = "Our November evening was ₹1200 at 7:30 pm."
+    assert run_checks(draft(reply, citations=["offering:ev0"]), k, NOW) == []
+
+
+def test_wrong_price(k):
+    assert run_checks(draft("It's ₹1200."), k, NOW) == [
+        CheckFailure("price_mismatch", f"₹1200 doesn't match the ₹1500 in {EV1}")
+    ]
+
+
+def test_price_without_offering_citation(k):
+    reply = draft("Entry is ₹1500 with a drink.", citations=["faq:whats-included"])
+
+    assert run_checks(reply, k, NOW) == [
+        CheckFailure("price_mismatch", "₹1500 isn't in any cited entry")
+    ]
+
+
+def test_wrong_date(k):
+    assert run_checks(draft("See you on 20 Dec."), k, NOW) == [
+        CheckFailure("date_mismatch", f"Sun 20 Dec 2026 doesn't match the Sat 19 Dec 2026 in {EV1}")
+    ]
+
+
+def test_wrong_time(k):
+    assert run_checks(draft("Doors open at 8 pm."), k, NOW) == [
+        CheckFailure("time_mismatch", f"8 PM doesn't match the 7 PM or 10 PM in {EV1}")
+    ]
+
+
+def test_unknown_citation(k):
+    failures = run_checks(draft("Yes, there's wifi.", citations=["faq:wifi"]), k, NOW)
+
+    assert failures == [
+        CheckFailure("unknown_citation", "Cites faq:wifi, which isn't in the knowledge files")
+    ]
+
+
+@pytest.mark.parametrize("category", ["other", "weather"])
+def test_unknown_category(k, category):
+    failures = run_checks(draft("Hello!", citations=[], categories=[category]), k, NOW)
+
+    assert failures == [
+        CheckFailure("unknown_category", f"'{category}' isn't one of the business's categories")
+    ]
+
+
+def test_sensitive_category(k):
+    failures = run_checks(draft("You'll be safe.", citations=[], categories=["safety"]), k, NOW)
+
+    assert failures == [
+        CheckFailure("sensitive_category", "'safety' is sensitive, so a person should answer")
+    ]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://pay.example.com/ev1",
+        "*https://pay.example.com/ev1*",
+        "https://pay.example.com/ev1/",
+        "HTTPS://Pay.Example.com/ev1",
+    ],
+)
+def test_known_url_passes(k, link):
+    assert run_checks(draft(f"Book here: {link}"), k, NOW) == []
+
+
+def test_unknown_url(k):
+    failures = run_checks(draft("Pay at https://pay.example.com/ev2"), k, NOW)
+
+    assert failures == [
+        CheckFailure("unknown_url", "https://pay.example.com/ev2 isn't in the knowledge files")
+    ]
+
+
+def test_url_with_different_path_case_fails(k):
+    # Paths and tokens are case-sensitive; only the scheme and host are not.
+    failures = run_checks(draft("Pay at https://pay.example.com/EV1"), k, NOW)
+
+    assert [f.code for f in failures] == ["unknown_url"]
+
+
+@pytest.mark.parametrize("phone", ["98765 43210", "+91 98765 43210", "+91-98765-43210"])
+def test_known_phone_passes(k_with_phone, phone):
+    reply = draft(f"Call us on {phone}.", citations=["faq:call-us"], categories=["booking"])
+
+    assert run_checks(reply, k_with_phone, NOW) == []
+
+
+def test_unknown_phone(k_with_phone):
+    reply = draft("Call 91234 56789.", citations=["faq:call-us"], categories=["booking"])
+
+    assert run_checks(reply, k_with_phone, NOW) == [
+        CheckFailure("unknown_phone", "9123456789 isn't in the knowledge files")
+    ]
+
+
+def test_each_wrong_value_is_reported_once(k):
+    failures = run_checks(draft("₹1200 now, ₹1200 at the door."), k, NOW)
+
+    assert [f.code for f in failures] == ["price_mismatch"]
+
+
+def test_failures_come_in_a_stable_order(k):
+    reply = draft(
+        "On 20 Dec at 8 pm for ₹1200, pay at https://x.example.com",
+        citations=["offering:ev1", "faq:nope"],
+        categories=["complaint", "weather"],
+    )
+
+    assert [f.code for f in run_checks(reply, k, NOW)] == [
+        "unknown_citation",
+        "unknown_category",
+        "sensitive_category",
+        "price_mismatch",
+        "date_mismatch",
+        "time_mismatch",
+        "unknown_url",
+    ]
+
+
+def test_failures_are_stored_on_the_draft(session, k):
+    failures = run_checks(draft("It's ₹1200."), k, NOW)
+    lead = Lead(channel="simulator", external_id="lead-1")
+    session.add(lead)
+    session.flush()
+    session.add(
+        Draft(
+            lead_id=lead.id,
+            reply="It's ₹1200.",
+            check_failures=[f.to_dict() for f in failures],
+            model="fake",
+            prompt_version="draft-v1",
+            knowledge_version=k.version,
+            covers_up_to_message_id=1,
+        )
+    )
+    session.commit()
+    session.expire_all()
+
+    stored = session.scalars(select(Draft)).one()
+    assert [CheckFailure(**f) for f in stored.check_failures] == failures
