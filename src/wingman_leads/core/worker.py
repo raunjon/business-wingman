@@ -124,7 +124,9 @@ def _process_lead(
     else:
         outcome = _draft(drafter, k, work.history, now)
 
-    draft, route = _publish(session, work, outcome, now, k, core)
+    # Drafting takes time: the window and the send are judged when the draft is published.
+    published_at = max(now, clock())
+    draft, route = _publish(session, work, outcome, published_at, k, core)
     if draft.status == "pending":
         _notify(notifier, draft, route, base_url)
     return None if draft.status == "superseded" else draft.id
@@ -152,7 +154,8 @@ def _claim(session: Session, lead_id: int, pass_now: datetime, now: datetime) ->
 
 
 def _read(session: Session, lead_id: int, due_at: datetime, claimed_at: datetime) -> _Work | None:
-    """The unanswered inbound messages and recent history, or None if nothing is unanswered."""
+    """The unanswered inbound messages and recent history, or None if there is nothing to draft
+    now: nothing unanswered, or a message since the claim has postponed the due time."""
     lead = _fresh_lead(session, lead_id)
     # Only inbound ids count: an outbound reply sent late must never hide a newer inbound.
     unanswered = select(Message).where(Message.lead_id == lead_id, Message.direction == "in")
@@ -172,6 +175,11 @@ def _read(session: Session, lead_id: int, due_at: datetime, claimed_at: datetime
         HistoryItem(direction=m.direction, text=m.body, kind=m.kind, at=m.created_at)
         for m in reversed(recent)
     ]
+    # Read last, after the messages: a message committed since the claim moved draft_due_at
+    # with it, so its debounce isn't skipped. The caller releases the lead, keeping that time.
+    if _fresh_lead(session, lead_id).draft_due_at != due_at:
+        session.commit()
+        return None
     work = _Work(
         lead_id=lead_id,
         due_at=due_at,

@@ -561,3 +561,48 @@ def test_draft_is_discarded_when_its_claim_was_taken_over(session, k, core, noti
     lead = session.get(Lead, first.lead_id)
     assert lead.draft_claimed_at == other_claim  # the other caller's claim is left alone
     assert lead.draft_due_at is not None
+
+
+def test_window_is_checked_when_the_draft_is_published(session, k, core, notifier, channel, now):
+    """Claimed just inside the 24-hour window, published just after it: nothing is sent."""
+    first = inbound(core, session, now)
+    set_auto(session, "price")
+    window_end = now + timedelta(hours=24)
+    times = iter([window_end - timedelta(seconds=5), window_end + timedelta(seconds=5)])
+
+    created = run(session, k, FakeDrafter([clean()]), core, notifier, due(now), lambda: next(times))
+
+    [draft] = drafts(session)
+    assert created == [draft.id]
+    assert draft.status == "pending"
+    assert channel.sent == []
+    assert "the 24-hour reply window is closed" in notifier.sent[0][1]
+    assert session.get(Lead, first.lead_id).draft_claimed_at is None
+
+
+def test_message_after_claim_postpones_the_draft(session, k, core, notifier, now, monkeypatch):
+    """A message committed between the claim and the read moves draft_due_at; this pass
+    releases the lead without drafting, and the new due time drafts once for both."""
+    first = inbound(core, session, now)
+    at = due(now)
+    claim = worker._claim
+
+    def claim_then_message(*args):
+        due_at = claim(*args)
+        inbound(core, session, at, message_id="m2", body="Also, parking?")
+        return due_at
+
+    monkeypatch.setattr(worker, "_claim", claim_then_message)
+    drafter = FakeDrafter([clean(), clean()])
+
+    assert run(session, k, drafter, core, notifier, at) == []
+    assert drafter.calls == [] and drafts(session) == []
+    lead = session.get(Lead, first.lead_id)
+    assert lead.draft_due_at == at + timedelta(seconds=DEBOUNCE)
+    assert lead.draft_claimed_at is None
+
+    monkeypatch.setattr(worker, "_claim", claim)
+    created = run(session, k, drafter, core, notifier, lead.draft_due_at)
+
+    assert len(created) == 1 and len(drafts(session)) == 1
+    assert len(notifier.sent) == 1
