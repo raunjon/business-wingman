@@ -1,3 +1,4 @@
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -372,6 +373,45 @@ def test_inbound_during_drafting_keeps_new_due(session, k, core, notifier, chann
     texts = [item.text for item in drafter.calls[1]]
     assert QUESTION in texts and "Also, is parking free?" in texts
     assert drafts(session)[-1].status == "auto_sent"
+
+
+def test_owner_reply_racing_publish_discards_draft(factory, session, k, core, notifier, now):
+    """The owner's Reply myself holds the lead lock (still sending) while the worker publishes:
+    publishing waits for it, then sees the lead answered and discards its draft."""
+    first = inbound(core, session, now)
+    set_auto(session, "price")
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowChannel(RecordingChannel):
+        def send_text(self, to, text):
+            entered.set()
+            release.wait(5)
+            return super().send_text(to, text)
+
+    slow = SlowChannel()
+    owner_core = MessagingCore({"simulator": slow}, lambda: DEBOUNCE)
+
+    def owner():
+        with factory() as s:
+            reply_myself(s, first.lead_id, "Calling you now.", core=owner_core, now=due(now))
+
+    owner_thread = threading.Thread(target=owner)
+
+    class OwnerStartsReplying(FakeDrafter):
+        def draft(self, *args, **kwargs):
+            owner_thread.start()
+            assert entered.wait(5)  # the owner now holds the lock, mid-send
+            # Let the owner commit only once publishing is already waiting for the lock.
+            threading.Timer(0.3, release.set).start()
+            return super().draft(*args, **kwargs)
+
+    assert run(session, k, OwnerStartsReplying([clean()]), core, notifier, due(now)) == []
+    owner_thread.join(10)
+
+    [stale] = drafts(session)
+    assert stale.status == "superseded"
+    assert [m.sender for m in outbound(session)] == ["owner"]
+    assert core.channels["simulator"].sent == [] and notifier.sent == []
 
 
 @pytest.mark.parametrize("action", ["reply_myself", "handled_outside"])
