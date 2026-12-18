@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{% block title %}Wingman{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+  <script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
+</head>
+<body>
+  {% if request.session.get("logged_in") %}
+  <header class="topbar">
+    <a class="brand" href="/">Wingman</a>
+    <nav>
+      {% block nav %}{% endblock %}
+      <form method="post" action="/logout">
+        <button type="submit" class="button button-quiet">Log out</button>
+      </form>
+    </nav>
+  </header>
+  {% endif %}
+  <main class="page">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>
