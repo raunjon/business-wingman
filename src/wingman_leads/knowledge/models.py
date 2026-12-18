@@ -112,7 +112,8 @@ class Knowledge(_Model):
     def category(self, category_id: str) -> Category | None:
         return next((c for c in self.categories if c.id == category_id), None)
 
-    def _texts(self) -> list[str]:
+    def texts(self) -> list[str]:
+        """Every piece of free text in the knowledge, where links and phones can appear."""
         texts: list[str] = [self.settings.bot_disclosure]
         for section in self.business + self.policies:
             texts += [section.title, section.body]
@@ -125,14 +126,14 @@ class Knowledge(_Model):
 
     def known_urls(self) -> set[str]:
         urls: set[str] = set()
-        for text in self._texts():
+        for text in self.texts():
             urls.update(match.rstrip(".,;:!?") for match in _URL.findall(text))
         return urls
 
     def known_phones(self) -> set[str]:
         """Phone numbers anywhere in the knowledge, as digits only."""
         phones: set[str] = set()
-        for text in self._texts():
+        for text in self.texts():
             for match in _PHONE.findall(_URL.sub(" ", text)):
                 phones.add(re.sub(r"\D", "", match))
         return phones
