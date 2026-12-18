@@ -1,0 +1,34 @@
+# Everything ShopCo Bakes sells. Products have no dates; they are baked to order.
+- id: choc-truffle-cake
+  name: Chocolate truffle cake (1 kg)
+  status: current
+  price: 1100
+  payment_link: https://pay.example.com/choc-truffle-cake
+  details: Dark chocolate sponge with truffle ganache. Serves 8 to 10. Order one day ahead.
+
+- id: red-velvet-cake
+  name: Red velvet cake (1 kg)
+  status: current
+  price: 1250
+  payment_link: https://pay.example.com/red-velvet-cake
+  details: Red velvet sponge with cream cheese frosting. Serves 8 to 10. Order one day ahead.
+
+- id: brownie-box
+  name: Fudge brownie box (box of 6)
+  status: current
+  price: 450
+  payment_link: https://pay.example.com/brownie-box
+  details: Six chewy fudge brownies. Eggless option available at the same price.
+
+- id: cookie-jar
+  name: Butter cookie jar (500 g)
+  status: current
+  price: 380
+  payment_link: https://pay.example.com/cookie-jar
+  details: Classic butter cookies in a reusable glass jar. Keeps for two weeks.
+
+- id: plum-cake
+  name: Christmas plum cake (500 g)
+  status: past
+  price: 650
+  details: Our seasonal plum cake. Sold out for this year.

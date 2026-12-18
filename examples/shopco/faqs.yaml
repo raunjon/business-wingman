@@ -1,0 +1,35 @@
+- id: how-to-order
+  question: How do I place an order?
+  answer: >-
+    Tell us what you'd like and when you need it. We'll send the payment link,
+    and your order is confirmed as soon as payment comes through.
+
+- id: notice
+  question: How much notice do you need?
+  answer: >-
+    One day for cakes, and same day for brownies and cookies if you order before
+    11 AM. Custom cakes need at least three days.
+
+- id: eggless
+  question: Do you have eggless options?
+  answer: >-
+    Yes. The brownie box and both cakes can be made eggless at the same price.
+    Just mention it when you order.
+
+- id: delivery-area
+  question: Do you deliver?
+  answer: >-
+    Yes, within Pune city through a delivery partner, paid separately at actual
+    cost. You can also pick up from our kitchen in Aundh.
+
+- id: custom-cake
+  question: Can you make a custom cake with a name or theme?
+  answer: >-
+    Yes. Send us the size, flavour, message and any picture for reference, and
+    the baker will confirm whether it can be done and the price.
+
+- id: storage
+  question: How should I store the cake?
+  answer: >-
+    Keep cakes in the fridge and take them out 30 minutes before serving. Eat
+    within three days.
