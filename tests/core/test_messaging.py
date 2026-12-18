@@ -1,0 +1,222 @@
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import func, select
+
+from wingman_leads.channels.base import Channel
+from wingman_leads.channels.simulator import SimulatorChannel
+from wingman_leads.core.messaging import InboundResult, MessagingCore
+from wingman_leads.db.base import Base, make_engine, make_session_factory
+from wingman_leads.db.models import Draft, Lead, Message
+
+DEBOUNCE = 20
+
+
+@pytest.fixture
+def core():
+    return MessagingCore({"simulator": SimulatorChannel()}, lambda: DEBOUNCE)
+
+
+def receive(core, session, at, message_id="m1", lead="lead-1", **overrides):
+    fields = dict(
+        channel="simulator",
+        external_lead_id=lead,
+        external_message_id=message_id,
+        kind="text",
+        body="Is the 20 December event still on?",
+        received_at=at,
+    )
+    fields.update(overrides)
+    return core.receive_inbound(session, **fields)
+
+
+def make_draft(session, lead_id, status="pending", covers=1):
+    draft = Draft(
+        lead_id=lead_id,
+        status=status,
+        reply="Yes, it is.",
+        model="claude-opus-5-5",
+        prompt_version="p1",
+        knowledge_version="k1",
+        covers_up_to_message_id=covers,
+    )
+    session.add(draft)
+    session.flush()
+    return draft
+
+
+def message_count(session):
+    return session.scalar(select(func.count()).select_from(Message))
+
+
+def test_simulator_channel_is_a_channel():
+    channel = SimulatorChannel()
+
+    assert isinstance(channel, Channel)
+    assert channel.name == "simulator"
+    first = channel.send_text("lead-1", "hello")
+    assert first.startswith("sim-")
+    assert first != channel.send_text("lead-1", "hello")
+
+
+def test_inbound_creates_lead_and_schedules_draft(core, session, now):
+    result = receive(core, session, now, display_name="Asha")
+
+    assert isinstance(result, InboundResult)
+    assert result.duplicate is False
+    lead = session.get(Lead, result.lead_id)
+    assert (lead.channel, lead.external_id, lead.display_name) == ("simulator", "lead-1", "Asha")
+    assert lead.last_inbound_at == now
+    assert lead.draft_due_at == now + timedelta(seconds=DEBOUNCE)
+    message = session.get(Message, result.message_id)
+    assert (message.direction, message.sender, message.kind) == ("in", "lead", "text")
+    assert (message.channel, message.external_id) == ("simulator", "m1")
+    assert message.body == "Is the 20 December event still on?"
+    assert message.lead_id == lead.id
+
+
+def test_existing_lead_is_reused(core, session, now):
+    first = receive(core, session, now, message_id="m1")
+    second = receive(core, session, now + timedelta(minutes=5), message_id="m2")
+
+    assert second.lead_id == first.lead_id
+    assert session.scalar(select(func.count()).select_from(Lead)) == 1
+
+
+def test_duplicate_inbound_is_ignored(core, session, now):
+    first = receive(core, session, now)
+    lead = session.get(Lead, first.lead_id)
+    due = lead.draft_due_at
+
+    second = receive(core, session, now + timedelta(seconds=7))
+
+    assert second == InboundResult(lead_id=first.lead_id, message_id=None, duplicate=True)
+    assert message_count(session) == 1
+    assert lead.draft_due_at == due
+    assert lead.last_inbound_at == now
+
+
+def test_duplicate_does_not_supersede_pending_draft(core, session, now):
+    first = receive(core, session, now)
+    draft = make_draft(session, first.lead_id, covers=first.message_id)
+
+    receive(core, session, now + timedelta(seconds=30))
+
+    assert draft.status == "pending"
+
+
+def test_burst_extends_debounce(core, session, now):
+    receive(core, session, now, message_id="m1")
+    receive(core, session, now + timedelta(seconds=5), message_id="m2")
+    result = receive(core, session, now + timedelta(seconds=9), message_id="m3")
+
+    lead = session.get(Lead, result.lead_id)
+    assert lead.draft_due_at == now + timedelta(seconds=9 + DEBOUNCE)
+    assert message_count(session) == 3
+
+
+def test_late_delivery_of_older_message_never_moves_times_back(core, session, now):
+    receive(core, session, now + timedelta(seconds=10), message_id="m2")
+    result = receive(core, session, now, message_id="m1")  # delivered late, sent earlier
+
+    lead = session.get(Lead, result.lead_id)
+    assert lead.last_inbound_at == now + timedelta(seconds=10)
+    assert lead.draft_due_at == now + timedelta(seconds=10 + DEBOUNCE)
+    assert result.duplicate is False
+
+
+def test_debounce_is_read_on_every_message(session, now):
+    seconds = [20]
+    core = MessagingCore({"simulator": SimulatorChannel()}, lambda: seconds[0])
+
+    receive(core, session, now, message_id="m1")
+    seconds[0] = 45
+    result = receive(core, session, now + timedelta(seconds=1), message_id="m2")
+
+    lead = session.get(Lead, result.lead_id)
+    assert lead.draft_due_at == now + timedelta(seconds=46)
+
+
+def test_new_inbound_supersedes_pending_draft(core, session, now):
+    first = receive(core, session, now, message_id="m1")
+    pending = make_draft(session, first.lead_id, covers=first.message_id)
+    sent = make_draft(session, first.lead_id, status="sent", covers=first.message_id)
+
+    later = now + timedelta(minutes=2)
+    receive(core, session, later, message_id="m2")
+
+    assert pending.status == "superseded"
+    assert pending.decided_at == later
+    assert sent.status == "sent"
+
+
+def test_new_inbound_leaves_other_leads_drafts_alone(core, session, now):
+    mine = receive(core, session, now, message_id="m1", lead="lead-1")
+    theirs = receive(core, session, now, message_id="m2", lead="lead-2")
+    draft = make_draft(session, theirs.lead_id, covers=theirs.message_id)
+
+    receive(core, session, now + timedelta(seconds=3), message_id="m3", lead="lead-1")
+
+    assert mine.lead_id != theirs.lead_id
+    assert draft.status == "pending"
+
+
+def test_non_text_is_stored_as_other(core, session, now):
+    result = receive(core, session, now, kind="other", body=None)
+
+    message = session.get(Message, result.message_id)
+    assert message.kind == "other"
+    assert message.body is None
+    # Still scheduled: the worker routes non-text messages to a human.
+    assert session.get(Lead, result.lead_id).draft_due_at == now + timedelta(seconds=DEBOUNCE)
+
+
+def test_text_without_body_is_refused(core, session, now):
+    with pytest.raises(ValueError, match="body"):
+        receive(core, session, now, body=None)
+
+    assert message_count(session) == 0
+
+
+def test_unknown_channel_is_refused(core, session, now):
+    with pytest.raises(ValueError, match="channel"):
+        receive(core, session, now, channel="carrier-pigeon")
+
+    assert message_count(session) == 0
+
+
+def test_duplicate_does_not_change_display_name(core, session, now):
+    first = receive(core, session, now, message_id="m1", display_name="Asha")
+    receive(core, session, now + timedelta(seconds=30), message_id="m2", display_name="Asha K")
+
+    receive(core, session, now + timedelta(seconds=60), message_id="m1", display_name="Asha")
+
+    assert session.get(Lead, first.lead_id).display_name == "Asha K"
+
+
+def test_late_older_message_does_not_revert_display_name(core, session, now):
+    receive(core, session, now + timedelta(seconds=10), message_id="m2", display_name="Asha K")
+    result = receive(core, session, now, message_id="m1", display_name="Asha")
+
+    assert session.get(Lead, result.lead_id).display_name == "Asha K"
+
+
+def test_lock_reads_lead_committed_by_another_session(core, tmp_path, now):
+    engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)  # expire_on_commit=False keeps stale copies
+    with factory() as first, factory() as second:
+        receive(core, first, now, message_id="m1")
+        first.commit()
+        cached = first.scalar(select(Lead))  # held, so `first` keeps this stale copy
+
+        receive(core, second, now + timedelta(seconds=30), message_id="m2")
+        second.commit()
+
+        receive(core, first, now + timedelta(seconds=10), message_id="m3")  # delivered late
+        first.commit()
+
+        lead = first.get(Lead, cached.id)
+        assert lead.last_inbound_at == now + timedelta(seconds=30)
+        assert lead.draft_due_at == now + timedelta(seconds=30 + DEBOUNCE)
+    engine.dispose()
