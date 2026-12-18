@@ -58,6 +58,19 @@ def queue(request: Request) -> Response:
 
 @router.get("/leads/{lead_id}")
 def lead_page(request: Request, lead_id: int, error: str | None = None) -> Response:
+    return _render_lead(request, lead_id, error)
+
+
+def _render_lead(
+    request: Request,
+    lead_id: int,
+    error: str | None,
+    *,
+    composer_text: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    """The lead page. `composer_text` puts the owner's own words back in the box after a
+    refused send, so nothing they typed is lost."""
     deps = request.app.state.deps
     now = deps.clock()
     k = deps.holder.current
@@ -83,8 +96,11 @@ def lead_page(request: Request, lead_id: int, error: str | None = None) -> Respo
             "draft": _card(draft, k, now) if draft else None,
             "window_open": view.window_open,
             "error": ERRORS.get(error or ""),
+            "composer_text": composer_text,
         }
-    return request.app.state.templates.TemplateResponse(request, "lead.html", context)
+    return request.app.state.templates.TemplateResponse(
+        request, "lead.html", context, status_code=status_code
+    )
 
 
 @router.post("/drafts/{draft_id}/send")
@@ -102,14 +118,24 @@ def send_draft(
         lead_id = session.scalar(select(Draft.lead_id).where(Draft.id == draft_id))
         if lead_id is None:
             raise HTTPException(404, "No such draft")
-        if final_text is not None and not final_text.strip():
-            return _refused(lead_id, "empty")
+        if final_text is not None:
+            # Browsers send a textarea's line breaks as CRLF; an untouched draft must still
+            # compare equal to what was drafted.
+            final_text = final_text.replace("\r\n", "\n")
+            if not final_text.strip():
+                return _refused(lead_id, "empty")
         try:
             actions.approve(
                 session, draft_id, core=deps.core, now=deps.clock(), final_text=final_text
             )
         except actions.DraftNotPending as refused:
-            return _refused(lead_id, _not_pending_code(refused.status))
+            code = _not_pending_code(refused.status)
+            if code == "superseded" and final_text is not None:
+                # The lead wrote again: show the new message with the owner's words kept.
+                return _render_lead(
+                    request, lead_id, code, composer_text=final_text, status_code=409
+                )
+            return _refused(lead_id, code)
         except WindowClosed:
             return _refused(lead_id, "window_closed")
         except ValueError:
@@ -122,6 +148,7 @@ def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> 
     deps = request.app.state.deps
     with deps.session_factory() as session:
         _require_lead(session, lead_id)
+        text = text.replace("\r\n", "\n")
         if not text.strip():
             return _refused(lead_id, "empty")
         try:

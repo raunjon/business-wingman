@@ -368,3 +368,39 @@ def test_nav_marks_the_current_page(world):
 
 def test_nav_hides_zero_count(world):
     assert 'class="count"' not in world.client.get("/").text
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_multiline_draft_sent_unchanged_counts_as_sent(world):
+    world.inbound()
+    [draft_id] = world.draft(result(reply="Hi Asha!\nThe mixer is ₹1500."))
+
+    # Browsers submit a textarea's line breaks as CRLF.
+    world.client.post(
+        f"/drafts/{draft_id}/send", data={"final_text": "Hi Asha!\r\nThe mixer is ₹1500."}
+    )
+
+    assert world.draft_row(draft_id).status == "sent"
+    assert world.channel.sent == [("lead-1", "Hi Asha!\nThe mixer is ₹1500.")]
+
+
+def test_settings_title_is_plain(world):
+    assert "<title>Settings · Wingman</title>" in world.client.get("/settings").text
+
+
+def test_superseded_send_keeps_the_owners_text(world, waiting):
+    lead_id, draft_id = waiting
+    world.inbound("Also, is there parking?", n=2)
+
+    response = world.client.post(
+        f"/drafts/{draft_id}/send", data={"final_text": "My own careful answer"}
+    )
+
+    # The page comes back with the new message and the owner's words still in the box.
+    assert response.status_code == 409
+    assert world.channel.sent == []
+    assert "wrote again" in response.text
+    assert "Also, is there parking?" in response.text
+    assert "My own careful answer</textarea>" in response.text

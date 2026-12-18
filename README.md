@@ -40,7 +40,7 @@ This starts Postgres and Wingman, runs the database migrations and loads the exa
 
 1. Open <http://localhost:8000> and log in with your `DASHBOARD_PASSWORD`.
 2. Open <http://localhost:8000/simulator> in a second tab. Type as a lead would, e.g. *"when's the next event and how much?"*
-3. About 20 seconds after your last message (Wingman waits in case you are still typing), a draft appears in the queue at <http://localhost:8000>. Press **Send**, **Edit**, **Reply myself** or **Handled outside the chat**. What you send shows up in the simulator.
+3. About 20 seconds after your last message (Wingman waits in case you are still typing), a draft appears in the queue at <http://localhost:8000>. Open it: the reply box is filled with Wingman's suggestion. Press **Send** as it is, change it first, or write your own; **Handled outside the chat** clears it without sending. What you send shows up in the simulator.
 
 Try a sensitive question too, such as *"is it safe to come alone?"*. Wingman never drafts an answer to those; it hands them to you.
 

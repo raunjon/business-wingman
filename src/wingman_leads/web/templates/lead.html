@@ -43,12 +43,12 @@
 {% if draft and draft.reply %}
 <form method="post" action="/drafts/{{ draft.id }}/send" class="card composer">
   <label for="final_text">Reply to {{ name }}</label>
-  <textarea id="final_text" name="final_text" rows="5" required>{{ draft.reply }}</textarea>
+  <textarea id="final_text" name="final_text" rows="5" required>{{ draft.reply if composer_text is none else composer_text }}</textarea>
   <p class="small muted">Wingman's suggestion. Change anything before sending.</p>
 {% else %}
 <form method="post" action="/leads/{{ lead_id }}/reply" class="card composer">
   <label for="text">Reply to {{ name }}</label>
-  <textarea id="text" name="text" rows="5" required></textarea>
+  <textarea id="text" name="text" rows="5" required>{{ composer_text or "" }}</textarea>
 {% endif %}
   <button type="submit" class="button wide">Send</button>
 </form>
