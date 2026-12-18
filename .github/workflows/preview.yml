@@ -1,0 +1,168 @@
+name: PR preview
+
+# A preview of every pull request at https://bw-<n>.ranwinlabs.com (from the branch's BW-<n>; pr-<n> if it has none),
+# built on the staging server's self-hosted wingman runner by /var/www/docker/wingman/preview.sh. Setup and server
+# commands: deploy/README.md.
+#
+#   - Opening a PR builds its preview, every push rebuilds it, closing or merging the PR removes it.
+#   - Actions > PR preview > Run workflow (pick a branch): deploy or remove a preview without a PR.
+#   - Nightly: removes previews whose PR is closed or that haven't been rebuilt in 7 days.
+#   - A branch without a Dockerfile (everything before BW-23) is skipped.
+#
+# Run workflow and the nightly run only work once this file is on master; until then each deploy prunes first.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Deploy or remove the preview for the selected branch
+        type: choice
+        options: [deploy, remove]
+        default: deploy
+  schedule:
+    - cron: "45 2 * * *"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  PREVIEW: /var/www/docker/wingman/preview.sh
+
+# Explicit bash makes GitHub add pipefail, so `preview.sh | tee` fails when preview.sh does.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  preview:
+    # This repo is public, so read this before touching the runner. The job only runs for branches in this repo,
+    # never for forks. That `if` is a filter, not a security boundary: a fork PR runs its own copy of this file and
+    # could drop it, and the runner has the Docker socket (root on the staging server). The real guard is the repo
+    # setting Actions > General > "Require approval for all external contributors": a fork PR's workflows wait for
+    # a maintainer. Never approve one without reading every file under .github/ and deploy/ in it, and never add
+    # this runner's label to a workflow triggered by pull_request_target.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    # A newer push to the same branch supersedes its running build; preview.sh's lock keeps builds for different
+    # branches, and staging deploys, from running at once.
+    concurrency:
+      group: ${{ github.event_name == 'schedule' && 'preview-prune' || format('preview-{0}', github.head_ref || github.ref_name) }}
+      cancel-in-progress: true
+    runs-on: [self-hosted, wingman-staging]
+    timeout-minutes: 30
+    steps:
+      - name: Decide what to do
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          INPUT_ACTION: ${{ inputs.action }}
+        run: |
+          op=none
+          case "$EVENT" in
+            schedule) op=prune ;;
+            workflow_dispatch) op=$INPUT_ACTION ;;
+            pull_request)
+              case "$ACTION" in
+                opened|synchronize|reopened) op=deploy ;;
+                closed) op=remove ;;
+              esac ;;
+          esac
+          [ "$op" = remove ] || [ "$op" = deploy ] || [ "$op" = prune ] || op=none
+          echo "op=$op" >>"$GITHUB_OUTPUT"
+          echo "Action: $op"
+
+      # The list is taken before preview.sh waits on the lock; previews built after this moment are never removed
+      # for their PR by this run.
+      - name: Note when the PR list is taken
+        id: as_of
+        if: steps.plan.outputs.op == 'deploy' || steps.plan.outputs.op == 'prune'
+        run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
+
+      - name: List open PRs
+        id: open
+        if: steps.plan.outputs.op == 'deploy' || steps.plan.outputs.op == 'prune'
+        uses: actions/github-script@v7
+        with:
+          result-encoding: string
+          script: |
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
+            });
+            return pulls.map(p => p.number).join(' ');
+
+      - name: Check out the branch
+        if: steps.plan.outputs.op == 'deploy'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Check for a Dockerfile
+        id: buildable
+        if: steps.plan.outputs.op == 'deploy'
+        run: |
+          if [ -f Dockerfile ]; then
+            echo "ok=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >>"$GITHUB_OUTPUT"
+            echo "::notice::This branch has no Dockerfile yet (BW-23); no preview."
+          fi
+
+      - name: Build and start the preview
+        id: up
+        if: steps.buildable.outputs.ok == 'true'
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          OPEN_PRS: ${{ steps.open.outputs.result }}
+          AS_OF: ${{ steps.as_of.outputs.epoch }}
+        run: |
+          args=(up "$BRANCH" "$GITHUB_WORKSPACE" --sha "$SHA" --open-prs "$OPEN_PRS" --open-prs-as-of "$AS_OF")
+          [ -n "$PR" ] && args+=(--pr "$PR")
+          "$PREVIEW" "${args[@]}" | tee "$RUNNER_TEMP/preview.log"
+          echo "url=$(tail -n 1 "$RUNNER_TEMP/preview.log")" >>"$GITHUB_OUTPUT"
+
+      - name: Remove the preview
+        if: steps.plan.outputs.op == 'remove'
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: '"$PREVIEW" down "$BRANCH" ${PR:+--pr "$PR"}'
+
+      - name: Prune previews
+        if: steps.plan.outputs.op == 'prune'
+        env:
+          OPEN_PRS: ${{ steps.open.outputs.result }}
+          AS_OF: ${{ steps.as_of.outputs.epoch }}
+        run: '"$PREVIEW" prune --max-age-days 7 --open-prs "$OPEN_PRS" --open-prs-as-of "$AS_OF"'
+
+      - name: Comment on the PR
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.up.outputs.url != '' || steps.plan.outputs.op == 'remove')
+        uses: actions/github-script@v7
+        env:
+          OP: ${{ steps.plan.outputs.op }}
+          URL: ${{ steps.up.outputs.url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            const marker = '<!-- wingman-preview -->';
+            const { OP, URL, SHA } = process.env;
+            const body = OP === 'deploy'
+              ? `${marker}\n**Preview:** ${URL}\n\nBuilt from \`${SHA.slice(0, 7)}\`. Fake drafter, simulator on, its own SQLite database (reset when the preview is removed). Removed when this PR closes.`
+              : `${marker}\n**Preview removed.**`;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner, repo: context.repo.repo, issue_number, per_page: 100,
+            });
+            const mine = comments.find(c => c.body && c.body.startsWith(marker));
+            if (mine) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: mine.id, body });
+            } else if (OP === 'deploy') {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number, body });
+            }

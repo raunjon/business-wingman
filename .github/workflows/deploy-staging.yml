@@ -1,0 +1,36 @@
+name: Deploy staging
+
+# Every push to master rebuilds https://wingman.ranwinlabs.com on the staging server (10.0.0.135), via the
+# self-hosted wingman runner and /var/www/docker/wingman/preview.sh. Its data volume survives redeploys.
+# Skipped until master has a Dockerfile (BW-23). Setup: deploy/README.md.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    # Run workflow can pick any branch; only master may take the staging slot (other branches get PR previews).
+    if: github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, wingman-staging]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy master
+        run: |
+          if [ ! -f Dockerfile ]; then
+            echo "::notice::No Dockerfile on master yet (BW-23); nothing to deploy."
+            exit 0
+          fi
+          /var/www/docker/wingman/preview.sh staging "$GITHUB_WORKSPACE" --sha "$GITHUB_SHA"
