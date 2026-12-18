@@ -110,7 +110,9 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
 
     zone = k.settings.zone
     dates = [
-        (label, values + [d for t in texts for d in extract_dates(t, now, tz)])
+        # Only dates written out in full: a weekday in a name ("Friday Mixer") or "every
+        # Saturday" in an FAQ must not vouch for whatever date it would mean today.
+        (label, values + [d for t in texts for d in extract_dates(t, now, tz, relative=False)])
         for label, values, texts in offering_values(
             lambda o: o.starts_at.astimezone(zone).date() if o.starts_at else None
         )
@@ -139,7 +141,11 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
         show=_show_time,
     )
 
-    known_urls = {_url_key(u) for u in k.known_urls()}
+    # Read knowledge links the same way as the reply's, so "*https://x*" in an FAQ is
+    # known as https://x.
+    known_urls = {_url_key(u) for u in k.known_urls()} | {
+        _url_key(u) for text in k.texts() for u in extract_urls(text)
+    }
     for url in _unique(extract_urls(draft.reply), key=_url_key):
         if _url_key(url) not in known_urls:
             failures.append(CheckFailure(UNKNOWN_URL, f"{url} isn't in the knowledge files"))

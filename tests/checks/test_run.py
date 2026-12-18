@@ -87,6 +87,41 @@ def test_wrong_date(k):
     ]
 
 
+def test_weekday_in_an_offering_name_does_not_allow_a_date(k):
+    # ev0 is "Friday Mixer, Lower Parel" on Fri 20 Nov; "Friday" must not allow Fri 18 Dec.
+    failures = run_checks(
+        draft("That event is on 18 Dec 2026.", citations=["offering:ev0"]), k, NOW
+    )
+
+    assert failures == [
+        CheckFailure(
+            "date_mismatch",
+            "Fri 18 Dec 2026 doesn't match the Fri 20 Nov 2026 in Friday Mixer, Lower Parel",
+        )
+    ]
+
+
+def test_relative_words_in_cited_text_do_not_allow_dates(k):
+    weekly = Faq(id="weekly", question="When do you meet?", answer="Every Saturday, from tomorrow.")
+    k_weekly = k.model_copy(update={"faqs": [*k.faqs, weekly]})
+    reply = draft(
+        "Join us this Sat or tomorrow.", citations=["faq:weekly"], categories=["date_venue"]
+    )
+
+    assert [f.detail for f in run_checks(reply, k_weekly, NOW)] == [
+        "Sat 19 Dec 2026 isn't in any cited entry",
+        "Thu 17 Dec 2026 isn't in any cited entry",
+    ]
+
+
+def test_full_date_in_cited_text_passes(k):
+    special = Faq(id="nye", question="New Year's?", answer="Our New Year mixer is on 31 Dec.")
+    k_nye = k.model_copy(update={"faqs": [*k.faqs, special]})
+    reply = draft("See you on 31 Dec!", citations=["faq:nye"], categories=["date_venue"])
+
+    assert run_checks(reply, k_nye, NOW) == []
+
+
 def test_wrong_time(k):
     assert run_checks(draft("Doors open at 8 pm."), k, NOW) == [
         CheckFailure("time_mismatch", f"8 PM doesn't match the 7 PM or 10 PM in {EV1}")
@@ -129,6 +164,16 @@ def test_sensitive_category(k):
 )
 def test_known_url_passes(k, link):
     assert run_checks(draft(f"Book here: {link}"), k, NOW) == []
+
+
+def test_emphasised_link_in_knowledge_matches_a_plain_link(k):
+    pay = Faq(id="pay", question="How do I pay?", answer="Pay at *https://pay.example.com/ev9*.")
+    k_pay = k.model_copy(update={"faqs": [*k.faqs, pay]})
+    reply = draft(
+        "Pay at https://pay.example.com/ev9", citations=["faq:pay"], categories=["booking"]
+    )
+
+    assert run_checks(reply, k_pay, NOW) == []
 
 
 def test_unknown_url(k):

@@ -182,7 +182,7 @@ def _make_date(today: date, day: int, month: int, year: int | None) -> date | No
         return None
 
 
-def extract_dates(text: str, now: datetime, tz: str) -> list[date]:
+def extract_dates(text: str, now: datetime, tz: str, relative: bool = True) -> list[date]:
     """Dates a reply names, resolved in the business's timezone `tz`.
 
     `21 Dec`, `21st December`, `Dec 21`, `December 21, 2026`, `21/12` and `21/12/2026` (day
@@ -190,7 +190,8 @@ def extract_dates(text: str, now: datetime, tz: str) -> list[date]:
     without a year is the next one on or after today. `this Sat` (or just `Sat`) is the next
     Saturday on or after today; `next Sat` is the one a week after that. A weekday written
     next to a full date (`Sat 19 Dec`) is part of that date, not a second one. A naive `now`
-    is taken to be in `tz` already.
+    is taken to be in `tz` already. With ``relative=False`` only dates written out in full
+    count: weekdays, `today` and `tomorrow` are skipped.
     """
     clean = _without_urls(text)
     today = _local_today(now, tz)
@@ -223,7 +224,7 @@ def extract_dates(text: str, now: datetime, tz: str) -> list[date]:
             if e_start >= end or e_end <= start
         )
 
-    for m in _WEEKDAY.finditer(clean):
+    for m in _WEEKDAY.finditer(clean) if relative else ():
         name = (m.group("pname") or m.group("full") or m.group("short")).lower()
         if name[:3] not in _WEEKDAYS:
             continue
@@ -234,7 +235,7 @@ def extract_dates(text: str, now: datetime, tz: str) -> list[date]:
             ahead += 7
         found.append((m.start(), m.end(), today + timedelta(days=ahead)))
 
-    for m in _RELATIVE.finditer(clean):
+    for m in _RELATIVE.finditer(clean) if relative else ():
         offset = 1 if m.group("word").lower() == "tomorrow" else 0
         found.append((m.start(), m.end(), today + timedelta(days=offset)))
 

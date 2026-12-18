@@ -112,6 +112,17 @@ def test_extract_dates(text, expected):
     assert extract_dates(text, NOW, TZ) == expected
 
 
+@pytest.mark.parametrize("text", ["this Sat", "Saturday", "on Sat", "today", "tomorrow"])
+def test_extract_dates_can_skip_relative_dates(text):
+    assert extract_dates(text, NOW, TZ, relative=False) == []
+
+
+def test_extract_dates_keeps_full_dates_when_skipping_relative_ones():
+    assert extract_dates("Sat 19 Dec, then tomorrow", NOW, TZ, relative=False) == [
+        date(2026, 12, 19)
+    ]
+
+
 def test_extract_dates_resolves_in_business_timezone():
     # 20:00 UTC on the 16th is already the 17th in India.
     late_utc = datetime(2026, 12, 16, 20, 0, tzinfo=ZoneInfo("UTC"))
