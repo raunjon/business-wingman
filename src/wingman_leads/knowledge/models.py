@@ -13,8 +13,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, field_validator
 
 _URL = re.compile(r"https?://[^\s<>()\[\]\"']+")
-_PHONE = re.compile(r"\+?\d[\d\s\-()]{6,}\d")
-_MIN_PHONE_DIGITS = 8
+# 8 to 15 digits (the E.164 maximum), with at most one space, dash or ")" between
+# digits. Newlines never join, so numbers listed on separate lines stay separate.
+_PHONE = re.compile(r"(?<!\d)\+?\(?\d(?:(?:[ \t-]|\)[ \t]?)?\d){7,14}(?!\d)")
 
 
 class _Model(BaseModel):
@@ -129,9 +130,7 @@ class Knowledge(_Model):
         phones: set[str] = set()
         for text in self._texts():
             for match in _PHONE.findall(_URL.sub(" ", text)):
-                digits = re.sub(r"\D", "", match)
-                if len(digits) >= _MIN_PHONE_DIGITS:
-                    phones.add(digits)
+                phones.add(re.sub(r"\D", "", match))
         return phones
 
 

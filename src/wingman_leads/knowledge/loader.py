@@ -96,6 +96,10 @@ def _parse_yaml(name: str, raw: dict[str, bytes], errors: list[str]) -> tuple[bo
         where = f" at line {mark.line + 1}" if mark is not None else ""
         problem = getattr(exc, "problem", None) or "invalid YAML"
         errors.append(f"{name}: could not be read as YAML{where} ({problem})")
+    except ValueError as exc:
+        # PyYAML builds unquoted dates itself and raises ValueError for impossible
+        # ones such as 2026-13-19, before any schema check runs.
+        errors.append(f"{name}: has an impossible date or time ({exc})")
     return False, None
 
 

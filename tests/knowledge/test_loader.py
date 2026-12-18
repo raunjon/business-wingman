@@ -186,3 +186,33 @@ def test_markdown_text_before_first_heading_is_reported(eventco_copy: Path):
 
     assert len(exc.value.errors) == 1
     assert "policies.md" in exc.value.errors[0] and "heading" in exc.value.errors[0]
+
+
+@pytest.mark.parametrize("bad", ["2026-13-19", "2026-12-19T25:00:00"])
+def test_invalid_unquoted_date_is_reported(eventco_copy: Path, bad: str):
+    path = eventco_copy / "offerings.yaml"
+    path.write_text(path.read_text().replace("starts_at: 2026-12-19T19:00", f"starts_at: {bad}"))
+    (eventco_copy / "faqs.yaml").unlink()
+
+    with pytest.raises(KnowledgeError) as exc:
+        load_knowledge(eventco_copy)
+
+    errors = exc.value.errors
+    assert len(errors) == 2
+    assert any("offerings.yaml" in e and "date" in e for e in errors)
+    assert any("faqs.yaml" in e for e in errors)
+
+
+def test_phone_numbers_are_kept_apart(eventco_copy: Path):
+    path = eventco_copy / "faqs.yaml"
+    path.write_text(
+        path.read_text()
+        + "\n- id: numbers\n  question: Numbers?\n"
+        + "  answer: |-\n    9820012345\n    9876543210\n"
+        + "    Or 9811122233 9822233344, or (022) 2640 1234.\n"
+    )
+
+    phones = load_knowledge(eventco_copy).known_phones()
+
+    assert {"9820012345", "9876543210", "9811122233", "9822233344", "02226401234"} <= phones
+    assert not any(len(p) > 15 for p in phones)
