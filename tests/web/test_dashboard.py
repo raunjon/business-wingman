@@ -103,14 +103,14 @@ def test_queue_shows_a_drafter_error(world):
 
 
 def test_queue_labels_the_suggested_reply(world, waiting):
-    assert "Suggested reply" in world.client.get("/").text
+    assert "Wingman's draft" in world.client.get("/").text
 
 
 def test_queue_without_reply_asks_owner_to_write(world):
     world.inbound()
     world.draft("refused", "refused")
 
-    assert "No suggested reply" in world.client.get("/").text
+    assert "No draft" in world.client.get("/").text
 
 
 def test_routing_failures_are_notes_not_alerts(world):
@@ -160,7 +160,8 @@ def test_lead_page_composer_prefilled_with_draft(world, waiting):
     assert "Saturday Mixer, Bandra" in text
     assert "Reply to Asha" in text
     assert text.count(f'action="/drafts/{draft_id}/send"') == 1
-    assert f'name="final_text" rows="5" required>{REPLY}</textarea>' in text
+    assert 'name="final_text"' in text
+    assert f">{REPLY}</textarea>" in text
     assert f'action="/leads/{lead_id}/handled"' in text
     assert f'action="/leads/{lead_id}/reply"' not in text
     assert "Edit" not in text
@@ -357,7 +358,7 @@ def test_nav_shows_waiting_count(world, waiting):
     knowledge = world.client.get("/knowledge").text
 
     assert '<span class="count">1</span>' in settings
-    assert '<a href="/" class="nav-link">Queue' in knowledge
+    assert '<a href="/" class="nav-link">Waiting' in knowledge
 
 
 def test_nav_marks_the_current_page(world):
@@ -404,3 +405,101 @@ def test_superseded_send_keeps_the_owners_text(world, waiting):
     assert "wrote again" in response.text
     assert "Also, is there parking?" in response.text
     assert "My own careful answer</textarea>" in response.text
+
+
+# ---------------------------------------------------------------- desk (BW-27)
+
+
+def test_desk_lists_other_waiting_leads(world):
+    asha = world.inbound(lead="lead-1", name="Asha")
+    world.draft(result())
+    bina = world.inbound("Do you do events in Pune?", lead="lead-2", name="Bina")
+    world.draft(result())
+
+    text = world.client.get(f"/leads/{asha}").text
+
+    assert f'href="/leads/{bina}"' in text
+    assert "Do you do events in Pune?" in text
+    assert "mode-lead" in text
+
+
+def test_queue_opens_the_oldest_lead(world):
+    world.inbound(lead="lead-1", name="Asha")
+    [asha_draft] = world.draft(result())
+    world.inbound(lead="lead-2", name="Bina")
+    world.draft(result())
+
+    text = world.client.get("/").text
+
+    assert f'action="/drafts/{asha_draft}/send"' in text
+    assert "mode-list" in text
+
+
+def test_empty_queue_points_to_the_simulator(world):
+    text = world.client.get("/").text
+
+    assert "Nothing waiting" in text
+    assert 'href="/simulator"' in text
+
+
+def test_desk_shows_facts_used(world, waiting):
+    lead_id, _ = waiting
+
+    text = world.client.get(f"/leads/{lead_id}").text
+
+    assert "What Wingman used" in text
+    assert "Saturday Mixer, Bandra" in text
+    assert "Sat 19 Dec, 7 PM" in text
+    assert "₹1500" in text
+    assert "Checks passed" in text
+
+
+def test_failed_checks_replace_checks_passed(world):
+    lead_id = world.inbound()
+    world.draft(result(reply="It is ₹999.", citations=["offering:ev1"]))
+
+    text = world.client.get(f"/leads/{lead_id}").text
+
+    assert "Checks failed" in text
+    assert "Checks passed" not in text
+
+
+def test_unknown_citation_still_renders(world):
+    lead_id = world.inbound()
+    world.draft(result(citations=["faq:nope"]))
+
+    response = world.client.get(f"/leads/{lead_id}")
+
+    assert response.status_code == 200
+    assert "not in the knowledge files" in response.text
+
+
+def test_list_preview_for_non_text(world):
+    with world.factory() as session:
+        world.core.receive_inbound(
+            session,
+            channel="simulator",
+            external_lead_id="lead-9",
+            external_message_id="lead-9-m1",
+            kind="other",
+            body="",
+            display_name="Meera",
+            received_at=world.clock(),
+        )
+        session.commit()
+    world.draft()
+
+    assert "Photo, voice note or file" in world.client.get("/").text
+
+
+def test_answered_lead_page_has_no_composer(world, waiting):
+    lead_id, draft_id = waiting
+    world.client.post(f"/drafts/{draft_id}/send")
+
+    text = world.client.get(f"/leads/{lead_id}").text
+
+    assert REPLY in text
+    assert "/send" not in text.split("<main", 1)[1].split("</main>", 1)[0].replace(
+        "/simulator/send", ""
+    )
+    assert 'name="final_text"' not in text

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>{% block title %}Wingman{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}?v={{ static_version }}">
   <script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
 </head>
 <body>
@@ -17,8 +17,8 @@
   {%- endmacro %}
   <header class="topbar">
     <a class="brand" href="/">Wingman</a>
-    <nav class="nav" aria-label="Main">
-      {% call link("/", "Queue", path == "/" or path.startswith("/leads")) %}{% if waiting %} <span class="count">{{ waiting }}</span>{% endif %}{% endcall %}
+    <nav class="nav" aria-label="Main" hx-boost="true">
+      {% call link("/", "Waiting", path == "/" or path.startswith("/leads")) %}{% if waiting %} <span class="count">{{ waiting }}</span>{% endif %}{% endcall %}
       {{ link("/knowledge", "Knowledge", path.startswith("/knowledge")) }}
       {{ link("/settings", "Settings", path.startswith("/settings")) }}
       {% if request.app.state.deps.settings.simulator_enabled %}
@@ -27,7 +27,7 @@
     </nav>
   </header>
   {% endif %}
-  <main class="page">
+  <main class="{% block main_class %}page{% endblock %}">
     {% block content %}{% endblock %}
   </main>
 </body>

@@ -5,6 +5,7 @@ updates where a page needs them. Every route except ``/healthz``, ``/login`` and
 ``/static`` needs a logged-in session.
 """
 
+import hashlib
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -134,6 +135,10 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.state.deps = deps
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
     app.state.templates.env.globals["waiting_count"] = _waiting_count
+    # Changes with the stylesheet, so a browser holding an old copy fetches the new one.
+    app.state.templates.env.globals["static_version"] = hashlib.sha256(
+        (WEB_DIR / "static" / "app.css").read_bytes()
+    ).hexdigest()[:10]
 
     app.add_middleware(
         SessionMiddleware,
