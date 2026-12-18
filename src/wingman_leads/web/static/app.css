@@ -161,3 +161,44 @@ section.card form { margin: 0; }
 .actions form { margin: 0; }
 details > summary { list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
+
+/* Settings page */
+.panel > * { margin: 0; }
+.block { display: block; font-weight: 400; }
+.success { color: var(--accent); font-weight: 600; }
+.error ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+code { overflow-wrap: anywhere; }
+
+.badge {
+  display: inline-block;
+  margin-top: 0.25rem;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.table-scroll { overflow-x: auto; }
+.categories { width: 100%; border-collapse: collapse; }
+.categories th, .categories td {
+  padding: 0.5rem 0.25rem;
+  text-align: left;
+  vertical-align: top;
+  border-top: 1px solid var(--line);
+}
+.categories thead th { border-top: 0; font-size: 0.875rem; color: var(--muted); }
+.categories form { display: grid; gap: 0.25rem; margin: 0; }
+.mode { font-weight: 600; }
+.button:disabled { cursor: not-allowed; opacity: 0.6; }
+
+/* At phone width, stack each category's cells so nothing needs sideways scrolling. */
+@media (max-width: 30rem) {
+  .categories thead { display: none; }
+  .categories tr { display: grid; grid-template-columns: 1fr 1fr; gap: 0.25rem 0.5rem; padding: 0.5rem 0; border-top: 1px solid var(--line); }
+  .categories th, .categories td { border-top: 0; padding: 0; }
+  .categories th[scope="row"], .categories td:last-child { grid-column: 1 / -1; }
+  .categories td:nth-child(2)::before { content: "Decided "; color: var(--muted); }
+  .categories td:nth-child(3)::before { content: "Unedited "; color: var(--muted); }
+}

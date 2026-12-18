@@ -21,7 +21,7 @@ from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.db.base import utcnow
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.settings import Settings
-from wingman_leads.web import auth, dashboard
+from wingman_leads.web import auth, dashboard, settings_page
 
 WEB_DIR = Path(__file__).parent
 SESSION_COOKIE = "wingman_session"
@@ -67,6 +67,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(dashboard.router)
+    app.include_router(settings_page.router)
     return app
 
 
