@@ -79,9 +79,11 @@ class MessagingCore:
         )
         session.add(message)
 
-        # A message delivered late (a channel retry) must not pull the times backwards.
-        if lead.last_inbound_at is None or received_at > lead.last_inbound_at:
+        # A message delivered late (a channel retry) must not pull the times or the name backwards.
+        if lead.last_inbound_at is None or received_at >= lead.last_inbound_at:
             lead.last_inbound_at = received_at
+            if display_name:
+                lead.display_name = display_name
         due = received_at + timedelta(seconds=self._debounce_seconds())
         if lead.draft_due_at is None or due > lead.draft_due_at:
             lead.draft_due_at = due
@@ -109,8 +111,6 @@ class MessagingCore:
                 lead = self._locked_lead(session, channel, external_id)
                 if lead is None:
                     raise
-        if display_name and lead.display_name != display_name:
-            lead.display_name = display_name
         return lead
 
     @staticmethod
@@ -119,4 +119,6 @@ class MessagingCore:
             select(Lead)
             .where(Lead.channel == channel, Lead.external_id == external_id)
             .with_for_update()
+            # The session may hold an older copy of this lead; read the locked row afresh.
+            .execution_options(populate_existing=True)
         )

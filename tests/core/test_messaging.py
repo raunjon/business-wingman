@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from wingman_leads.channels.base import Channel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core.messaging import InboundResult, MessagingCore
+from wingman_leads.db.base import Base, make_engine, make_session_factory
 from wingman_leads.db.models import Draft, Lead, Message
 
 DEBOUNCE = 20
@@ -182,3 +183,40 @@ def test_unknown_channel_is_refused(core, session, now):
         receive(core, session, now, channel="carrier-pigeon")
 
     assert message_count(session) == 0
+
+
+def test_duplicate_does_not_change_display_name(core, session, now):
+    first = receive(core, session, now, message_id="m1", display_name="Asha")
+    receive(core, session, now + timedelta(seconds=30), message_id="m2", display_name="Asha K")
+
+    receive(core, session, now + timedelta(seconds=60), message_id="m1", display_name="Asha")
+
+    assert session.get(Lead, first.lead_id).display_name == "Asha K"
+
+
+def test_late_older_message_does_not_revert_display_name(core, session, now):
+    receive(core, session, now + timedelta(seconds=10), message_id="m2", display_name="Asha K")
+    result = receive(core, session, now, message_id="m1", display_name="Asha")
+
+    assert session.get(Lead, result.lead_id).display_name == "Asha K"
+
+
+def test_lock_reads_lead_committed_by_another_session(core, tmp_path, now):
+    engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)  # expire_on_commit=False keeps stale copies
+    with factory() as first, factory() as second:
+        receive(core, first, now, message_id="m1")
+        first.commit()
+        cached = first.scalar(select(Lead))  # held, so `first` keeps this stale copy
+
+        receive(core, second, now + timedelta(seconds=30), message_id="m2")
+        second.commit()
+
+        receive(core, first, now + timedelta(seconds=10), message_id="m3")  # delivered late
+        first.commit()
+
+        lead = first.get(Lead, cached.id)
+        assert lead.last_inbound_at == now + timedelta(seconds=30)
+        assert lead.draft_due_at == now + timedelta(seconds=30 + DEBOUNCE)
+    engine.dispose()
