@@ -1,4 +1,5 @@
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from wingman_leads.db.base import make_engine
 
@@ -32,3 +33,15 @@ def test_in_memory_sqlite_creates_no_folder(tmp_path, monkeypatch):
     make_engine("sqlite:///:memory:").dispose()
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_engine_errors_do_not_quote_values():
+    engine = make_engine("sqlite://")
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT * FROM missing WHERE body = :b"), {"b": "call 98765 43210"})
+    except DBAPIError as error:
+        assert "98765" not in str(error)
+    else:
+        raise AssertionError("expected an error")
+    engine.dispose()

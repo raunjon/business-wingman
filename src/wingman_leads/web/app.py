@@ -5,11 +5,14 @@ updates where a page needs them. Every route except ``/healthz``, ``/login`` and
 ``/static`` needs a logged-in session.
 """
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import anthropic
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -17,11 +20,14 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
-from wingman_leads.assistant.drafter import Drafter
+from wingman_leads.assistant.drafter import ClaudeDrafter, Drafter, FakeDrafter
+from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core.messaging import MessagingCore
-from wingman_leads.db.base import utcnow
+from wingman_leads.core.worker import WorkerThread
+from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.knowledge.holder import KnowledgeHolder
-from wingman_leads.notify.base import Notifier
+from wingman_leads.notify.base import Notifier, NullNotifier
+from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import Settings
 from wingman_leads.web import auth, dashboard, settings_page, simulator
 
@@ -38,21 +44,64 @@ class AppDeps:
     # Every owner action sends through the core, never a channel directly.
     core: MessagingCore
     session_factory: sessionmaker[Session]
-    # Used by the simulator's "run due now" (BW-22) and the background worker (BW-23).
+    # Used by the simulator's "run due now" and the background worker.
     drafter: Drafter
     notifier: Notifier
     # "Now" for the reply window and waiting times; tests move it.
     clock: Callable[[], datetime] = field(default=utcnow)
 
 
+def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> AppDeps:
+    """Everything a running Wingman needs, from its settings. Loading the knowledge raises
+    ``KnowledgeError`` if the folder has problems; pass an already loaded ``holder`` to skip."""
+    holder = holder if holder is not None else KnowledgeHolder(settings.knowledge_dir)
+    if settings.drafter == "fake":
+        drafter: Drafter = FakeDrafter([])
+    else:
+        drafter = ClaudeDrafter(
+            anthropic.Anthropic(), settings.wingman_model, settings.wingman_effort
+        )
+    if settings.ntfy_url and settings.ntfy_topic:
+        notifier: Notifier = NtfyNotifier(settings.ntfy_url, settings.ntfy_topic, httpx.Client())
+    else:
+        notifier = NullNotifier()
+    core = MessagingCore(
+        {"simulator": SimulatorChannel()}, lambda: holder.current.settings.debounce_seconds
+    )
+    return AppDeps(
+        settings=settings,
+        holder=holder,
+        core=core,
+        session_factory=make_session_factory(make_engine(settings.database_url)),
+        drafter=drafter,
+        notifier=notifier,
+    )
+
+
 def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
-    """Build the app. ``start_worker`` is accepted now and wired to the worker in BW-23."""
+    """Build the app. With ``start_worker``, a background worker drafts due leads from startup
+    until shutdown, a pass every ``WORKER_INTERVAL_SECONDS``."""
     session_secret = deps.settings.session_secret.get_secret_value()
     # A blank key is public knowledge: anyone could sign {"logged_in": true} and skip login.
     if not session_secret.strip():
         raise ValueError("SESSION_SECRET is empty; set it to a long random value")
 
-    app = FastAPI(title="Wingman", docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        worker = None
+        if start_worker:
+            worker = WorkerThread(deps, interval=deps.settings.worker_interval_seconds)
+            worker.start()
+        app.state.worker = worker
+        try:
+            yield
+        finally:
+            if worker is not None:
+                worker.stop()
+
+    app = FastAPI(
+        title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
     app.state.deps = deps
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
 
