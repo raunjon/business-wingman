@@ -258,7 +258,9 @@ cmd_down() {
     esac
   done
   [ -n "$target" ] || usage 1
-  if [[ "$target" =~ ^(bw|pr)-[0-9]+$ ]]; then
+  # A bare key (by hand) removes whatever holds the slot. With --pr (the workflow) the target is always a branch,
+  # even one named like a key ("bw-23"), so closing a PR never removes a preview another branch has taken over.
+  if [ -z "$pr" ] && [[ "$target" =~ ^(bw|pr)-[0-9]+$ ]]; then
     key=$target
   else
     branch=$target
