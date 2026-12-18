@@ -32,13 +32,18 @@ class AppDeps:
 
 def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     """Build the app. ``start_worker`` is accepted now and wired to the worker in BW-23."""
+    session_secret = deps.settings.session_secret.get_secret_value()
+    # A blank key is public knowledge: anyone could sign {"logged_in": true} and skip login.
+    if not session_secret.strip():
+        raise ValueError("SESSION_SECRET is empty; set it to a long random value")
+
     app = FastAPI(title="Wingman", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.deps = deps
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
 
     app.add_middleware(
         SessionMiddleware,
-        secret_key=deps.settings.session_secret.get_secret_value(),
+        secret_key=session_secret,
         session_cookie=SESSION_COOKIE,
         same_site="lax",
         https_only=deps.settings.public_base_url.startswith("https://"),

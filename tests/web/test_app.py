@@ -119,3 +119,11 @@ def test_empty_configured_password_lets_nobody_in(holder):
 
     assert client.post("/login", data={"password": ""}).status_code == 401
     assert client.get("/").status_code == 303
+
+
+@pytest.mark.parametrize("secret", ["", "   "])
+def test_empty_session_secret_refuses_to_start(holder, secret):
+    settings = Settings(dashboard_password=PASSWORD, session_secret=secret, _env_file=None)
+
+    with pytest.raises(ValueError, match="SESSION_SECRET"):
+        create_app(AppDeps(settings=settings, holder=holder), start_worker=False)
