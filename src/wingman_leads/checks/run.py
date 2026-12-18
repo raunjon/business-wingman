@@ -141,11 +141,9 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
         show=_show_time,
     )
 
-    # Read knowledge links the same way as the reply's, so "*https://x*" in an FAQ is
-    # known as https://x.
-    known_urls = {_url_key(u) for u in k.known_urls()} | {
-        _url_key(u) for text in k.texts() for u in extract_urls(text)
-    }
+    # Read knowledge links with the same extractor as the reply's, and only that one, so
+    # "*https://x*" in an FAQ is known as https://x and nothing looser is let through.
+    known_urls = {_url_key(u) for text in k.texts() for u in extract_urls(text)}
     for url in _unique(extract_urls(draft.reply), key=_url_key):
         if _url_key(url) not in known_urls:
             failures.append(CheckFailure(UNKNOWN_URL, f"{url} isn't in the knowledge files"))

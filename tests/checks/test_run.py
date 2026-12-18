@@ -198,6 +198,24 @@ def test_emphasised_link_in_knowledge_matches_a_plain_link(k):
     assert run_checks(reply, k_pay, NOW) == []
 
 
+@pytest.mark.parametrize(
+    ("known", "stated", "passes"),
+    [
+        ("*https://pay.example.com/ev9*", "https://pay.example.com/ev9*", False),
+        ("https://pay.example.com/c?items[]=AbC", "https://pay.example.com/c?items", False),
+        ("https://pay.example.com/c?items[]=AbC", "https://pay.example.com/c?items[]=AbC", True),
+        ("[map](https://example.com/a_(b))", "https://example.com/a_(b)", True),
+    ],
+)
+def test_known_links_are_read_like_reply_links(k, known, stated, passes):
+    pay = Faq(id="pay", question="How do I pay?", answer=f"Pay at {known}")
+    k_pay = k.model_copy(update={"faqs": [*k.faqs, pay]})
+    reply = draft(f"Pay at {stated} now", citations=["faq:pay"], categories=["booking"])
+
+    codes = [f.code for f in run_checks(reply, k_pay, NOW)]
+    assert codes == ([] if passes else ["unknown_url"])
+
+
 def test_unknown_url(k):
     failures = run_checks(draft("Pay at https://pay.example.com/ev2"), k, NOW)
 
