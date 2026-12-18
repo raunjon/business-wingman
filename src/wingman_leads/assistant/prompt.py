@@ -1,0 +1,146 @@
+"""The instructions Claude follows when drafting a reply.
+
+The system prompt is built only from the knowledge files, so it is byte-identical for every
+lead while the knowledge version stays the same, and can be cached. Everything that changes
+per request (the time, the offering, the conversation) goes in the user turn.
+
+Change ``PROMPT_VERSION`` whenever the wording or layout below changes: it is stored on every
+draft, so results can be compared between prompt versions.
+"""
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from wingman_leads.assistant.schema import HistoryItem
+from wingman_leads.knowledge.models import Knowledge, Offering
+
+PROMPT_VERSION = "draft-v1"
+
+
+def build_system_prompt(k: Knowledge) -> str:
+    """Role, rules, categories, then every knowledge entry labelled ``[<entry id>]``."""
+    s = k.settings
+    parts = [
+        _role(k),
+        _rules(k),
+        "# Categories\n\nPick categories only from this list.\n\n"
+        + "\n".join(
+            f"- {c.id}: {c.description}{' (sensitive)' if c.sensitive else ''}"
+            for c in k.categories
+        ),
+        "# Knowledge\n\nEverything you may state. Each entry starts with its id in brackets; "
+        "cite entries by that id without the brackets.",
+    ]
+    for section in k.business:
+        parts.append(f"[business:{section.id}]\n{section.title}\n{section.body}")
+    for offering in k.offerings:
+        parts.append(_offering(offering, s.zone, s.currency_symbols))
+    for faq in k.faqs:
+        parts.append(f"[faq:{faq.id}]\nQ: {faq.question}\nA: {faq.answer}")
+    for policy in k.policies:
+        parts.append(f"[policy:{policy.id}]\n{policy.title}\n{policy.body}")
+    return "\n\n".join(parts) + "\n"
+
+
+def build_user_turn(
+    history: list[HistoryItem], now: datetime, tz: str, offering_id: str | None = None
+) -> str:
+    """The per-request part: local time first, then the offering (if known), then the
+    conversation oldest first, ending with the instruction to draft."""
+    zone = ZoneInfo(tz)
+    local = now.replace(tzinfo=zone) if now.tzinfo is None else now.astimezone(zone)
+    lines = [f"Current local time: {_when(local)}"]
+    if offering_id:
+        lines.append(f"This lead is asking about {offering_id}.")
+    if not any(item.direction == "out" for item in history):
+        lines.append("This is the first reply to this lead.")
+    lines += ["", "Conversation so far:"]
+    for item in history:
+        if item.direction == "out":
+            lines.append(f"[business] {item.text or ''}")
+        elif item.kind == "text" and item.text is not None:
+            lines.append(f"[lead] {item.text}")
+        else:
+            lines.append("[lead sent a non-text message]")
+    lines += ["", "Draft the next reply."]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- pieces
+
+
+def _role(k: Knowledge) -> str:
+    name = k.settings.name
+    return (
+        f"# Role\n\n"
+        f"You draft WhatsApp replies to leads for {name}. You speak as {name}, in the first "
+        f'person plural ("we"), and never claim to be a person. If a lead asks whether they '
+        f"are talking to a bot or a person, answer truthfully, using this line: "
+        f'"{k.settings.bot_disclosure}"\n\n'
+        f"A team member reads your draft and may send it, edit it, or reply themselves. Some "
+        f"drafts are sent automatically, so write every reply as if it goes out unread."
+    )
+
+
+def _rules(k: Knowledge) -> str:
+    symbol = k.settings.currency_symbols[0] if k.settings.currency_symbols else ""
+    return "\n".join(
+        [
+            "# Rules",
+            "",
+            "1. Use only facts from the knowledge below. Never invent or guess a price, date, "
+            "time, place, link, phone number, policy or promise. If the answer is not in the "
+            "knowledge, say a team member will get back to them, and set needs_human to true.",
+            "2. Cite every entry you take a fact from, by its id (for example offering:ev1 or "
+            "faq:parking). Cite nothing you did not use.",
+            f"3. Write prices with the currency symbol as in the knowledge (for example "
+            f"{symbol}1500), dates as day and month (Sat 19 Dec) and times as on the clock "
+            f"(7 PM). Copy links and phone numbers exactly as written in the knowledge.",
+            "4. Set needs_human to true, with a short reason in needs_human_reason, when the "
+            "answer is not in the knowledge, when the message is a complaint, emotional, "
+            "sensitive or about whether this is right for them personally, or when you are not "
+            "sure what they mean. Whenever any category on the draft is marked (sensitive), "
+            "always set needs_human to true. "
+            "Still draft a short, polite holding reply. Otherwise leave needs_human_reason "
+            "empty.",
+            "5. Pick one or more categories from the list for what the lead asked. If no "
+            'category fits, use "other".',
+            "6. Reply in English. If the lead is not writing in English, set language to "
+            '"other" and needs_human to true, and draft a short holding reply in English. '
+            'Otherwise set language to "en".',
+            "7. Keep replies short, in the tone described in the knowledge (look for a tone of "
+            "voice section), and follow anything the knowledge says the business never does.",
+            "8. If this is the first reply to this lead, start it with the line above about "
+            "being an assistant, word for word.",
+            "9. Set confidence to high when the knowledge answers the question fully and "
+            "clearly, medium when it answers only part of it or you had to interpret the "
+            "question, and low otherwise.",
+        ]
+    )
+
+
+def _offering(offering: Offering, zone: ZoneInfo, symbols: list[str]) -> str:
+    symbol = symbols[0] if symbols else ""
+    lines = [f"[offering:{offering.id}]", offering.name, f"Status: {offering.status}"]
+    if offering.starts_at is not None:
+        lines.append(f"Starts: {_when(offering.starts_at.astimezone(zone))}")
+    if offering.location:
+        lines.append(f"Location: {offering.location}")
+    if offering.price is not None:
+        lines.append(f"Price: {symbol}{_number(offering.price)}")
+    if offering.payment_link:
+        lines.append(f"Payment link: {offering.payment_link}")
+    if offering.details:
+        lines.append(f"Details: {offering.details}")
+    return "\n".join(lines)
+
+
+def _when(moment: datetime) -> str:
+    """``Sat 19 Dec 2026, 7:00 PM``: unambiguous, and in the form the date checks read."""
+    hour = moment.hour % 12 or 12
+    return f"{moment:%a} {moment.day} {moment:%b %Y}, {hour}:{moment:%M} {moment:%p}"
+
+
+def _number(value: object) -> str:
+    text = str(value)
+    return text[:-2] if text.endswith(".0") else text
