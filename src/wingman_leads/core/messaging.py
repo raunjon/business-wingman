@@ -3,6 +3,9 @@
 Inbound messages are deduplicated by the channel's message id, a burst is answered once
 (`draft_due_at` is pushed back on every message and persisted, so a restart keeps it), and a new
 message supersedes any draft still waiting for the owner, so an outdated reply can't be approved.
+
+Every outbound message goes through `send_text`, which refuses free text outside the 24-hour
+window after the lead's last message. Nothing else may call a channel's `send_text`.
 """
 
 from collections.abc import Callable
@@ -17,12 +20,30 @@ from sqlalchemy.orm import Session
 from wingman_leads.channels.base import Channel
 from wingman_leads.db.models import Draft, Lead, Message
 
+# Free text may only be sent this long after the lead's last message; after that, only templates.
+REPLY_WINDOW = timedelta(hours=24)
+
 
 @dataclass(frozen=True)
 class InboundResult:
     lead_id: int
     message_id: int | None
     duplicate: bool
+
+
+class WindowClosed(Exception):
+    """Free text can't be sent: the lead's last message is more than 24 hours old (or none)."""
+
+    def __init__(self, last_inbound_at: datetime | None):
+        self.last_inbound_at = last_inbound_at
+        if last_inbound_at is None:
+            reason = "This lead has never written, so a free-text reply can't be sent."
+        else:
+            reason = (
+                "The lead's last message is more than 24 hours old, so a free-text reply can't "
+                "be sent; only an approved template can reach them now."
+            )
+        super().__init__(reason)
 
 
 class MessagingCore:
@@ -96,6 +117,61 @@ class MessagingCore:
             draft.decided_at = received_at
         session.flush()
         return InboundResult(lead_id=lead.id, message_id=message.id, duplicate=False)
+
+    def send_text(
+        self,
+        session: Session,
+        *,
+        lead_id: int,
+        text: str,
+        sender: Literal["assistant", "owner", "api"],
+        now: datetime,
+        draft_id: int | None = None,
+    ) -> int:
+        """Send free text to a lead and store it; return the stored message's id.
+
+        Raises `WindowClosed` (and sends nothing) outside the 24-hour window. The channel is
+        called before anything is stored, so a channel error leaves no outbound row. Flushes;
+        the caller commits.
+        """
+        if not text.strip():
+            raise ValueError("text to send is empty")
+        # Same lock as `receive_inbound`, so the window is judged on the lead's latest message.
+        lead = session.scalar(
+            select(Lead)
+            .where(Lead.id == lead_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if lead is None:
+            raise LookupError(f"no lead with id {lead_id}")
+        if not self.window_open(lead, now):
+            raise WindowClosed(lead.last_inbound_at)
+        channel = self.channels.get(lead.channel)
+        if channel is None:
+            raise ValueError(f"unknown channel '{lead.channel}'")
+
+        external_id = channel.send_text(lead.external_id, text)
+        message = Message(
+            lead_id=lead.id,
+            channel=lead.channel,
+            external_id=external_id,
+            direction="out",
+            kind="text",
+            body=text,
+            sender=sender,
+            draft_id=draft_id,
+            source=lead.source,
+            created_at=now,
+        )
+        session.add(message)
+        session.flush()
+        return message.id
+
+    @staticmethod
+    def window_open(lead: Lead, now: datetime) -> bool:
+        """Whether free text may be sent to `lead` at `now`."""
+        return lead.last_inbound_at is not None and now - lead.last_inbound_at <= REPLY_WINDOW
 
     def _lock_or_create_lead(
         self, session: Session, channel: str, external_id: str, display_name: str | None
