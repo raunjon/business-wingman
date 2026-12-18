@@ -6,17 +6,27 @@ from typing import Literal
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_ENV = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+
+class DatabaseSettings(BaseSettings):
+    """Just the database location, so tools like Alembic can read it without the app's secrets."""
+
+    model_config = _ENV
+
+    database_url: str = "sqlite:///./data/wingman.db"
+
 
 class KnowledgeSettings(BaseSettings):
-    """The settings `wingman check` needs; it must run without the server's secrets."""
+    """Just the knowledge folder, so `wingman check` runs without the app's secrets."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = _ENV
 
     knowledge_dir: Path = Path("./knowledge")
 
 
-class Settings(KnowledgeSettings):
-    database_url: str = "sqlite:///./data/wingman.db"
+class Settings(DatabaseSettings, KnowledgeSettings):
+    model_config = _ENV
 
     wingman_model: str = "claude-opus-5-5"
     wingman_effort: Literal["low", "medium", "high"] = "medium"
