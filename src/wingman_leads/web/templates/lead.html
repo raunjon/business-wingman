@@ -1,8 +1,15 @@
 {% extends "base.html" %}
 {% block title %}{{ name }} · Wingman{% endblock %}
 {% block content %}
-<p><a href="/" class="back">&larr; Queue</a></p>
-<h1>{{ name }}</h1>
+<header class="lead-head">
+  <h1>{{ name }}</h1>
+  {% if draft %}
+  <div class="tags">
+    {% for c in draft.categories %}<span class="tag">{{ c }}</span>{% endfor %}
+    <span class="muted small">waiting {{ draft.waiting }}</span>
+  </div>
+  {% endif %}
+</header>
 
 {% if error %}<p class="card error-box" role="alert">{{ error }}</p>{% endif %}
 
@@ -15,57 +22,42 @@
   {% endfor %}
 </ol>
 
-{% if not window_open %}
-<p class="card notice">The 24-hour reply window has closed, so a free-text reply can't be sent.
-  Only an approved template can reach this lead now.</p>
-{% endif %}
-
 {% if draft %}
-<section class="card">
-  <h2>Draft reply</h2>
+<section class="draft-notes">
+  {% if draft.alerts %}
+  <p class="small error"><strong>Checks failed: read the draft carefully before sending.</strong></p>
+  {% endif %}
   {% set card = draft %}
-  {% include "_draft.html" %}
+  {% include "_notes.html" %}
   {% if draft.citations %}
   <p class="small muted">Based on: {{ draft.citations | join(", ") }}</p>
   {% endif %}
   {% if draft.model %}
   <p class="small muted" id="draft-model">Written by {{ draft.model_label }} <code>{{ draft.model }}</code></p>
   {% endif %}
-  {% if draft.alerts %}
-  <p class="small error">Checks failed: read the draft carefully before sending.</p>
-  {% endif %}
-
-  {% if window_open %}
-  {% if draft.reply %}
-  <form method="post" action="/drafts/{{ draft.id }}/send">
-    <button type="submit" class="button wide">Send</button>
-  </form>
-  {% endif %}
-  <details {% if not draft.reply %}open{% endif %}>
-    <summary class="button button-quiet wide">Edit</summary>
-    <form method="post" action="/drafts/{{ draft.id }}/send" class="stack">
-      <label for="final_text">Your version</label>
-      <textarea id="final_text" name="final_text" rows="5" required>{{ draft.reply }}</textarea>
-      <button type="submit" class="button wide">Send edited reply</button>
-    </form>
-  </details>
-  {% endif %}
 </section>
 {% endif %}
 
-<section class="actions">
-  {% if window_open %}
-  <details>
-    <summary class="button button-quiet wide">Reply myself</summary>
-    <form method="post" action="/leads/{{ lead_id }}/reply" class="stack">
-      <label for="text">Your reply</label>
-      <textarea id="text" name="text" rows="4" required></textarea>
-      <button type="submit" class="button wide">Send my reply</button>
-    </form>
-  </details>
-  {% endif %}
-  <form method="post" action="/leads/{{ lead_id }}/handled">
-    <button type="submit" class="button button-quiet wide">Handled outside the chat</button>
-  </form>
-</section>
+{% if window_open %}
+{# One box for every answer: the draft pre-filled when there is one, the owner's own words when not. #}
+{% if draft and draft.reply %}
+<form method="post" action="/drafts/{{ draft.id }}/send" class="card composer">
+  <label for="final_text">Reply to {{ name }}</label>
+  <textarea id="final_text" name="final_text" rows="5" required>{{ draft.reply }}</textarea>
+  <p class="small muted">Wingman's suggestion. Change anything before sending.</p>
+{% else %}
+<form method="post" action="/leads/{{ lead_id }}/reply" class="card composer">
+  <label for="text">Reply to {{ name }}</label>
+  <textarea id="text" name="text" rows="5" required></textarea>
+{% endif %}
+  <button type="submit" class="button wide">Send</button>
+</form>
+{% else %}
+<p class="card notice">The 24-hour reply window has closed, so a free-text reply can't be sent.
+  Only an approved template can reach this lead now.</p>
+{% endif %}
+
+<form method="post" action="/leads/{{ lead_id }}/handled" class="secondary">
+  <button type="submit" class="button button-link">Handled outside the chat</button>
+</form>
 {% endblock %}

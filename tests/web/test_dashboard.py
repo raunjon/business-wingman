@@ -148,7 +148,7 @@ def test_queue_hides_knowledge_version(world, waiting):
 # ---------------------------------------------------------------- lead page
 
 
-def test_lead_page_shows_conversation_draft_and_actions(world, waiting):
+def test_lead_page_composer_prefilled_with_draft(world, waiting):
     lead_id, draft_id = waiting
 
     response = world.client.get(f"/leads/{lead_id}")
@@ -156,15 +156,45 @@ def test_lead_page_shows_conversation_draft_and_actions(world, waiting):
     assert response.status_code == 200
     text = response.text
     assert "How much is the Saturday mixer?" in text
-    assert REPLY in text
     # The cited entry by its name, not only its id.
     assert "Saturday Mixer, Bandra" in text
-    assert f'action="/drafts/{draft_id}/send"' in text
-    assert 'name="final_text"' in text
-    assert f'action="/leads/{lead_id}/reply"' in text
+    assert "Reply to Asha" in text
+    assert text.count(f'action="/drafts/{draft_id}/send"') == 1
+    assert f'name="final_text" rows="5" required>{REPLY}</textarea>' in text
     assert f'action="/leads/{lead_id}/handled"' in text
-    for label in ("Send", "Edit", "Reply myself", "Handled outside"):
-        assert label in text
+    assert f'action="/leads/{lead_id}/reply"' not in text
+    assert "Edit" not in text
+    assert "Reply myself" not in text
+
+
+def test_lead_page_composer_without_reply_posts_own_reply(world):
+    lead_id = world.inbound()
+    world.draft("refused", "refused")
+
+    text = world.client.get(f"/leads/{lead_id}").text
+
+    assert f'action="/leads/{lead_id}/reply"' in text
+    assert 'name="text"' in text
+    assert "/send" not in text
+
+
+def test_send_unchanged_from_composer_counts_as_sent(world, waiting):
+    _, draft_id = waiting
+
+    world.client.post(f"/drafts/{draft_id}/send", data={"final_text": REPLY})
+
+    assert world.draft_row(draft_id).status == "sent"
+
+
+def test_blank_composer_is_refused(world, waiting):
+    lead_id, draft_id = waiting
+
+    response = world.client.post(f"/drafts/{draft_id}/send", data={"final_text": "   "})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/leads/{lead_id}?error=empty"
+    assert world.channel.sent == []
+    assert world.draft_row(draft_id).status == "pending"
 
 
 def test_lead_page_shows_failed_checks_in_plain_words(world):

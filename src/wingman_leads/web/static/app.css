@@ -225,3 +225,17 @@ a.tag-on { color: var(--accent-text); }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
+
+/* Lead page: one composer, then a quiet way out. */
+.lead-head h1 { margin-bottom: 0.25rem; }
+.draft-notes { display: grid; gap: 0.25rem; margin: 0 0 0.75rem; }
+.draft-notes > * { margin: 0; }
+.composer { display: grid; gap: 0.5rem; }
+.composer p { margin: 0; }
+.secondary { margin: 0.5rem 0 2rem; text-align: center; }
+.button-link {
+  color: var(--muted);
+  background: transparent;
+  font-weight: 400;
+  text-decoration: underline;
+}

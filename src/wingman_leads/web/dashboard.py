@@ -1,4 +1,4 @@
-"""Dashboard pages: the approval queue and one lead's page with the four owner actions.
+"""Dashboard pages: the approval queue and one lead's page with its reply composer.
 
 Every route here needs a logged-in session. Actions answer with a redirect (post/redirect/get),
 so a phone's back button or a reload never repeats a send. When an action is refused, the
@@ -91,12 +91,19 @@ def lead_page(request: Request, lead_id: int, error: str | None = None) -> Respo
 def send_draft(
     request: Request, draft_id: int, final_text: Annotated[str | None, Form()] = None
 ) -> Response:
-    """Send as drafted, or with the owner's edit when the Edit form sends `final_text`."""
+    """Send what the composer holds (`final_text`): unchanged counts as sent as drafted.
+
+    A blank box is refused rather than falling back to the draft: the owner cleared it, so
+    sending the original would not be what they meant. Without `final_text` at all, the draft
+    goes as drafted.
+    """
     deps = request.app.state.deps
     with deps.session_factory() as session:
         lead_id = session.scalar(select(Draft.lead_id).where(Draft.id == draft_id))
         if lead_id is None:
             raise HTTPException(404, "No such draft")
+        if final_text is not None and not final_text.strip():
+            return _refused(lead_id, "empty")
         try:
             actions.approve(
                 session, draft_id, core=deps.core, now=deps.clock(), final_text=final_text
