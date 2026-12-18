@@ -8,6 +8,7 @@ from world import REPLY, World, result
 
 from wingman_leads.core.automation import set_mode
 from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.web.simulator import slug
 
 QUESTION = "When is the next event?"
 
@@ -245,3 +246,25 @@ def test_run_due_without_htmx_redirects_back(world):
 
     assert response.status_code == 303
     assert response.headers["location"] == "/simulator?lead=asha-rao"
+
+
+def test_slug_never_ends_in_a_hyphen_and_is_stable():
+    # 63 letters, a space, one more letter: cutting at 64 would leave a trailing hyphen.
+    name = "a" * 63 + " b"
+
+    once = slug(name)
+
+    assert len(once) <= 64
+    assert not once.endswith("-")
+    assert slug(once) == once
+
+
+def test_run_due_without_htmx_returns_to_a_long_named_lead(world):
+    name = "a" * 63 + " b"
+    send(world, name=name)
+    external_id = slug(name)
+
+    response = world.client.post("/simulator/run-due", data={"lead": external_id})
+
+    assert response.headers["location"] == f"/simulator?lead={external_id}"
+    assert world.client.get(response.headers["location"]).status_code == 200

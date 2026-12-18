@@ -33,7 +33,8 @@ _NOT_TEXT = "(photo)"
 
 def slug(name: str) -> str:
     """The lead's id on the simulator channel, from the name typed: "Asha Rao" → "asha-rao"."""
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64]
+    # Cut before the final strip, so the id never ends in "-" and slug(slug(x)) == slug(x).
+    return re.sub(r"[^a-z0-9]+", "-", name.lower())[:64].strip("-")
 
 
 @router.get("")
