@@ -13,7 +13,7 @@ draft whose 24-hour window has closed is saved as `expired` before `WindowClosed
 
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.core.messaging import MessagingCore, WindowClosed
@@ -155,6 +155,18 @@ def _resolve(lead: Lead, message_id: int | None) -> None:
 
 
 def _locked_lead(session: Session, lead_id: int) -> Lead:
+    """Lock the lead for the rest of the transaction and read it afresh.
+
+    SQLite ignores `FOR UPDATE`, so a no-op write takes the lock first: SQLite's write lock
+    (a second action waits for this one to commit, then reads what it did) and the row lock on
+    Postgres. Without it, two Sends could both see the draft pending and both reach the channel.
+    """
+    session.execute(
+        update(Lead)
+        .where(Lead.id == lead_id)
+        .values(id=Lead.id)
+        .execution_options(synchronize_session=False)
+    )
     lead = session.scalar(
         select(Lead)
         .where(Lead.id == lead_id)

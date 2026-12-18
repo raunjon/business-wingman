@@ -1,3 +1,4 @@
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -180,6 +181,45 @@ def test_double_approve_from_two_sessions_sends_once(factory, core, channel, wai
             approve(two, draft.id, core=core, now=now + timedelta(minutes=5))
 
     assert len(channel.sent) == 1
+
+
+def test_concurrent_approvals_send_once(factory, waiting, now):
+    """Two Sends at the same moment: the second waits for the first, then is refused.
+
+    On SQLite `with_for_update()` takes no lock, so the lead lock must come from a write.
+    """
+    _, draft = waiting
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowChannel(RecordingChannel):
+        def send_text(self, to, text):
+            entered.set()
+            release.wait(5)
+            return super().send_text(to, text)
+
+    slow = SlowChannel()
+    core = MessagingCore({"simulator": slow}, lambda: DEBOUNCE)
+    errors: list[Exception] = []
+
+    def tap():
+        with factory() as s:
+            try:
+                approve(s, draft.id, core=core, now=now + timedelta(minutes=5))
+            except Exception as error:
+                errors.append(error)
+
+    first = threading.Thread(target=tap)
+    first.start()
+    assert entered.wait(5)
+    second = threading.Thread(target=tap)
+    second.start()
+    second.join(0.5)  # give the second tap time to reach the channel, if nothing stops it
+    release.set()
+    first.join(10)
+    second.join(10)
+
+    assert len(slow.sent) == 1
+    assert [type(e) for e in errors] == [DraftNotPending]
 
 
 def test_approve_after_window_expires(session, core, channel, waiting, now):
