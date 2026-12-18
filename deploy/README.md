@@ -16,9 +16,15 @@ server (fake drafter by default) and serve `wingman serve` on port 8000, with `/
 ```
 /var/www/docker/wingman/
 ├── preview.sh     copy of deploy/preview.sh
-└── .env           from deploy/preview.env.example (chmod 600)
+├── .env           from deploy/preview.env.example (chmod 600)
+└── knowledge/     optional: the knowledge folder master runs on (never in this repo)
 ~/actions-runners/wingman/   self-hosted runner for raunjon/business-wingman, label wingman-staging
 ```
+
+**Knowledge.** If `knowledge/` exists, master mounts it read-only over the image's eventco example, so it
+survives redeploys. Each deploy runs `wingman check` on it first and leaves the running container alone if that
+fails. To change it, replace the files and press **Reload** on the Settings page (or
+`docker restart wingman-wingman`). Previews always use the example knowledge built into their image.
 
 ```
 cd /var/www/docker/wingman
