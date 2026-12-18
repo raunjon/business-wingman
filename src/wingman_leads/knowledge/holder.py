@@ -147,7 +147,7 @@ class KnowledgeHolder:
     def _note(self, url: str, errors: list[str], from_saved_copy: bool = False) -> None:
         if errors:
             # The lines name the entry and field, never the response body.
-            log.warning("offerings API: %s", "; ".join(errors))
+            log.warning("%s", "; ".join(errors))
             # A failure after a start from the saved copy still serves the saved copy.
             previous = self.offerings_status
             from_saved_copy = from_saved_copy or (previous is not None and previous.from_saved_copy)

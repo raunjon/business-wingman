@@ -343,6 +343,7 @@ def test_failed_refresh_keeps_the_previous_version(folder, api, endpoint, saved_
     assert SECRET_BODY_MARKER not in " ".join(result.errors)
     assert SECRET_BODY_MARKER not in caplog.text
     assert TOKEN not in caplog.text
+    assert "offerings API: offerings API" not in caplog.text
 
 
 @pytest.mark.parametrize("how", ["unreachable", "http_500", "bad_json", "failing_check"])
