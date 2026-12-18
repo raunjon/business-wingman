@@ -63,12 +63,14 @@ class MessagingCore:
         body: str | None,
         received_at: datetime,
         display_name: str | None = None,
+        source: str = "live",
     ) -> InboundResult:
         """Store one inbound message and schedule a reply. Flushes; the caller commits.
 
         A message whose `(channel, external_message_id)` is already stored changes nothing.
         `kind="other"` (an image, a voice note) is stored without needing a body; the worker
-        routes it to a human.
+        routes it to a human. `source` marks a lead created here (and so its messages), e.g.
+        "simulator"; an existing lead keeps its own.
         """
         if channel not in self.channels:
             raise ValueError(f"unknown channel '{channel}'")
@@ -77,7 +79,7 @@ class MessagingCore:
 
         # Lock the lead first: concurrent deliveries for one lead, and the worker publishing a
         # draft for it, take turns, so the duplicate check below can't race.
-        lead = self._lock_or_create_lead(session, channel, external_lead_id, display_name)
+        lead = self._lock_or_create_lead(session, channel, external_lead_id, display_name, source)
 
         existing = session.scalar(
             select(Message.id).where(
@@ -174,13 +176,23 @@ class MessagingCore:
         return lead.last_inbound_at is not None and now - lead.last_inbound_at <= REPLY_WINDOW
 
     def _lock_or_create_lead(
-        self, session: Session, channel: str, external_id: str, display_name: str | None
+        self,
+        session: Session,
+        channel: str,
+        external_id: str,
+        display_name: str | None,
+        source: str,
     ) -> Lead:
         lead = self._locked_lead(session, channel, external_id)
         if lead is None:
             try:
                 with session.begin_nested():
-                    lead = Lead(channel=channel, external_id=external_id, display_name=display_name)
+                    lead = Lead(
+                        channel=channel,
+                        external_id=external_id,
+                        display_name=display_name,
+                        source=source,
+                    )
                     session.add(lead)
             except IntegrityError:
                 # Another delivery created this lead first; take its row (and its lock).

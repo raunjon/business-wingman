@@ -15,6 +15,9 @@
     <nav>
       {% block nav %}{% endblock %}
       <a class="button button-quiet" href="/settings">Settings</a>
+      {% if request.app.state.deps.settings.simulator_enabled %}
+      <a class="button button-quiet" href="/simulator">Simulator</a>
+      {% endif %}
       <form method="post" action="/logout">
         <button type="submit" class="button button-quiet">Log out</button>
       </form>

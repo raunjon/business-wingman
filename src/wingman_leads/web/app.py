@@ -17,11 +17,13 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
+from wingman_leads.assistant.drafter import Drafter
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.db.base import utcnow
 from wingman_leads.knowledge.holder import KnowledgeHolder
+from wingman_leads.notify.base import Notifier
 from wingman_leads.settings import Settings
-from wingman_leads.web import auth, dashboard, settings_page
+from wingman_leads.web import auth, dashboard, settings_page, simulator
 
 WEB_DIR = Path(__file__).parent
 SESSION_COOKIE = "wingman_session"
@@ -29,13 +31,16 @@ SESSION_COOKIE = "wingman_session"
 
 @dataclass(frozen=True)
 class AppDeps:
-    """What the web app needs. Later tickets add the drafter and notifier (for the worker)."""
+    """What the web app needs."""
 
     settings: Settings
     holder: KnowledgeHolder
     # Every owner action sends through the core, never a channel directly.
     core: MessagingCore
     session_factory: sessionmaker[Session]
+    # Used by the simulator's "run due now" (BW-22) and the background worker (BW-23).
+    drafter: Drafter
+    notifier: Notifier
     # "Now" for the reply window and waiting times; tests move it.
     clock: Callable[[], datetime] = field(default=utcnow)
 
@@ -68,6 +73,9 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(dashboard.router)
     app.include_router(settings_page.router)
+    # Switched off, the simulator's routes don't exist at all (404), not just hidden.
+    if deps.settings.simulator_enabled:
+        app.include_router(simulator.router)
     return app
 
 

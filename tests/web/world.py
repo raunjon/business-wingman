@@ -1,0 +1,138 @@
+"""A whole app on a file database, with handles on its channel, clock and drafter.
+
+Shared by the web tests: drafts come from the real worker with `FakeDrafter`, messages go out
+over a recording simulator channel, and time only moves when a test moves it.
+"""
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from wingman_leads.assistant.drafter import FakeDrafter
+from wingman_leads.assistant.schema import DraftResult
+from wingman_leads.channels.simulator import SimulatorChannel
+from wingman_leads.core.messaging import MessagingCore
+from wingman_leads.core.worker import process_due
+from wingman_leads.db.base import Base, make_engine, make_session_factory
+from wingman_leads.db.models import Draft, Message
+from wingman_leads.knowledge.holder import KnowledgeHolder
+from wingman_leads.notify.base import NullNotifier
+from wingman_leads.settings import Settings
+from wingman_leads.web.app import AppDeps, create_app
+
+EVENTCO = Path(__file__).resolve().parents[2] / "examples" / "eventco"
+PASSWORD = "correct horse"
+DEBOUNCE = 20
+START = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+REPLY = "The Saturday Mixer is ₹1500, one drink included."
+
+
+class RecordingChannel(SimulatorChannel):
+    def __init__(self):
+        self.sent: list[tuple[str, str]] = []
+
+    def send_text(self, to: str, text: str) -> str:
+        self.sent.append((to, text))
+        return super().send_text(to, text)
+
+
+class Clock:
+    def __init__(self, at: datetime):
+        self.at = at
+
+    def __call__(self) -> datetime:
+        return self.at
+
+
+def result(**overrides) -> DraftResult:
+    fields = dict(
+        categories=["price"],
+        reply=REPLY,
+        citations=["offering:ev1"],
+        confidence="high",
+        needs_human=False,
+        needs_human_reason="",
+        language="en",
+    )
+    fields.update(overrides)
+    return DraftResult(**fields)
+
+
+class World:
+    """The app plus handles on its database, channel and clock, for arranging and asserting."""
+
+    def __init__(self, tmp_path: Path, *, simulator_enabled: bool = True):
+        engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
+        Base.metadata.create_all(engine)
+        self.engine = engine
+        self.factory = make_session_factory(engine)
+        self.channel = RecordingChannel()
+        self.core = MessagingCore({"simulator": self.channel}, lambda: DEBOUNCE)
+        self.holder = KnowledgeHolder(EVENTCO)
+        self.clock = Clock(START)
+        # The app's drafter: tests queue results on it with `queue_drafts`.
+        self.drafter = FakeDrafter([])
+        settings = Settings(
+            dashboard_password=PASSWORD,
+            session_secret="test",
+            simulator_enabled=simulator_enabled,
+            _env_file=None,
+        )
+        deps = AppDeps(
+            settings=settings,
+            holder=self.holder,
+            core=self.core,
+            session_factory=self.factory,
+            drafter=self.drafter,
+            notifier=NullNotifier(),
+            clock=self.clock,
+        )
+        self.client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
+
+    def login(self):
+        assert self.client.post("/login", data={"password": PASSWORD}).status_code == 303
+
+    def inbound(self, body="How much is the Saturday mixer?", lead="lead-1", name="Asha", n=1):
+        with self.factory() as session:
+            r = self.core.receive_inbound(
+                session,
+                channel="simulator",
+                external_lead_id=lead,
+                external_message_id=f"{lead}-m{n}",
+                kind="text",
+                body=body,
+                received_at=self.clock(),
+                display_name=name,
+            )
+            session.commit()
+            return r.lead_id
+
+    def queue_drafts(self, *results) -> None:
+        """What the app's drafter returns next, in order."""
+        self.drafter._queue.extend(results)
+
+    def draft(self, *results) -> list[int]:
+        """Run the worker past the debounce with the given drafter results."""
+        self.queue_drafts(*results)
+        self.clock.at += timedelta(seconds=DEBOUNCE + 1)
+        with self.factory() as session:
+            return process_due(
+                session,
+                now=self.clock(),
+                knowledge=self.holder.current,
+                drafter=self.drafter,
+                core=self.core,
+                notifier=NullNotifier(),
+                base_url="https://wingman.example.com",
+                clock=self.clock,
+            )
+
+    def draft_row(self, draft_id: int) -> Draft:
+        with self.factory() as session:
+            return session.get(Draft, draft_id)
+
+    def outbound(self) -> list[Message]:
+        with self.factory() as session:
+            return list(session.scalars(select(Message).where(Message.direction == "out")))

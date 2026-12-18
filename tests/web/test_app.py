@@ -5,10 +5,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
+from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.db.base import Base, make_session_factory
 from wingman_leads.knowledge.holder import KnowledgeHolder
+from wingman_leads.notify.base import NullNotifier
 from wingman_leads.settings import Settings
 from wingman_leads.web.app import AppDeps, create_app
 
@@ -27,6 +29,8 @@ def make_deps(settings: Settings, holder: KnowledgeHolder) -> AppDeps:
         holder=holder,
         core=MessagingCore({"simulator": SimulatorChannel()}, lambda: 20),
         session_factory=make_session_factory(engine),
+        drafter=FakeDrafter([]),
+        notifier=NullNotifier(),
     )
 
 

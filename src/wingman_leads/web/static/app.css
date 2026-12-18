@@ -202,3 +202,13 @@ code { overflow-wrap: anywhere; }
   .categories td:nth-child(2)::before { content: "Decided "; color: var(--muted); }
   .categories td:nth-child(3)::before { content: "Unedited "; color: var(--muted); }
 }
+
+/* Simulator */
+.tag-on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+a.tag { text-decoration: none; color: inherit; min-height: 32px; display: inline-flex; align-items: center; }
+a.tag-on { color: var(--accent-text); }
+
+/* Top bar: brand plus three buttons must fit a 375 px phone; wrap rather than overflow. */
+.topbar { flex-wrap: wrap; }
+.topbar nav { flex-wrap: wrap; justify-content: flex-end; gap: 0.25rem; }
+.topbar .button { padding: 0 0.6rem; font-size: 0.9rem; text-decoration: none; }
