@@ -1,0 +1,334 @@
+"""The draft pipeline: turn every lead whose debounce has passed into a draft.
+
+For each due lead: claim it, read what is unanswered, draft (or hold non-text for a person),
+check, route, then send automatically or queue the draft and notify the owner.
+
+Safe to run repeatedly, from several callers and after a crash:
+- A lead is claimed with one conditional update, committed before drafting, so two callers
+  never draft the same lead. A claim older than `CLAIM_LEASE_SECONDS` (left by a crashed
+  process) is taken over.
+- `draft_due_at` is stored, so a restart still drafts a lead whose message came in before it.
+- The draft is published only if nothing changed while it was being written: a new inbound
+  message, or the owner dealing with the lead, makes it `superseded` instead.
+- One lead's failure is logged and its claim kept until the lease runs out, so the others go
+  on and the failing lead isn't retried (and billed) on every pass.
+
+No database lock is held while the model is called. Logs carry lead and draft ids only.
+"""
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session
+
+from wingman_leads.assistant.drafter import Drafter
+from wingman_leads.assistant.prompt import PROMPT_VERSION
+from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
+from wingman_leads.checks.run import CheckFailure, run_checks
+from wingman_leads.core.messaging import MessagingCore
+from wingman_leads.core.routing import Route, decide
+from wingman_leads.db.models import CategorySetting, Draft, Lead, Message
+from wingman_leads.knowledge.models import Knowledge
+from wingman_leads.notify.base import Notifier
+
+log = logging.getLogger(__name__)
+
+# Longer than the drafter's worst case, including its retry.
+CLAIM_LEASE_SECONDS = 300
+HISTORY_MESSAGES = 20
+NON_TEXT = "non-text message"
+DRAFTING_FAILED = "drafting failed"
+SENDING_FAILED = "sending failed"
+NOTIFY_TITLE = "Wingman: a reply needs you"
+
+
+@dataclass
+class _Work:
+    """What was read for one claimed lead before drafting."""
+
+    lead_id: int
+    due_at: datetime
+    covers_up_to_message_id: int
+    history: list[HistoryItem]
+    non_text: bool
+
+
+def process_due(
+    session: Session,
+    *,
+    now: datetime,
+    knowledge: Knowledge,
+    drafter: Drafter,
+    core: MessagingCore,
+    notifier: Notifier,
+    base_url: str,
+) -> list[int]:
+    """Draft every lead due at `now`, oldest first. Returns the ids of drafts that were sent
+    automatically or queued for the owner (not those discarded as superseded)."""
+    due_ids = session.scalars(
+        select(Lead.id).where(Lead.draft_due_at <= now).order_by(Lead.draft_due_at, Lead.id)
+    ).all()
+    session.commit()
+
+    created = []
+    for lead_id in due_ids:
+        try:
+            draft_id = _process_lead(
+                session, lead_id, now, knowledge, drafter, core, notifier, base_url
+            )
+        except Exception:
+            session.rollback()
+            log.exception("processing lead %d failed; retried after the claim lease", lead_id)
+            continue
+        if draft_id is not None:
+            created.append(draft_id)
+    return created
+
+
+def _process_lead(
+    session: Session,
+    lead_id: int,
+    now: datetime,
+    k: Knowledge,
+    drafter: Drafter,
+    core: MessagingCore,
+    notifier: Notifier,
+    base_url: str,
+) -> int | None:
+    due_at = _claim(session, lead_id, now)
+    if due_at is None:
+        return None
+
+    work = _read(session, lead_id, due_at)
+    if work is None:
+        _finish(_fresh_lead(session, lead_id, lock=True), due_at)
+        session.commit()
+        return None
+
+    if work.non_text:
+        outcome = None
+    else:
+        outcome = _draft(drafter, k, work.history, now)
+
+    draft, route = _publish(session, work, outcome, now, k, core)
+    if draft.status == "pending":
+        _notify(notifier, draft, route, base_url)
+    return None if draft.status == "superseded" else draft.id
+
+
+def _claim(session: Session, lead_id: int, now: datetime) -> datetime | None:
+    """Claim the lead for this pass and return its due time, or None if someone else has it."""
+    lease_start = now - timedelta(seconds=CLAIM_LEASE_SECONDS)
+    claimed = session.execute(
+        update(Lead)
+        .where(
+            Lead.id == lead_id,
+            Lead.draft_due_at <= now,
+            or_(Lead.draft_claimed_at.is_(None), Lead.draft_claimed_at <= lease_start),
+        )
+        .values(draft_claimed_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        session.rollback()
+        return None
+    due_at = session.scalar(select(Lead.draft_due_at).where(Lead.id == lead_id))
+    session.commit()
+    return due_at
+
+
+def _read(session: Session, lead_id: int, due_at: datetime) -> _Work | None:
+    """The unanswered inbound messages and recent history, or None if nothing is unanswered."""
+    lead = _fresh_lead(session, lead_id)
+    # Only inbound ids count: an outbound reply sent late must never hide a newer inbound.
+    unanswered = select(Message).where(Message.lead_id == lead_id, Message.direction == "in")
+    if lead.resolved_up_to_message_id is not None:
+        unanswered = unanswered.where(Message.id > lead.resolved_up_to_message_id)
+    pending = session.scalars(unanswered.order_by(Message.id)).all()
+    if not pending:
+        return None
+
+    recent = session.scalars(
+        select(Message)
+        .where(Message.lead_id == lead_id)
+        .order_by(Message.id.desc())
+        .limit(HISTORY_MESSAGES)
+    ).all()
+    history = [
+        HistoryItem(direction=m.direction, text=m.body, kind=m.kind, at=m.created_at)
+        for m in reversed(recent)
+    ]
+    work = _Work(
+        lead_id=lead_id,
+        due_at=due_at,
+        covers_up_to_message_id=pending[-1].id,
+        history=history,
+        non_text=any(m.kind == "other" for m in pending),
+    )
+    session.commit()  # hold nothing open while the model is called
+    return work
+
+
+def _draft(
+    drafter: Drafter, k: Knowledge, history: list[HistoryItem], now: datetime
+) -> DraftOutcome:
+    try:
+        return drafter.draft(k, history, now)
+    except Exception as error:
+        # The drafter promises not to raise; if it does, a person still gets the lead.
+        log.exception("drafter raised")
+        return DraftOutcome(
+            result=None,
+            error=f"drafter_crashed: {type(error).__name__}",
+            model="unknown",
+            prompt_version=PROMPT_VERSION,
+        )
+
+
+def _publish(
+    session: Session,
+    work: _Work,
+    outcome: DraftOutcome | None,
+    now: datetime,
+    k: Knowledge,
+    core: MessagingCore,
+) -> tuple[Draft, Route | None]:
+    """Store the draft and send it or queue it, unless what it answers changed meanwhile."""
+    failures: list[CheckFailure] = []
+    if outcome is not None and outcome.result is not None:
+        failures = run_checks(outcome.result, k, now)
+
+    # Same lock as receive_inbound and send_text (SQLite serialises writers instead).
+    lead = _fresh_lead(session, work.lead_id, lock=True)
+    draft = _new_draft(work, outcome, failures, k, now)
+    session.add(draft)
+
+    latest_inbound = session.scalar(
+        select(func.max(Message.id)).where(Message.lead_id == lead.id, Message.direction == "in")
+    )
+    resolved = lead.resolved_up_to_message_id
+    covers = work.covers_up_to_message_id
+    if latest_inbound > covers or (resolved is not None and resolved >= covers):
+        # A message came in, or the owner dealt with the lead, while this was being written.
+        # Kept for its token cost; the newer due time (if any) drafts again.
+        draft.status = "superseded"
+        draft.decided_at = now
+        _finish(lead, work.due_at)
+        session.commit()
+        log.info("draft %d for lead %d superseded during drafting", draft.id, lead.id)
+        return draft, None
+
+    route = None
+    if outcome is not None and outcome.result is not None:
+        modes = {
+            category_id: mode
+            for category_id, mode in session.execute(
+                select(CategorySetting.category_id, CategorySetting.mode)
+            )
+        }
+        route = decide(outcome.result, failures, modes, k, window_open=core.window_open(lead, now))
+
+    if route is not None and route.auto:
+        session.flush()
+        try:
+            with session.begin_nested():
+                core.send_text(
+                    session,
+                    lead_id=lead.id,
+                    text=draft.reply,
+                    sender="assistant",
+                    now=now,
+                    draft_id=draft.id,
+                )
+        except Exception:
+            log.exception("automatic send failed for draft %d; queued for the owner", draft.id)
+            route = Route(auto=False, reasons=[SENDING_FAILED])
+        else:
+            draft.status = "auto_sent"
+            draft.decided_at = now
+            lead.resolved_up_to_message_id = covers
+    if draft.status != "auto_sent":
+        draft.status = "pending"
+
+    _finish(lead, work.due_at)
+    session.commit()
+    log.info("draft %d for lead %d: %s", draft.id, lead.id, draft.status)
+    return draft, route
+
+
+def _new_draft(
+    work: _Work,
+    outcome: DraftOutcome | None,
+    failures: list[CheckFailure],
+    k: Knowledge,
+    now: datetime,
+) -> Draft:
+    draft = Draft(
+        lead_id=work.lead_id,
+        reply="",
+        knowledge_version=k.version,
+        covers_up_to_message_id=work.covers_up_to_message_id,
+        check_failures=[f.to_dict() for f in failures],
+        created_at=now,
+    )
+    if outcome is None:
+        draft.model = "none"
+        draft.prompt_version = PROMPT_VERSION
+        draft.needs_human = True
+        draft.needs_human_reason = NON_TEXT
+        return draft
+
+    draft.model = outcome.model
+    draft.prompt_version = outcome.prompt_version
+    draft.input_tokens = outcome.input_tokens
+    draft.output_tokens = outcome.output_tokens
+    draft.cache_read_tokens = outcome.cache_read_tokens
+    draft.cache_write_tokens = outcome.cache_write_tokens
+    result = outcome.result
+    if result is None:
+        draft.needs_human = True
+        draft.needs_human_reason = DRAFTING_FAILED
+        draft.error = outcome.error or "no result"
+        return draft
+
+    draft.categories = list(result.categories)
+    draft.reply = result.reply
+    draft.citations = list(result.citations)
+    draft.needs_human = result.needs_human
+    draft.needs_human_reason = result.needs_human_reason
+    return draft
+
+
+def _finish(lead: Lead, due_at: datetime) -> None:
+    """Release the claim on a lead read under lock. Clear the due time only if no message has
+    moved it since the claim: a message that arrived during drafting set a new one, which must
+    survive."""
+    if lead.draft_due_at == due_at:
+        lead.draft_due_at = None
+    lead.draft_claimed_at = None
+
+
+def _notify(notifier: Notifier, draft: Draft, route: Route | None, base_url: str) -> None:
+    """Tell the owner. Only fixed phrases, known category ids and check codes: no message
+    text, draft text or phone numbers. A failure here never undoes the stored draft."""
+    if draft.error is not None:
+        body = DRAFTING_FAILED
+    elif draft.needs_human_reason == NON_TEXT and route is None:
+        body = NON_TEXT
+    elif route is not None and route.reasons:
+        body = "; ".join(route.reasons)
+    else:
+        body = "a draft is waiting for approval"
+    try:
+        notifier.notify(NOTIFY_TITLE, body, f"{base_url.rstrip('/')}/leads/{draft.lead_id}")
+    except Exception:
+        log.exception("notifying the owner about draft %d failed", draft.id)
+
+
+def _fresh_lead(session: Session, lead_id: int, lock: bool = False) -> Lead:
+    query = select(Lead).where(Lead.id == lead_id).execution_options(populate_existing=True)
+    if lock:
+        query = query.with_for_update()
+    return session.scalars(query).one()
