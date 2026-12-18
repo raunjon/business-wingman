@@ -1,0 +1,13 @@
+{# One pending draft: who, how long, why it needs the owner. Used by the queue and the lead page. #}
+<div class="tags">
+  {% for c in card.categories %}<span class="tag">{{ c }}</span>{% endfor %}
+  <span class="muted small">waiting {{ card.waiting }}</span>
+</div>
+{% if card.needs_human_reason or card.error or card.check_failures %}
+<ul class="why">
+  {% if card.needs_human_reason %}<li>{{ card.needs_human_reason }}</li>{% endif %}
+  {% if card.error %}<li>The assistant couldn't write a reply ({{ card.error }}).</li>{% endif %}
+  {% for f in card.check_failures %}<li>{{ f }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if card.reply %}<p class="draft-text">{{ card.reply }}</p>{% endif %}

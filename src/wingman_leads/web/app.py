@@ -5,15 +5,20 @@ updates where a page needs them. Every route except ``/healthz``, ``/login`` and
 ``/static`` needs a logged-in session.
 """
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
+from wingman_leads.core.messaging import MessagingCore
+from wingman_leads.db.base import utcnow
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.settings import Settings
 from wingman_leads.web import auth, dashboard
@@ -24,10 +29,15 @@ SESSION_COOKIE = "wingman_session"
 
 @dataclass(frozen=True)
 class AppDeps:
-    """What the web app needs. Later tickets add the drafter, notifier, core and database."""
+    """What the web app needs. Later tickets add the drafter and notifier (for the worker)."""
 
     settings: Settings
     holder: KnowledgeHolder
+    # Every owner action sends through the core, never a channel directly.
+    core: MessagingCore
+    session_factory: sessionmaker[Session]
+    # "Now" for the reply window and waiting times; tests move it.
+    clock: Callable[[], datetime] = field(default=utcnow)
 
 
 def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:

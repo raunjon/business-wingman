@@ -2,13 +2,32 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 
+from wingman_leads.channels.simulator import SimulatorChannel
+from wingman_leads.core.messaging import MessagingCore
+from wingman_leads.db.base import Base, make_session_factory
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.settings import Settings
 from wingman_leads.web.app import AppDeps, create_app
 
 EVENTCO = Path(__file__).resolve().parents[2] / "examples" / "eventco"
 PASSWORD = "correct horse"
+
+
+def make_deps(settings: Settings, holder: KnowledgeHolder) -> AppDeps:
+    # One shared in-memory database for every request (each new connection would be empty).
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(engine)
+    return AppDeps(
+        settings=settings,
+        holder=holder,
+        core=MessagingCore({"simulator": SimulatorChannel()}, lambda: 20),
+        session_factory=make_session_factory(engine),
+    )
 
 
 @pytest.fixture
@@ -23,7 +42,7 @@ def client(holder) -> TestClient:
         session_secret="test-secret",
         _env_file=None,
     )
-    app = create_app(AppDeps(settings=settings, holder=holder), start_worker=False)
+    app = create_app(make_deps(settings, holder), start_worker=False)
     return TestClient(app, follow_redirects=False)
 
 
@@ -114,7 +133,7 @@ def test_static_files_public(client):
 
 def test_empty_configured_password_lets_nobody_in(holder):
     settings = Settings(dashboard_password="", session_secret="s", _env_file=None)
-    app = create_app(AppDeps(settings=settings, holder=holder), start_worker=False)
+    app = create_app(make_deps(settings, holder), start_worker=False)
     client = TestClient(app, follow_redirects=False)
 
     assert client.post("/login", data={"password": ""}).status_code == 401
@@ -126,4 +145,4 @@ def test_empty_session_secret_refuses_to_start(holder, secret):
     settings = Settings(dashboard_password=PASSWORD, session_secret=secret, _env_file=None)
 
     with pytest.raises(ValueError, match="SESSION_SECRET"):
-        create_app(AppDeps(settings=settings, holder=holder), start_worker=False)
+        create_app(make_deps(settings, holder), start_worker=False)
