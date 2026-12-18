@@ -84,7 +84,7 @@ uv run wingman check ./knowledge
 docker compose run --rm app wingman check /app/knowledge
 ```
 
-It lists every problem it finds, such as a price that isn't a number, a payment link that isn't https, or no offering marked `current`. After editing the files of a running Wingman, press **Reload** on the Settings page. If the new files have errors, Wingman shows them and keeps using the previous version. `wingman serve` won't start on a folder with errors.
+It lists every problem it finds, such as a price that isn't a number, a payment link that isn't https, or no offering marked `current`. To see what a running Wingman knows, open **View the knowledge base** on the Settings page: every entry with the id drafts cite (such as `offering:ev1`). After editing the files of a running Wingman, press **Reload** on the Settings page. If the new files have errors, Wingman shows them and keeps using the previous version. `wingman serve` won't start on a folder with errors.
 
 ## Configuration
 
@@ -97,8 +97,8 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `SESSION_SECRET` | *required* | Signs the login cookie. Any long random string. |
 | `DATABASE_URL` | `sqlite:///./data/wingman.db` | SQLite or Postgres (`postgresql+psycopg://...`). `docker compose` sets its own Postgres address. |
 | `KNOWLEDGE_DIR` | `./examples/eventco` | The knowledge folder. `docker compose` mounts it into the app read-only. |
-| `WINGMAN_MODEL` | `claude-opus-5-5` | Claude model used for drafts. |
-| `WINGMAN_EFFORT` | `medium` | `low`, `medium` or `high`. |
+| `WINGMAN_MODEL` | cheapest: `claude-haiku-5-5` | Starting Claude model for drafts: `claude-haiku-5-5`, `claude-sonnet-5-5` or `claude-opus-5-5`. A model chosen on the Settings page is stored in the database and takes over. |
+| `WINGMAN_EFFORT` | `medium` | Starting effort: `low`, `medium` or `high`. Also changeable on the Settings page. |
 | `DRAFTER` | `claude` | `claude`, or `fake` to run without an API key. |
 | `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |

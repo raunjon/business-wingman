@@ -32,7 +32,7 @@ def test_settings_from_env(monkeypatch):
     settings = get_settings()
 
     assert settings.wingman_effort == "high"
-    assert settings.wingman_model == "claude-opus-5-5"
+    assert settings.wingman_model is None  # unset: drafts start on the cheapest model
     assert settings.dashboard_password.get_secret_value() == "pw"
     assert settings.simulator_enabled is True
     assert settings.worker_interval_seconds == 2.0
@@ -73,6 +73,20 @@ def test_settings_reject_unknown_effort(monkeypatch):
     monkeypatch.setenv("WINGMAN_EFFORT", "extreme")
 
     with pytest.raises(ValidationError, match="wingman_effort"):
+        get_settings()
+
+
+def test_settings_take_a_supported_starting_model(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
+    monkeypatch.setenv("SESSION_SECRET", "s")
+    monkeypatch.setenv("WINGMAN_MODEL", "claude-opus-5-5")
+    assert get_settings().wingman_model == "claude-opus-5-5"
+
+    monkeypatch.setenv("WINGMAN_MODEL", "")
+    assert get_settings().wingman_model is None
+
+    monkeypatch.setenv("WINGMAN_MODEL", "gpt-5")
+    with pytest.raises(ValidationError, match="not a supported model"):
         get_settings()
 
 

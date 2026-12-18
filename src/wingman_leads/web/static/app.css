@@ -212,3 +212,13 @@ a.tag-on { color: var(--accent-text); }
 .topbar { flex-wrap: wrap; }
 .topbar nav { flex-wrap: wrap; justify-content: flex-end; gap: 0.25rem; }
 .topbar .button { padding: 0 0.6rem; font-size: 0.9rem; text-decoration: none; }
+
+/* Knowledge page */
+.entry { border-top: 1px solid var(--line); padding-top: 0.75rem; margin-top: 0.75rem; }
+.entry h3 { margin: 0 0 0.25rem; font-size: 1rem; }
+.entry-id { font-size: 0.8rem; font-weight: normal; color: var(--muted); }
+.prose { white-space: pre-line; margin: 0.25rem 0; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }

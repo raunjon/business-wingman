@@ -28,6 +28,9 @@
   {% if draft.citations %}
   <p class="small muted">Based on: {{ draft.citations | join(", ") }}</p>
   {% endif %}
+  {% if draft.model %}
+  <p class="small muted" id="draft-model">Written by {{ draft.model_label }} <code>{{ draft.model }}</code></p>
+  {% endif %}
   {% if draft.check_failures %}
   <p class="small error">Checks failed: read the draft carefully before sending.</p>
   {% endif %}
