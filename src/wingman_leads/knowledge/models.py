@@ -44,8 +44,8 @@ class BusinessSettings(_Model):
     @field_validator("offerings_url")
     @classmethod
     def _safe_offerings_url(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
+        if value is None or not value.strip():
+            return None  # left blank, as in `offerings_url: ""`: offerings come from the file
         value = value.strip()
         try:
             parts = urlsplit(value)

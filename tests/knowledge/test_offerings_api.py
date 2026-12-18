@@ -124,6 +124,23 @@ def test_file_and_url_together_is_an_error(folder, api):
     assert any("offerings.yaml" in e and "offerings_url" in e for e in exc.value.errors)
 
 
+@pytest.mark.parametrize("blank", ["offerings_url:", 'offerings_url: ""', "offerings_url: '  '"])
+def test_blank_url_means_offerings_come_from_the_file(tmp_path, blank):
+    folder = tmp_path / "eventco"
+    shutil.copytree(EXAMPLES / "eventco", folder)
+    with (folder / "settings.yaml").open("a") as f:
+        f.write(f"{blank}\n")
+
+    def no_requests(request):
+        raise AssertionError("a blank offerings_url fetches nothing")
+
+    client = httpx.Client(transport=httpx.MockTransport(no_requests))
+    holder = KnowledgeHolder(folder, OfferingsApi(client=client))
+
+    assert holder.current.offerings == load_knowledge(EXAMPLES / "eventco").offerings
+    assert holder.offerings_status is None
+
+
 def test_without_url_offerings_yaml_is_still_required(tmp_path):
     folder = tmp_path / "eventco"
     shutil.copytree(EXAMPLES / "eventco", folder)
