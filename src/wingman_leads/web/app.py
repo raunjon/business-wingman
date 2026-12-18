@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -27,6 +28,7 @@ from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
+from wingman_leads.db.models import Draft
 from wingman_leads.knowledge.holder import KnowledgeHolder, RefreshThread
 from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
 from wingman_leads.notify.base import Notifier, NullNotifier
@@ -131,6 +133,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     )
     app.state.deps = deps
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
+    app.state.templates.env.globals["waiting_count"] = _waiting_count
 
     app.add_middleware(
         SessionMiddleware,
@@ -154,6 +157,14 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     if deps.settings.simulator_enabled:
         app.include_router(simulator.router)
     return app
+
+
+def _waiting_count(request: Request) -> int:
+    """Drafts waiting for the owner, for the Queue link in every page's navigation."""
+    with request.app.state.deps.session_factory() as session:
+        return session.scalar(
+            select(func.count()).select_from(Draft).where(Draft.status == "pending")
+        )
 
 
 def _to_login(request: Request, exc: auth.LoginRequired) -> Response:

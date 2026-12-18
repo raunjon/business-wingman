@@ -52,8 +52,7 @@ a { color: var(--accent); }
   border-bottom: 1px solid var(--line);
 }
 
-.topbar nav { display: flex; align-items: center; gap: 0.5rem; }
-.topbar form { margin: 0; }
+.topbar nav { display: flex; align-items: center; gap: 0.25rem; }
 
 .brand {
   color: var(--text);
@@ -162,8 +161,6 @@ section.card { display: grid; gap: 0.5rem; margin-top: 1rem; }
 section.card form { margin: 0; }
 .actions { display: grid; gap: 0.5rem; margin: 1rem 0 2rem; }
 .actions form { margin: 0; }
-details > summary { list-style: none; }
-details > summary::-webkit-details-marker { display: none; }
 
 /* Settings page */
 .panel > * { margin: 0; }
@@ -211,10 +208,47 @@ code { overflow-wrap: anywhere; }
 a.tag { text-decoration: none; color: inherit; min-height: 32px; display: inline-flex; align-items: center; }
 a.tag-on { color: var(--accent-text); }
 
-/* Top bar: brand plus three buttons must fit a 375 px phone; wrap rather than overflow. */
-.topbar { flex-wrap: wrap; }
-.topbar nav { flex-wrap: wrap; justify-content: flex-end; gap: 0.25rem; }
-.topbar .button { padding: 0 0.6rem; font-size: 0.9rem; text-decoration: none; }
+/* Navigation: in the top bar on wide screens, a fixed bottom bar on phones (thumb reach). */
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: var(--tap);
+  padding: 0 0.75rem;
+  color: var(--muted);
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: var(--radius);
+}
+.nav-link[aria-current="page"] { color: var(--text); background: var(--bg); }
+.count {
+  min-width: 1.4rem;
+  padding: 0 0.4rem;
+  font-size: 0.8rem;
+  line-height: 1.4rem;
+  text-align: center;
+  color: var(--accent-text);
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+@media (max-width: 40rem) {
+  .topbar { min-height: 48px; }
+  .nav {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 10;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 0;
+    padding: 0.25rem 0.25rem calc(0.25rem + env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+  }
+  .nav-link { justify-content: center; padding: 0 0.25rem; font-size: 0.9rem; }
+  .page { padding-bottom: 5rem; }
+}
 
 /* Knowledge page */
 .entry { border-top: 1px solid var(--line); padding-top: 0.75rem; margin-top: 0.75rem; }

@@ -10,17 +10,20 @@
 </head>
 <body>
   {% if request.session.get("logged_in") %}
+  {% set path = request.url.path %}
+  {% set waiting = waiting_count(request) %}
+  {% macro link(href, label, current) -%}
+  <a href="{{ href }}" class="nav-link"{% if current %} aria-current="page"{% endif %}>{{ label }}{{ caller() if caller }}</a>
+  {%- endmacro %}
   <header class="topbar">
     <a class="brand" href="/">Wingman</a>
-    <nav>
-      {% block nav %}{% endblock %}
-      <a class="button button-quiet" href="/settings">Settings</a>
+    <nav class="nav" aria-label="Main">
+      {% call link("/", "Queue", path == "/" or path.startswith("/leads")) %}{% if waiting %} <span class="count">{{ waiting }}</span>{% endif %}{% endcall %}
+      {{ link("/knowledge", "Knowledge", path.startswith("/knowledge")) }}
+      {{ link("/settings", "Settings", path.startswith("/settings")) }}
       {% if request.app.state.deps.settings.simulator_enabled %}
-      <a class="button button-quiet" href="/simulator">Simulator</a>
+      {{ link("/simulator", "Simulator", path.startswith("/simulator")) }}
       {% endif %}
-      <form method="post" action="/logout">
-        <button type="submit" class="button button-quiet">Log out</button>
-      </form>
     </nav>
   </header>
   {% endif %}

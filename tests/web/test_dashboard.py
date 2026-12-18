@@ -347,3 +347,24 @@ def test_unknown_error_code_is_ignored(world, waiting):
     response = world.client.get(f"/leads/{lead_id}?error=<script>")
     assert response.status_code == 200
     assert "<script>" not in response.text
+
+
+# ---------------------------------------------------------------- navigation
+
+
+def test_nav_shows_waiting_count(world, waiting):
+    settings = world.client.get("/settings").text
+    knowledge = world.client.get("/knowledge").text
+
+    assert '<span class="count">1</span>' in settings
+    assert '<a href="/" class="nav-link">Queue' in knowledge
+
+
+def test_nav_marks_the_current_page(world):
+    text = world.client.get("/settings").text
+
+    assert '<a href="/settings" class="nav-link" aria-current="page">' in text
+
+
+def test_nav_hides_zero_count(world):
+    assert 'class="count"' not in world.client.get("/").text

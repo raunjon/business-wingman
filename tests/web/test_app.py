@@ -98,8 +98,8 @@ def test_login_right_password_reaches_dashboard(client):
     assert response.headers["location"] == "/"
     dashboard = client.get("/")
     assert dashboard.status_code == 200
-    assert "Log out" in dashboard.text
     assert "/static/htmx.min.js" in dashboard.text
+    assert "Log out" in client.get("/settings").text
 
 
 def test_logout_ends_the_session(client):
