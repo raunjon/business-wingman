@@ -36,6 +36,8 @@ SYMBOLS = ["₹", "Rs", "INR"]
         ("₹499.50", [Decimal("499.50")]),
         ("₹1500 or ₹1,200 for members", [1500, 1200]),
         ("₹500 Rs 600", [500, 600]),
+        ("Pay₹1500 today", [1500]),
+        ("500₹only", [500]),
         # Not prices: no currency symbol next to the number.
         ("we had 1500 guests", []),
         ("call 9876543210", []),
@@ -146,6 +148,12 @@ def test_extract_times(text, expected):
         ("details: http://example.com/a?b=1.", ["http://example.com/a?b=1"]),
         ("(see https://example.com/page)", ["https://example.com/page"]),
         ("visit www.example.com, thanks", ["www.example.com"]),
+        ("Pay at *https://pay.example.com/x*", ["https://pay.example.com/x"]),
+        ("**https://pay.example.com/x**.", ["https://pay.example.com/x"]),
+        ("_www.example.com/a_", ["www.example.com/a"]),
+        ("(~https://example.com/old~)", ["https://example.com/old"]),
+        ("https://example.com/search?q=a*", ["https://example.com/search?q=a*"]),
+        ("https://example.com/my_page_", ["https://example.com/my_page_"]),
         ("no link here", []),
     ],
 )

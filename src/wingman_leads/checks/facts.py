@@ -15,13 +15,27 @@ from zoneinfo import ZoneInfo
 
 # ---------------------------------------------------------------- links
 
-_URL = re.compile(r"(?:https?://|\bwww\.)[^\s<>\"']+", re.IGNORECASE)
+_URL = re.compile(r"(?:https?://|(?<![a-z0-9.])www\.)[^\s<>\"']+", re.IGNORECASE)
 _URL_TRAILING = ".,;:!?)]}'\""
+# WhatsApp and Markdown emphasis: *bold*, _italic_, ~strike~.
+_EMPHASIS = re.compile(r"[*_~]+$")
+
+
+def _clean_url(text: str, m: re.Match[str]) -> str:
+    url = m.group().rstrip(_URL_TRAILING)
+    # Drop closing emphasis only when the same markers open right before the link, so
+    # "*https://x*" loses its stars but "https://x/a*" or "https://x/my_page_" keep theirs.
+    opening = _EMPHASIS.search(text[: m.start()])
+    if opening:
+        closing = re.escape(opening.group())
+        url = re.sub(rf"{closing}$", "", url).rstrip(_URL_TRAILING)
+    return url
 
 
 def extract_urls(text: str) -> list[str]:
-    """Links starting with http://, https:// or www., without trailing punctuation."""
-    return [m.group().rstrip(_URL_TRAILING) for m in _URL.finditer(text)]
+    """Links starting with http://, https:// or www., without trailing punctuation or the
+    emphasis markers wrapped around them."""
+    return [_clean_url(text, m) for m in _URL.finditer(text)]
 
 
 def _without_urls(text: str) -> str:
@@ -36,12 +50,19 @@ _NUMBER = r"(?P<num>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<k>k(?![a-z]
 
 
 def _amount_patterns(symbols: list[str]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    def one(sym: str) -> str:
+        pattern = re.escape(sym)
+        # A word-like symbol (Rs) must not be the end of a longer word (Mrs) or start one
+        # (Rsvp). A sign like ₹ may touch letters: "Pay₹1500", "500₹only".
+        if sym[0].isalpha():
+            pattern = rf"(?<![a-z]){pattern}"
+        if sym[-1].isalpha():
+            pattern = rf"{pattern}(?![a-z])"
+        return pattern
+
     # Longest first, so "INR" wins over a shorter symbol it might contain.
-    alternatives = "|".join(
-        re.escape(s.rstrip(".")) for s in sorted(symbols, key=len, reverse=True)
-    )
-    # A word-like symbol (Rs) must not be the end of a longer word (Mrs) or start one (Rsvp).
-    symbol = rf"(?<![a-z])(?:{alternatives})(?![a-z])\.?"
+    names = sorted({s.rstrip(".") for s in symbols if s.rstrip(".")}, key=len, reverse=True)
+    symbol = rf"(?:{'|'.join(one(s) for s in names)})\.?"
     before = re.compile(rf"{symbol}\s*{_NUMBER}", re.IGNORECASE)
     after = re.compile(rf"(?<![\d.,]){_NUMBER}\s*{symbol}", re.IGNORECASE)
     return before, after
