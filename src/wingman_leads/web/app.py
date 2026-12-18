@@ -12,11 +12,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.settings import Settings
-from wingman_leads.web import auth, dashboard
+from wingman_leads.web import auth, dashboard, settings_page
 
 WEB_DIR = Path(__file__).parent
 SESSION_COOKIE = "wingman_session"
@@ -24,10 +25,11 @@ SESSION_COOKIE = "wingman_session"
 
 @dataclass(frozen=True)
 class AppDeps:
-    """What the web app needs. Later tickets add the drafter, notifier, core and database."""
+    """What the web app needs. Later tickets add the drafter, notifier and core."""
 
     settings: Settings
     holder: KnowledgeHolder
+    session_factory: sessionmaker[Session]
 
 
 def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
@@ -57,6 +59,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(dashboard.router)
+    app.include_router(settings_page.router)
     return app
 
 

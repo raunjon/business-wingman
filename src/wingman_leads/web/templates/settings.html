@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Settings · Wingman{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+
+{% if error %}<p class="error notice" role="alert">{{ error }}</p>{% endif %}
+
+<section class="card stack" aria-labelledby="knowledge-heading">
+  <h2 id="knowledge-heading">Knowledge</h2>
+  <p>Live version <code>{{ knowledge_version }}</code></p>
+  {% if reload and reload.ok %}
+  <p class="success" role="status">Reloaded: version {{ reload.version }}</p>
+  {% elif reload %}
+  <div class="error" role="alert">
+    <p><strong>Reload failed.</strong> Version {{ reload.version }} is still live. Fix these and reload again:</p>
+    <ul>
+      {% for problem in reload.errors %}<li>{{ problem }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  <form method="post" action="/settings/reload">
+    <button type="submit" class="button">Reload</button>
+  </form>
+</section>
+
+<section class="card stack" aria-labelledby="categories-heading">
+  <h2 id="categories-heading">Categories</h2>
+  <p class="muted small">
+    Decided counts drafts you sent, edited, replied to yourself or handled outside WhatsApp.
+    Unedited is the share you sent as written.
+  </p>
+  <div class="table-scroll">
+    <table class="categories">
+      <thead>
+        <tr><th scope="col">Category</th><th scope="col">Decided</th><th scope="col">Unedited</th><th scope="col">Replies</th></tr>
+      </thead>
+      <tbody>
+        {% for c in categories %}
+        <tr id="category-{{ c.category_id }}">
+          <th scope="row">
+            {{ c.category_id }}
+            <span class="muted small block">{{ descriptions[c.category_id] }}</span>
+            {% if c.ready_for_auto %}<span class="badge">Ready for automatic</span>{% endif %}
+          </th>
+          <td>{{ c.decided }}</td>
+          <td>{% if c.unedited_rate is none %}–{% else %}{{ "%.0f%%" | format(c.unedited_rate * 100) }}{% endif %}</td>
+          <td>
+            {% if c.sensitive %}
+            <button type="button" class="button button-quiet" disabled>Always a person</button>
+            {% else %}
+            <form method="post" action="/settings/categories/{{ c.category_id }}/mode">
+              {% if c.mode == "auto" %}
+              <span class="mode">Automatic</span>
+              <input type="hidden" name="mode" value="approval">
+              <button type="submit" class="button button-quiet">Switch to approval</button>
+              {% else %}
+              <span class="mode">Approval</span>
+              <input type="hidden" name="mode" value="auto">
+              <button type="submit" class="button button-quiet">Switch to automatic</button>
+              {% endif %}
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
