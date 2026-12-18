@@ -166,6 +166,24 @@ def test_known_url_passes(k, link):
     assert run_checks(draft(f"Book here: {link}"), k, NOW) == []
 
 
+@pytest.mark.parametrize(
+    ("known", "stated", "passes"),
+    [
+        ("https://pay.example.com?token=AbC", "https://PAY.example.com?token=AbC", True),
+        ("https://pay.example.com?token=AbC", "https://pay.example.com?token=abc", False),
+        ("https://pay.example.com#AbC", "https://pay.example.com#abc", False),
+        ("https://pay.example.com/a?t=X", "https://pay.example.com/a?t=x", False),
+    ],
+)
+def test_query_and_fragment_keep_their_case(k, known, stated, passes):
+    pay = Faq(id="pay", question="How do I pay?", answer=f"Pay at {known}")
+    k_pay = k.model_copy(update={"faqs": [*k.faqs, pay]})
+    reply = draft(f"Pay at {stated}", citations=["faq:pay"], categories=["booking"])
+
+    codes = [f.code for f in run_checks(reply, k_pay, NOW)]
+    assert codes == ([] if passes else ["unknown_url"])
+
+
 def test_emphasised_link_in_knowledge_matches_a_plain_link(k):
     pay = Faq(id="pay", question="How do I pay?", answer="Pay at *https://pay.example.com/ev9*.")
     k_pay = k.model_copy(update={"faqs": [*k.faqs, pay]})
