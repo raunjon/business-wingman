@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -41,6 +41,11 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     public_base_url: str = "http://localhost:8000"
     simulator_enabled: bool = True
     worker_interval_seconds: float = 2.0
+
+    # When a category is offered for automatic sending: at least this many drafts decided by
+    # the owner, and at least this share of them sent unedited.
+    auto_ready_min_decided: int = Field(default=20, ge=1)
+    auto_ready_min_unedited_rate: float = Field(default=0.9, ge=0, le=1)
 
 
 def get_settings() -> Settings:
