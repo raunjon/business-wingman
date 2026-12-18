@@ -77,6 +77,8 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     lead: Mapped[Lead] = relationship(back_populates="messages")
+    # Mapped (not just a foreign key) so the unit of work deletes messages before their drafts.
+    draft: Mapped["Draft | None"] = relationship(back_populates="messages")
 
 
 class Draft(Base):
@@ -115,6 +117,8 @@ class Draft(Base):
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     lead: Mapped[Lead] = relationship(back_populates="drafts")
+    # The outbound messages that carried this draft.
+    messages: Mapped[list[Message]] = relationship(back_populates="draft", order_by="Message.id")
 
 
 class CategorySetting(Base):

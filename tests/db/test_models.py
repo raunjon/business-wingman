@@ -154,3 +154,34 @@ def test_category_setting(session, now):
     session.expunge_all()
 
     assert session.get(CategorySetting, "pricing").mode == "auto"
+
+
+def test_delete_lead_with_message_linked_to_draft(session):
+    lead = make_lead(session)
+    inbound = Message(
+        lead_id=lead.id, channel="simulator", direction="in", kind="text", body="hi", sender="lead"
+    )
+    session.add(inbound)
+    session.flush()
+    draft = make_draft(lead, status="sent", covers_up_to_message_id=inbound.id)
+    session.add(draft)
+    session.flush()
+    session.add(
+        Message(
+            lead_id=lead.id,
+            channel="simulator",
+            direction="out",
+            kind="text",
+            body=draft.reply,
+            sender="assistant",
+            draft_id=draft.id,
+        )
+    )
+    session.commit()
+    session.expunge_all()
+
+    session.delete(session.get(Lead, lead.id))
+    session.commit()
+
+    assert session.scalars(select(Message)).all() == []
+    assert session.scalars(select(Draft)).all() == []
