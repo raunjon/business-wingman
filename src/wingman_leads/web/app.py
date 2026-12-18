@@ -58,9 +58,11 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
     if settings.drafter == "fake":
         drafter: Drafter = FakeDrafter([])
     else:
-        drafter = ClaudeDrafter(
-            anthropic.Anthropic(), settings.wingman_model, settings.wingman_effort
+        key = settings.anthropic_api_key
+        client = (
+            anthropic.Anthropic(api_key=key.get_secret_value()) if key else anthropic.Anthropic()
         )
+        drafter = ClaudeDrafter(client, settings.wingman_model, settings.wingman_effort)
     if settings.ntfy_url and settings.ntfy_topic:
         notifier: Notifier = NtfyNotifier(settings.ntfy_url, settings.ntfy_topic, httpx.Client())
     else:

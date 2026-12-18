@@ -5,6 +5,8 @@ from pydantic import ValidationError
 
 from wingman_leads.settings import get_knowledge_dir, get_settings
 
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
 
 @pytest.fixture(autouse=True)
 def isolated_env(monkeypatch, tmp_path):
@@ -82,3 +84,18 @@ def test_knowledge_dir_needs_no_secrets(monkeypatch):
 
 def test_knowledge_dir_default():
     assert get_knowledge_dir() == Path("./knowledge")
+
+
+def test_anthropic_key_from_dot_env_reaches_the_claude_client(tmp_path, monkeypatch):
+    from wingman_leads.web.app import build_deps
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    (tmp_path / ".env").write_text(
+        "ANTHROPIC_API_KEY=sk-from-dotenv\nDASHBOARD_PASSWORD=pw\nSESSION_SECRET=s\n"
+        f"KNOWLEDGE_DIR={EXAMPLES / 'eventco'}\nDATABASE_URL=sqlite:///{tmp_path / 'w.db'}\n"
+    )
+
+    deps = build_deps(get_settings())
+
+    assert deps.drafter._client.api_key == "sk-from-dotenv"
