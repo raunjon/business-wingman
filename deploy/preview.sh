@@ -251,6 +251,9 @@ cmd_staging() {
     --label "wingman.staging=true" \
     --label "wingman.staging.sha=$sha" \
     --label "wingman.staging.built-at=$(date +%s)"
+  # Each deploy retags wingman/app:wingman and leaves the previous image dangling; drop those. (Without -a, prune
+  # only removes dangling images, so the running one stays.)
+  run docker image prune -f --filter "label=wingman.staging=true" >/dev/null
 }
 
 cmd_down() {
@@ -304,6 +307,7 @@ cmd_prune() {
   prune_previews "$max_days" "$check_prs" "$open_prs" "$as_of"
   echo "==> Removing unused wingman images"
   run docker image prune -f --filter "label=$LABEL.key" >/dev/null
+  run docker image prune -f --filter "label=wingman.staging=true" >/dev/null
 }
 
 [ $# -eq 0 ] && usage 1
