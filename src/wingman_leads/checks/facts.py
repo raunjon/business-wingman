@@ -16,19 +16,34 @@ from zoneinfo import ZoneInfo
 # ---------------------------------------------------------------- links
 
 _URL = re.compile(r"(?:https?://|(?<![a-z0-9.])www\.)[^\s<>\"']+", re.IGNORECASE)
-_URL_TRAILING = ".,;:!?)]}'\""
+_URL_TRAILING = ".,;:!?'\""
+_URL_BRACKETS = {")": "(", "]": "[", "}": "{"}
 # WhatsApp and Markdown emphasis: *bold*, _italic_, ~strike~.
 _EMPHASIS = re.compile(r"[*_~]+$")
 
 
+def _strip_trailing(url: str) -> str:
+    """Drop trailing punctuation, and closing brackets only when the link has no matching
+    opening one: "(see https://x)" loses its ")", ".../A_(b)" keeps it."""
+    while url:
+        last = url[-1]
+        if last in _URL_TRAILING:
+            url = url[:-1]
+        elif last in _URL_BRACKETS and url.count(_URL_BRACKETS[last]) < url.count(last):
+            url = url[:-1]
+        else:
+            return url
+    return url
+
+
 def _clean_url(text: str, m: re.Match[str]) -> str:
-    url = m.group().rstrip(_URL_TRAILING)
+    url = _strip_trailing(m.group())
     # Drop closing emphasis only when the same markers open right before the link, so
     # "*https://x*" loses its stars but "https://x/a*" or "https://x/my_page_" keep theirs.
     opening = _EMPHASIS.search(text[: m.start()])
     if opening:
         closing = re.escape(opening.group())
-        url = re.sub(rf"{closing}$", "", url).rstrip(_URL_TRAILING)
+        url = _strip_trailing(re.sub(rf"{closing}$", "", url))
     return url
 
 
@@ -64,7 +79,8 @@ def _amount_patterns(symbols: list[str]) -> tuple[re.Pattern[str], re.Pattern[st
     names = sorted({s.rstrip(".") for s in symbols if s.rstrip(".")}, key=len, reverse=True)
     symbol = rf"(?:{'|'.join(one(s) for s in names)})\.?"
     before = re.compile(rf"{symbol}\s*{_NUMBER}", re.IGNORECASE)
-    after = re.compile(rf"(?<![\d.,]){_NUMBER}\s*{symbol}", re.IGNORECASE)
+    # Not the tail of a bigger number ("1,500", "2.5k"), but a comma between two prices is fine.
+    after = re.compile(rf"(?<!\d)(?<!\d[.,]){_NUMBER}\s*{symbol}", re.IGNORECASE)
     return before, after
 
 
@@ -110,7 +126,8 @@ _MONTH = (
     r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"
 )
 _DAY = r"(?P<day>\d{1,2})(?!\d)(?:st|nd|rd|th)?"
-_YEAR = r"(?:,?\s+(?P<year>\d{4})(?!\d))?"
+# ", 2026", ",2026" or " 2026"; only 19xx/20xx, so "21 Dec 1500 guests" has no year.
+_YEAR = r"(?:(?:,\s*|\s+)(?P<year>(?:19|20)\d{2})(?!\d))?"
 
 _DAY_MONTH = re.compile(rf"\b{_DAY}\s+(?:of\s+)?{_MONTH}{_YEAR}", re.IGNORECASE)
 # "21 Dec 7 pm": the 7 is a time, not "Dec 7".

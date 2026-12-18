@@ -38,6 +38,9 @@ SYMBOLS = ["₹", "Rs", "INR"]
         ("₹500 Rs 600", [500, 600]),
         ("Pay₹1500 today", [1500]),
         ("500₹only", [500]),
+        ("500 Rs,600 Rs", [500, 600]),
+        ("1,500 rs", [1500]),
+        ("2.5k rs", [2500]),
         # Not prices: no currency symbol next to the number.
         ("we had 1500 guests", []),
         ("call 9876543210", []),
@@ -66,6 +69,9 @@ def test_extract_amounts_ignores_numbers_inside_links():
         ("Dec. 21st", [date(2026, 12, 21)]),
         ("December 19, 2026", [date(2026, 12, 19)]),
         ("19 December 2027", [date(2027, 12, 19)]),
+        ("Dec 21,2027", [date(2027, 12, 21)]),
+        ("21 Dec,2027", [date(2027, 12, 21)]),
+        ("21 Dec 1500 guests", [date(2026, 12, 21)]),
         ("Sat 19 Dec", [date(2026, 12, 19)]),
         ("Saturday, 19 December", [date(2026, 12, 19)]),
         ("19 Dec (Sat)", [date(2026, 12, 19)]),
@@ -154,6 +160,12 @@ def test_extract_times(text, expected):
         ("(~https://example.com/old~)", ["https://example.com/old"]),
         ("https://example.com/search?q=a*", ["https://example.com/search?q=a*"]),
         ("https://example.com/my_page_", ["https://example.com/my_page_"]),
+        (
+            "[Pay](https://pay.example.com/pay_(deposit))",
+            ["https://pay.example.com/pay_(deposit)"],
+        ),
+        ("(see https://en.example.org/wiki/A_(b))", ["https://en.example.org/wiki/A_(b)"]),
+        ("https://example.com/x).", ["https://example.com/x"]),
         ("no link here", []),
     ],
 )
