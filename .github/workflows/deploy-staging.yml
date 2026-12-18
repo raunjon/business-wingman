@@ -21,6 +21,8 @@ defaults:
 
 jobs:
   deploy:
+    # Run workflow can pick any branch; only master may take the staging slot (other branches get PR previews).
+    if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, wingman-staging]
     timeout-minutes: 30
     steps:

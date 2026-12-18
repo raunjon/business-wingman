@@ -138,10 +138,12 @@ wait_healthy() {
   return 1
 }
 
-# Build $source_dir as $key and (re)start its container. Extra `docker run` labels come after the arguments.
+# Build $source_dir as $key and (re)start its container; $3 = yes also empties its data volume. Extra `docker run`
+# labels come after the arguments. Nothing running is touched until the new image has built, so a failed build
+# leaves the current container (and its data) as it was.
 build_and_run() {
-  local key=$1 source_dir=$2
-  shift 2
+  local key=$1 source_dir=$2 reset_data=$3
+  shift 3
   local labels=("$@")
   local container image host volume
   container=$(container_for "$key")
@@ -157,6 +159,9 @@ build_and_run() {
 
   echo "==> Starting $container"
   run docker rm -f "$container" >/dev/null 2>&1 || true
+  if [ "$reset_data" = yes ]; then
+    run docker volume rm "$volume" >/dev/null 2>&1 || true
+  fi
   run docker run -d --name "$container" --network "$NETWORK" --restart unless-stopped \
     --env-file "$ENV_FILE" \
     -e "DATABASE_URL=sqlite:////data/wingman.db" \
@@ -214,14 +219,14 @@ cmd_up() {
     exit 1
   fi
 
+  local reset_data=no
   current=$(slot "$key" | cut -d'|' -f2)
   if [ -n "$current" ] && [ "$current" != "$branch" ]; then
-    echo "==> $key is in use: replacing $current with $branch (its data is reset)"
-    run docker rm -f "$(container_for "$key")" >/dev/null 2>&1 || true
-    run docker volume rm "$(volume_for "$key")" >/dev/null 2>&1 || true
+    echo "==> $key is in use: replacing $current with $branch once it builds (its data is reset)"
+    reset_data=yes
   fi
 
-  build_and_run "$key" "$source_dir" \
+  build_and_run "$key" "$source_dir" "$reset_data" \
     --label "$LABEL.key=$key" \
     --label "$LABEL.branch=$branch" \
     --label "$LABEL.sha=$sha" \
@@ -242,7 +247,7 @@ cmd_staging() {
 
   take_lock
   # Not labelled $LABEL.key, so prune and list-as-preview never touch it; its data volume survives redeploys.
-  build_and_run "$STAGING_KEY" "$source_dir" \
+  build_and_run "$STAGING_KEY" "$source_dir" no \
     --label "wingman.staging=true" \
     --label "wingman.staging.sha=$sha" \
     --label "wingman.staging.built-at=$(date +%s)"
