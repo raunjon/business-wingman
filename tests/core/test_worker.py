@@ -2,7 +2,8 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.exc import OperationalError
 
 from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.assistant.prompt import PROMPT_VERSION
@@ -28,9 +29,14 @@ def k() -> Knowledge:
 
 
 @pytest.fixture
-def factory(tmp_path):
+def db_url(tmp_path):
+    return f"sqlite:///{tmp_path / 'wingman.db'}"
+
+
+@pytest.fixture
+def factory(db_url):
     """A file database, so a second session (another worker, a restart) sees committed work."""
-    engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
+    engine = make_engine(db_url)
     Base.metadata.create_all(engine)
     yield make_session_factory(engine)
     engine.dispose()
@@ -606,3 +612,30 @@ def test_message_after_claim_postpones_the_draft(session, k, core, notifier, now
 
     assert len(created) == 1 and len(drafts(session)) == 1
     assert len(notifier.sent) == 1
+
+
+def test_publish_holds_the_write_lock_before_reading_the_lead(
+    db_url, session, k, core, notifier, now, monkeypatch
+):
+    """SQLite ignores FOR UPDATE: publishing must take the write lock before it reads the lead,
+    or another worker could take the lead over between that read and the draft being stored."""
+    inbound(core, session, now)
+    other = create_engine(db_url, connect_args={"timeout": 0.1})
+    attempts = []
+    new_draft = worker._new_draft
+
+    def another_worker_writes_meanwhile(*args):
+        try:
+            with other.begin() as conn:
+                conn.execute(update(Lead).values(draft_claimed_at=None))
+            attempts.append("written")
+        except OperationalError:
+            attempts.append("locked")
+        return new_draft(*args)
+
+    monkeypatch.setattr(worker, "_new_draft", another_worker_writes_meanwhile)
+    created = run(session, k, FakeDrafter([clean()]), core, notifier, due(now))
+    other.dispose()
+
+    assert attempts == ["locked"]
+    assert len(created) == 1

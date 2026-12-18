@@ -221,7 +221,7 @@ def _publish(
     if outcome is not None and outcome.result is not None:
         failures = run_checks(outcome.result, k, now)
 
-    # Same lock as receive_inbound and send_text (SQLite serialises writers instead).
+    # Locked before anything is read, so the checks below see what is committed now.
     lead = _fresh_lead(session, work.lead_id, lock=True)
     draft = _new_draft(work, outcome, failures, k, now)
     session.add(draft)
@@ -364,6 +364,17 @@ def _notify(notifier: Notifier, draft: Draft, route: Route | None, base_url: str
 
 
 def _fresh_lead(session: Session, lead_id: int, lock: bool = False) -> Lead:
+    """The lead as stored now. With `lock`, the write lock is taken *before* it is read and held
+    until commit, so nobody can change it between this read and what is written after it."""
+    if lock:
+        # A no-op write: a row lock on Postgres, and the database write lock on SQLite, which
+        # ignores FOR UPDATE and would otherwise only lock at the first flush, after the read.
+        session.execute(
+            update(Lead)
+            .where(Lead.id == lead_id)
+            .values(draft_claimed_at=Lead.draft_claimed_at)
+            .execution_options(synchronize_session=False)
+        )
     query = select(Lead).where(Lead.id == lead_id).execution_options(populate_existing=True)
     if lock:
         query = query.with_for_update()
