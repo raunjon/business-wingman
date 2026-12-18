@@ -86,6 +86,18 @@ docker compose run --rm app wingman check /app/knowledge
 
 It lists every problem it finds, such as a price that isn't a number, a payment link that isn't https, or no offering marked `current`. To see what a running Wingman knows, open **View the knowledge base** on the Settings page: every entry with the id drafts cite (such as `offering:ev1`). After editing the files of a running Wingman, press **Reload** on the Settings page. If the new files have errors, Wingman shows them and keeps using the previous version. `wingman serve` won't start on a folder with errors.
 
+### Offerings from your own system
+
+If your events, prices or stock already live in another system, serve the offerings from it as JSON instead of keeping `offerings.yaml` up to date. Delete `offerings.yaml` and add the address to `settings.yaml`:
+
+```yaml
+offerings_url: https://shop.example.com/api/offerings
+```
+
+The endpoint returns a JSON list with the same fields as `offerings.yaml` (`id`, `name`, `status`, `starts_at`, `location`, `price`, `payment_link`, `details`); [`examples/api/eventco-offerings.json`](examples/api/eventco-offerings.json) is eventco's as JSON. Set `OFFERINGS_API_TOKEN` in `.env` if it needs one: Wingman sends it as `Authorization: Bearer <token>`. The address must be `https://` (`http://localhost` is allowed for development), and redirects are not followed.
+
+Wingman fetches the offerings on start, on **Reload** and every `OFFERINGS_REFRESH_SECONDS` (5 minutes by default), so a price change reaches the next draft without anyone pressing Reload. They are checked like the file (`wingman check` fetches them too), and the knowledge version includes them, so every draft records exactly which offerings it was checked against. If a fetch fails (no answer within 5 seconds, an answer other than 200, invalid JSON, or offerings that fail a check), the previous version stays live and the Settings page shows why. Each accepted answer is saved (`OFFERINGS_SAVED_COPY`), so Wingman also starts while your API is down; with neither the API nor a saved copy, `wingman serve` won't start. Having both `offerings_url` and `offerings.yaml` is an error. Leave `offerings_url` out (or blank) to keep using `offerings.yaml`.
+
 ## Configuration
 
 All settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
@@ -106,6 +118,9 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |
 | `AUTO_READY_MIN_UNEDITED_RATE` | `0.9` | ...and sent at least this share of them unedited. |
+| `OFFERINGS_API_TOKEN` | | Sent as a bearer token when `settings.yaml` sets `offerings_url`. |
+| `OFFERINGS_REFRESH_SECONDS` | `300` | How often offerings from `offerings_url` are fetched again. |
+| `OFFERINGS_SAVED_COPY` | `./data/offerings.json` (`/data/offerings.json` in Docker) | Where the last accepted offerings are kept, for a start while the API is down. |
 
 ## How it works
 

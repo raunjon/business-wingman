@@ -1,0 +1,21 @@
+[
+  {
+    "id": "ev1",
+    "name": "Saturday Mixer, Bandra",
+    "status": "current",
+    "starts_at": "2026-12-19T19:00",
+    "location": "The Lantern Room, Hill Road, Bandra West, Mumbai",
+    "price": 1500,
+    "payment_link": "https://pay.example.com/ev1",
+    "details": "Around 24 guests, a host and two light group games, then free mingling. Ticket includes one drink and snacks. Ends around 10 PM. Smart casual dress."
+  },
+  {
+    "id": "ev0",
+    "name": "Friday Mixer, Lower Parel",
+    "status": "past",
+    "starts_at": "2026-11-20T19:30",
+    "location": "Copperleaf Terrace, Lower Parel, Mumbai",
+    "price": 1200,
+    "details": "Our November evening. It is over and no longer bookable; leads asking about it should hear about the next event instead."
+  }
+]

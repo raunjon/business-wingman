@@ -163,7 +163,8 @@ build_and_run() {
   if [ -n "$knowledge_dir" ]; then
     knowledge_mount=(-v "$knowledge_dir:/app/knowledge:ro")
     echo "==> Checking $knowledge_dir"
-    run docker run --rm "${knowledge_mount[@]}" "$image" wingman check /app/knowledge ||
+    # With the .env, so a knowledge folder whose offerings come from an API can send OFFERINGS_API_TOKEN.
+    run docker run --rm --env-file "$ENV_FILE" "${knowledge_mount[@]}" "$image" wingman check /app/knowledge ||
       die "wingman check failed on $knowledge_dir; $container was left as it was."
   fi
 

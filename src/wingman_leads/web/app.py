@@ -27,7 +27,8 @@ from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
-from wingman_leads.knowledge.holder import KnowledgeHolder
+from wingman_leads.knowledge.holder import KnowledgeHolder, RefreshThread
+from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
 from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import Settings
@@ -56,7 +57,7 @@ class AppDeps:
 def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> AppDeps:
     """Everything a running Wingman needs, from its settings. Loading the knowledge raises
     ``KnowledgeError`` if the folder has problems; pass an already loaded ``holder`` to skip."""
-    holder = holder if holder is not None else KnowledgeHolder(settings.knowledge_dir)
+    holder = holder if holder is not None else make_holder(settings)
     session_factory = make_session_factory(make_engine(settings.database_url))
     if settings.drafter == "fake":
         drafter: Drafter = FakeDrafter([])
@@ -83,6 +84,15 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
     )
 
 
+def make_holder(settings: Settings) -> KnowledgeHolder:
+    """Load the knowledge, fetching the offerings if settings.yaml sets offerings_url. Raises
+    ``KnowledgeError`` if the folder (or the API with no saved copy) has problems."""
+    api = OfferingsApi(
+        token=api_token(settings.offerings_api_token), saved_copy=settings.offerings_saved_copy
+    )
+    return KnowledgeHolder(settings.knowledge_dir, api)
+
+
 def _stored_choice(session_factory: sessionmaker[Session], settings: Settings) -> DraftingChoice:
     """Read for every draft, so a choice saved on the Settings page applies to the next one."""
     with session_factory() as session:
@@ -91,7 +101,8 @@ def _stored_choice(session_factory: sessionmaker[Session], settings: Settings) -
 
 def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     """Build the app. With ``start_worker``, a background worker drafts due leads from startup
-    until shutdown, a pass every ``WORKER_INTERVAL_SECONDS``."""
+    until shutdown, a pass every ``WORKER_INTERVAL_SECONDS``, and offerings served from an API
+    are fetched again every ``OFFERINGS_REFRESH_SECONDS``."""
     session_secret = deps.settings.session_secret.get_secret_value()
     # A blank key is public knowledge: anyone could sign {"logged_in": true} and skip login.
     if not session_secret.strip():
@@ -99,14 +110,19 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        worker = None
+        worker = refresher = None
         if start_worker:
             worker = WorkerThread(deps, interval=deps.settings.worker_interval_seconds)
             worker.start()
+            # Only refetches when settings.yaml sets offerings_url; otherwise each pass is a no-op.
+            refresher = RefreshThread(deps.holder, deps.settings.offerings_refresh_seconds)
+            refresher.start()
         app.state.worker = worker
         try:
             yield
         finally:
+            if refresher is not None:
+                refresher.stop()
             if worker is not None:
                 worker.stop()
 
