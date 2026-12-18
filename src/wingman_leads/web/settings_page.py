@@ -49,7 +49,12 @@ def _render(
     deps = request.app.state.deps
     knowledge = deps.holder.current
     with deps.session_factory() as session:
-        stats = category_stats(session, knowledge)
+        stats = category_stats(
+            session,
+            knowledge,
+            min_decided=deps.settings.auto_ready_min_decided,
+            min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
+        )
     return request.app.state.templates.TemplateResponse(
         request,
         "settings.html",

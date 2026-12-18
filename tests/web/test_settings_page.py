@@ -116,6 +116,21 @@ def test_ready_category_shows_badge(client, session_factory):
     assert "Ready for automatic" not in _row(page.text, "logistics")
 
 
+def test_badge_uses_configured_thresholds(holder, session_factory):
+    settings = Settings(
+        dashboard_password=PASSWORD,
+        session_secret="s",
+        auto_ready_min_decided=automation.MIN_DECIDED + 10,
+        _env_file=None,
+    )
+    deps = AppDeps(settings=settings, holder=holder, session_factory=session_factory)
+    client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
+    client.post("/login", data={"password": PASSWORD})
+    add_decided_drafts(session_factory, "price", sent=automation.MIN_DECIDED)
+
+    assert "Ready for automatic" not in _row(client.get("/settings").text, "price")
+
+
 def test_sensitive_category_switch_is_disabled(client):
     row = _row(client.get("/settings").text, "safety")
 
