@@ -107,7 +107,7 @@ def inbound(core, session, at, message_id="m1", body=QUESTION, kind="text", lead
     return result
 
 
-def run(session, k, drafter, core, notifier, at):
+def run(session, k, drafter, core, notifier, at, clock=None):
     return process_due(
         session,
         now=at,
@@ -116,6 +116,7 @@ def run(session, k, drafter, core, notifier, at):
         core=core,
         notifier=notifier,
         base_url=BASE_URL,
+        clock=clock or (lambda: at),
     )
 
 
@@ -487,3 +488,76 @@ def test_failed_automatic_send_queues_for_owner(session, k, notifier, now):
     lead = session.get(Lead, first.lead_id)
     assert lead.resolved_up_to_message_id is None
     assert lead.draft_due_at is None and lead.draft_claimed_at is None
+
+
+def test_late_older_inbound_during_drafting_is_still_answered(session, k, core, notifier, now):
+    """A retried message delivered during drafting, timestamped before the last one, doesn't
+    move draft_due_at; superseding the draft must not drop it."""
+    first = inbound(core, session, now)
+    at = due(now)
+
+    class LateRetry(FakeDrafter):
+        def draft(self, *args, **kwargs):
+            if not self.calls:
+                inbound(core, session, now - timedelta(minutes=1), message_id="m0", body="Hello?")
+            return super().draft(*args, **kwargs)
+
+    drafter = LateRetry([clean(), clean()])
+    assert run(session, k, drafter, core, notifier, at) == []
+
+    lead = session.get(Lead, first.lead_id)
+    assert lead.draft_due_at is not None and lead.draft_due_at <= at
+    assert lead.draft_claimed_at is None
+
+    created = run(session, k, drafter, core, notifier, at)
+
+    assert len(created) == 1
+    assert "Hello?" in [item.text for item in drafter.calls[1]]
+
+
+def test_claim_lease_starts_when_the_lead_is_claimed(factory, session, k, core, notifier, now):
+    """A pass that started long ago stamps each claim with the current time, so a second caller
+    can't take over a lead the first is still drafting."""
+    first = inbound(core, session, now)
+    pass_started = due(now)
+    claimed = pass_started + timedelta(seconds=CLAIM_LEASE_SECONDS + 60)
+    seen, inner = [], []
+
+    class Watching(FakeDrafter):
+        def draft(self, *args, **kwargs):
+            with factory() as other:
+                seen.append(other.get(Lead, first.lead_id).draft_claimed_at)
+                later = claimed + timedelta(seconds=1)
+                inner.append(run(other, k, FakeDrafter([clean()]), core, notifier, later))
+            return super().draft(*args, **kwargs)
+
+    created = run(session, k, Watching([clean()]), core, notifier, pass_started, lambda: claimed)
+
+    assert seen == [claimed]
+    assert inner == [[]]
+    assert len(created) == 1
+    assert drafts(session)[0].created_at == claimed
+    assert len(drafts(session)) == 1
+
+
+def test_draft_is_discarded_when_its_claim_was_taken_over(session, k, core, notifier, channel, now):
+    first = inbound(core, session, now)
+    set_auto(session, "price")
+    at = due(now)
+    other_claim = at + timedelta(seconds=CLAIM_LEASE_SECONDS + 1)
+
+    class Slow(FakeDrafter):
+        def draft(self, *args, **kwargs):
+            # Another caller took the lead over after the lease ran out.
+            session.get(Lead, first.lead_id).draft_claimed_at = other_claim
+            session.commit()
+            return super().draft(*args, **kwargs)
+
+    assert run(session, k, Slow([clean()]), core, notifier, at) == []
+
+    [stale] = drafts(session)
+    assert stale.status == "superseded"
+    assert channel.sent == [] and notifier.sent == []
+    lead = session.get(Lead, first.lead_id)
+    assert lead.draft_claimed_at == other_claim  # the other caller's claim is left alone
+    assert lead.draft_due_at is not None

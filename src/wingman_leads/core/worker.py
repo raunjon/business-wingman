@@ -17,6 +17,7 @@ No database lock is held while the model is called. Logs carry lead and draft id
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -29,6 +30,7 @@ from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.checks.run import CheckFailure, run_checks
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
+from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import CategorySetting, Draft, Lead, Message
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.notify.base import Notifier
@@ -50,6 +52,8 @@ class _Work:
 
     lead_id: int
     due_at: datetime
+    # This pass's claim on the lead, and the time used for everything done for it.
+    claimed_at: datetime
     covers_up_to_message_id: int
     history: list[HistoryItem]
     non_text: bool
@@ -64,9 +68,15 @@ def process_due(
     core: MessagingCore,
     notifier: Notifier,
     base_url: str,
+    clock: Callable[[], datetime] = utcnow,
 ) -> list[int]:
     """Draft every lead due at `now`, oldest first. Returns the ids of drafts that were sent
-    automatically or queued for the owner (not those discarded as superseded)."""
+    automatically or queued for the owner (not those discarded as superseded).
+
+    `now` picks the due leads. Each lead is then claimed, drafted and published at its own
+    claim time (`clock()`, never earlier than `now`), so a long pass can't leave a lead with a
+    claim that has already expired.
+    """
     due_ids = session.scalars(
         select(Lead.id).where(Lead.draft_due_at <= now).order_by(Lead.draft_due_at, Lead.id)
     ).all()
@@ -76,7 +86,7 @@ def process_due(
     for lead_id in due_ids:
         try:
             draft_id = _process_lead(
-                session, lead_id, now, knowledge, drafter, core, notifier, base_url
+                session, lead_id, now, clock, knowledge, drafter, core, notifier, base_url
             )
         except Exception:
             session.rollback()
@@ -90,20 +100,22 @@ def process_due(
 def _process_lead(
     session: Session,
     lead_id: int,
-    now: datetime,
+    pass_now: datetime,
+    clock: Callable[[], datetime],
     k: Knowledge,
     drafter: Drafter,
     core: MessagingCore,
     notifier: Notifier,
     base_url: str,
 ) -> int | None:
-    due_at = _claim(session, lead_id, now)
+    now = max(pass_now, clock())
+    due_at = _claim(session, lead_id, pass_now, now)
     if due_at is None:
         return None
 
-    work = _read(session, lead_id, due_at)
+    work = _read(session, lead_id, due_at, now)
     if work is None:
-        _finish(_fresh_lead(session, lead_id, lock=True), due_at)
+        _finish(_fresh_lead(session, lead_id, lock=True), due_at, now)
         session.commit()
         return None
 
@@ -118,14 +130,14 @@ def _process_lead(
     return None if draft.status == "superseded" else draft.id
 
 
-def _claim(session: Session, lead_id: int, now: datetime) -> datetime | None:
-    """Claim the lead for this pass and return its due time, or None if someone else has it."""
+def _claim(session: Session, lead_id: int, pass_now: datetime, now: datetime) -> datetime | None:
+    """Claim the lead at `now` and return its due time, or None if someone else holds it."""
     lease_start = now - timedelta(seconds=CLAIM_LEASE_SECONDS)
     claimed = session.execute(
         update(Lead)
         .where(
             Lead.id == lead_id,
-            Lead.draft_due_at <= now,
+            Lead.draft_due_at <= pass_now,
             or_(Lead.draft_claimed_at.is_(None), Lead.draft_claimed_at <= lease_start),
         )
         .values(draft_claimed_at=now)
@@ -139,7 +151,7 @@ def _claim(session: Session, lead_id: int, now: datetime) -> datetime | None:
     return due_at
 
 
-def _read(session: Session, lead_id: int, due_at: datetime) -> _Work | None:
+def _read(session: Session, lead_id: int, due_at: datetime, claimed_at: datetime) -> _Work | None:
     """The unanswered inbound messages and recent history, or None if nothing is unanswered."""
     lead = _fresh_lead(session, lead_id)
     # Only inbound ids count: an outbound reply sent late must never hide a newer inbound.
@@ -163,6 +175,7 @@ def _read(session: Session, lead_id: int, due_at: datetime) -> _Work | None:
     work = _Work(
         lead_id=lead_id,
         due_at=due_at,
+        claimed_at=claimed_at,
         covers_up_to_message_id=pending[-1].id,
         history=history,
         non_text=any(m.kind == "other" for m in pending),
@@ -210,12 +223,24 @@ def _publish(
     )
     resolved = lead.resolved_up_to_message_id
     covers = work.covers_up_to_message_id
-    if latest_inbound > covers or (resolved is not None and resolved >= covers):
-        # A message came in, or the owner dealt with the lead, while this was being written.
-        # Kept for its token cost; the newer due time (if any) drafts again.
+    lost_claim = lead.draft_claimed_at != work.claimed_at
+    new_inbound = latest_inbound > covers
+    owner_dealt = resolved is not None and resolved >= covers
+    if lost_claim or new_inbound or owner_dealt:
+        # Kept for its token cost, but never sent or queued.
         draft.status = "superseded"
         draft.decided_at = now
-        _finish(lead, work.due_at)
+        # If the claim was lost, drafting outlived the lease and another caller took the lead
+        # over: its claim and due time are theirs now, so they are left alone.
+        if lost_claim:
+            log.warning("lead %d was taken over during drafting", lead.id)
+        elif new_inbound:
+            # A message came in while this was being written. Keep the lead due (a retried
+            # older message doesn't move draft_due_at), so the next pass answers it all.
+            _finish(lead, work.due_at, now, keep_due=True)
+        else:
+            # The owner dealt with these messages meanwhile; nothing further is due.
+            _finish(lead, work.due_at, now)
         session.commit()
         log.info("draft %d for lead %d superseded during drafting", draft.id, lead.id)
         return draft, None
@@ -252,7 +277,7 @@ def _publish(
     if draft.status != "auto_sent":
         draft.status = "pending"
 
-    _finish(lead, work.due_at)
+    _finish(lead, work.due_at, now)
     session.commit()
     log.info("draft %d for lead %d: %s", draft.id, lead.id, draft.status)
     return draft, route
@@ -301,11 +326,14 @@ def _new_draft(
     return draft
 
 
-def _finish(lead: Lead, due_at: datetime) -> None:
+def _finish(lead: Lead, due_at: datetime, now: datetime, keep_due: bool = False) -> None:
     """Release the claim on a lead read under lock. Clear the due time only if no message has
     moved it since the claim: a message that arrived during drafting set a new one, which must
-    survive."""
-    if lead.draft_due_at == due_at:
+    survive. With `keep_due`, the lead stays due (at the latest `now`) for the next pass."""
+    if keep_due:
+        if lead.draft_due_at is None:
+            lead.draft_due_at = now
+    elif lead.draft_due_at == due_at:
         lead.draft_due_at = None
     lead.draft_claimed_at = None
 
