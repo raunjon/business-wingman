@@ -22,6 +22,7 @@ DOMAIN=ranwinlabs.com
 NETWORK=rwlabs-staging_default
 TRAEFIK_CONTAINER=rwlabs-staging-traefik-1
 ENV_FILE=$PWD/.env                 # DASHBOARD_PASSWORD, SESSION_SECRET, DRAFTER, ... shared by every container
+KNOWLEDGE_DIR=$PWD/knowledge       # if present, master reads it (read-only) instead of the image's eventco example
 APP_PORT=8000                      # `wingman serve` default
 HEALTH_PATH=/healthz
 STAGING_KEY=wingman
@@ -138,14 +139,16 @@ wait_healthy() {
   return 1
 }
 
-# Build $source_dir as $key and (re)start its container; $3 = yes also empties its data volume. Extra `docker run`
-# labels come after the arguments. Nothing running is touched until the new image has built, so a failed build
-# leaves the current container (and its data) as it was.
+# Build $source_dir as $key and (re)start its container; $3 = yes also empties its data volume; $4 is a knowledge
+# folder on this server to mount over the image's, or empty. Extra `docker run` labels come after the arguments.
+# Nothing running is touched until the new image has built and passed `wingman check` on that knowledge, so a
+# failed build or broken knowledge leaves the current container (and its data) as it was.
 build_and_run() {
-  local key=$1 source_dir=$2 reset_data=$3
-  shift 3
+  local key=$1 source_dir=$2 reset_data=$3 knowledge_dir=$4
+  shift 4
   local labels=("$@")
   local container image host volume
+  local knowledge_mount=()
   container=$(container_for "$key")
   image=$(image_for "$key")
   volume=$(volume_for "$key")
@@ -157,6 +160,13 @@ build_and_run() {
   echo "==> Building $image from $source_dir"
   run docker build "${labels[@]}" -t "$image" "$source_dir"
 
+  if [ -n "$knowledge_dir" ]; then
+    knowledge_mount=(-v "$knowledge_dir:/app/knowledge:ro")
+    echo "==> Checking $knowledge_dir"
+    run docker run --rm "${knowledge_mount[@]}" "$image" wingman check /app/knowledge ||
+      die "wingman check failed on $knowledge_dir; $container was left as it was."
+  fi
+
   echo "==> Starting $container"
   run docker rm -f "$container" >/dev/null 2>&1 || true
   if [ "$reset_data" = yes ]; then
@@ -167,6 +177,7 @@ build_and_run() {
     -e "DATABASE_URL=sqlite:////data/wingman.db" \
     -e "PUBLIC_BASE_URL=https://$host" \
     -v "$volume:/data" \
+    "${knowledge_mount[@]}" \
     "${labels[@]}" \
     --label "traefik.enable=true" \
     --label "traefik.http.routers.wingman-$key.rule=Host(\`$host\`)" \
@@ -226,7 +237,7 @@ cmd_up() {
     reset_data=yes
   fi
 
-  build_and_run "$key" "$source_dir" "$reset_data" \
+  build_and_run "$key" "$source_dir" "$reset_data" "" \
     --label "$LABEL.key=$key" \
     --label "$LABEL.branch=$branch" \
     --label "$LABEL.sha=$sha" \
@@ -245,9 +256,13 @@ cmd_staging() {
   done
   [ -n "$source_dir" ] || usage 1
 
+  local knowledge_dir=""
+  [ -d "$KNOWLEDGE_DIR" ] && knowledge_dir=$KNOWLEDGE_DIR
+
   take_lock
   # Not labelled $LABEL.key, so prune and list-as-preview never touch it; its data volume survives redeploys.
-  build_and_run "$STAGING_KEY" "$source_dir" no \
+  # Previews always use the image's example knowledge; only master reads the server's knowledge folder.
+  build_and_run "$STAGING_KEY" "$source_dir" no "$knowledge_dir" \
     --label "wingman.staging=true" \
     --label "wingman.staging.sha=$sha" \
     --label "wingman.staging.built-at=$(date +%s)"
