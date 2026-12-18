@@ -186,12 +186,13 @@ def _mismatches(
 
 
 def _url_key(url: str) -> str:
-    """Links match ignoring the scheme, the host's case and a trailing slash. Everything after
-    the host (path, query, fragment) keeps its case: payment links carry case-sensitive tokens,
-    sometimes straight after the host ("https://pay.example.com?token=AbC")."""
+    """Links match ignoring the scheme, the host's case and a trailing slash on the path.
+    Everything after the host keeps its case, and the query and fragment are kept exactly:
+    payment links carry case-sensitive tokens, sometimes straight after the host
+    ("https://pay.example.com?token=AbC") and sometimes ending in "/"."""
     rest = re.sub(r"^(?:https?://)", "", url, flags=re.IGNORECASE)
-    host, after = re.match(r"([^/?#]*)(.*)", rest, flags=re.DOTALL).groups()
-    return f"{host.lower()}{after}".rstrip("/")
+    host, path, tail = re.match(r"([^/?#]*)([^?#]*)(.*)", rest, flags=re.DOTALL).groups()
+    return f"{host.lower()}{path.rstrip('/')}{tail}"
 
 
 def _same_phone(stated: str, known: str) -> bool:

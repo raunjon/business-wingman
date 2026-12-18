@@ -173,6 +173,10 @@ def test_known_url_passes(k, link):
         ("https://pay.example.com?token=AbC", "https://pay.example.com?token=abc", False),
         ("https://pay.example.com#AbC", "https://pay.example.com#abc", False),
         ("https://pay.example.com/a?t=X", "https://pay.example.com/a?t=x", False),
+        ("https://pay.example.com?token=AbC/", "https://pay.example.com?token=AbC", False),
+        ("https://pay.example.com#AbC/", "https://pay.example.com#AbC", False),
+        ("https://pay.example.com/a/?t=X", "https://pay.example.com/a?t=X", True),
+        ("https://pay.example.com/a/", "https://pay.example.com/a", True),
     ],
 )
 def test_query_and_fragment_keep_their_case(k, known, stated, passes):
