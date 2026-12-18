@@ -148,7 +148,9 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
         if _url_key(url) not in known_urls:
             failures.append(CheckFailure(UNKNOWN_URL, f"{url} isn't in the knowledge files"))
 
-    known_phones = k.known_phones()
+    # Same rule as links: read knowledge phones with the reply's extractor only, so digits in
+    # a knowledge link (www.example.com/9876543210) never vouch for a phone number.
+    known_phones = {p for text in k.texts() for p in extract_phones(text)}
     for phone in _unique(extract_phones(draft.reply)):
         if not any(_same_phone(phone, known) for known in known_phones):
             failures.append(CheckFailure(UNKNOWN_PHONE, f"{phone} isn't in the knowledge files"))

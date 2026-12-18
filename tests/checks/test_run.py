@@ -238,6 +238,17 @@ def test_known_phone_passes(k_with_phone, phone):
     assert run_checks(reply, k_with_phone, NOW) == []
 
 
+@pytest.mark.parametrize(
+    "link", ["www.example.com/9876543210", "https://example.com/t/98765-43210"]
+)
+def test_digits_inside_a_knowledge_link_are_not_a_phone(k, link):
+    site = Faq(id="site", question="Website?", answer=f"See {link} for details.")
+    k_site = k.model_copy(update={"faqs": [*k.faqs, site]})
+    reply = draft("Call 9876543210.", citations=["faq:site"], categories=["booking"])
+
+    assert [f.code for f in run_checks(reply, k_site, NOW)] == ["unknown_phone"]
+
+
 def test_unknown_phone(k_with_phone):
     reply = draft("Call 91234 56789.", citations=["faq:call-us"], categories=["booking"])
 
