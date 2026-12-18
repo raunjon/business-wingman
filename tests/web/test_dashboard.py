@@ -102,6 +102,49 @@ def test_queue_shows_a_drafter_error(world):
     assert "refused" in text
 
 
+def test_queue_labels_the_suggested_reply(world, waiting):
+    assert "Suggested reply" in world.client.get("/").text
+
+
+def test_queue_without_reply_asks_owner_to_write(world):
+    world.inbound()
+    world.draft("refused", "refused")
+
+    assert "No suggested reply" in world.client.get("/").text
+
+
+def test_routing_failures_are_notes_not_alerts(world):
+    world.inbound("Is it safe to come alone?")
+    world.draft(
+        result(
+            categories=["safety"],
+            reply="Many guests come alone.",
+            citations=["faq:coming-alone"],
+            needs_human=True,
+            needs_human_reason="Asks about personal safety",
+        )
+    )
+
+    text = world.client.get("/").text
+
+    assert 'class="note"' in text
+    assert 'class="alert"' not in text
+
+
+def test_fact_failures_are_alerts(world):
+    world.inbound()
+    world.draft(result(reply="It is ₹999.", citations=["offering:ev1"]))
+
+    text = world.client.get("/").text
+
+    assert 'class="alert"' in text
+    assert "₹999" in text
+
+
+def test_queue_hides_knowledge_version(world, waiting):
+    assert "Knowledge version" not in world.client.get("/").text
+
+
 # ---------------------------------------------------------------- lead page
 
 

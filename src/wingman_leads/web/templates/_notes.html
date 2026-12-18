@@ -1,0 +1,7 @@
+{# Why a draft needs the owner: alerts could make the reply wrong; notes only explain. #}
+{% if card.alerts %}
+<ul class="alert">{% for a in card.alerts %}<li>{{ a }}</li>{% endfor %}</ul>
+{% endif %}
+{% if card.notes %}
+<ul class="note">{% for n in card.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+{% endif %}

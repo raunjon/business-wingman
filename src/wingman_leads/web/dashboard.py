@@ -41,6 +41,10 @@ ERRORS = {
 
 _NOT_TEXT = "(not text: a photo, voice note or file)"
 
+# Check failures that only route a draft to a person; the rest mean the draft may state
+# something wrong, so they are shown as alerts.
+ROUTING_CODES = {"unknown_category", "sensitive_category"}
+
 
 @router.get("/")
 def queue(request: Request) -> Response:
@@ -50,7 +54,7 @@ def queue(request: Request) -> Response:
     with deps.session_factory() as session:
         cards = [_card(d, k, now) for d in pending_queue(session)]
     return request.app.state.templates.TemplateResponse(
-        request, "queue.html", {"cards": cards, "knowledge_version": k.version}
+        request, "queue.html", {"cards": cards}
     )
 
 
@@ -159,13 +163,25 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
         "reply": draft.reply,
         "needs_human_reason": draft.needs_human_reason,
         "error": draft.error,
-        # Each detail is already a plain sentence ("Says ₹999, but ...").
-        "check_failures": [f.get("detail") or f.get("code", "") for f in draft.check_failures],
+        **_notes_and_alerts(draft),
         "citations": [_citation(c, k) for c in draft.citations],
         # "none" marks a draft held for a person without calling a model (a photo, say).
         "model": None if draft.model == "none" else draft.model,
         "model_label": model_label(draft.model),
     }
+
+
+def _notes_and_alerts(draft: Draft) -> dict[str, list[str]]:
+    """Why a draft needs the owner, split by severity: `alerts` could make the reply wrong,
+    `notes` only explain why a person decides. Each check detail is already a plain sentence."""
+    alerts: list[str] = []
+    notes: list[str] = [draft.needs_human_reason] if draft.needs_human_reason else []
+    if draft.error:
+        alerts.append(f"The assistant couldn't write a reply ({draft.error}).")
+    for f in draft.check_failures:
+        text = f.get("detail") or f.get("code", "")
+        (notes if f.get("code") in ROUTING_CODES else alerts).append(text)
+    return {"alerts": alerts, "notes": notes}
 
 
 def _name(lead: Lead) -> str:
