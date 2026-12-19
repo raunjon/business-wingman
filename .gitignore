@@ -12,3 +12,4 @@ data/
 /knowledge/
 .env.*
 !.env.example
+.superpowers/

@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}{% if lead %}{{ lead.name }} · {% endif %}Wingman{% endblock %}
+{% block main_class %}desk mode-{{ mode }}{% endblock %}
+{% block content %}
+<aside class="pane-list" aria-label="Waiting for you" hx-boost="true">
+  <h1 class="pane-title">Waiting <span class="muted">{{ items | length }}</span></h1>
+  {% if items %}
+  <ul class="leads">
+    {% for it in items %}
+    <li>
+      <a href="/leads/{{ it.lead_id }}" class="lead-item"{% if it.selected %} aria-current="true"{% endif %}>
+        <span class="lead-row"><strong>{{ it.name }}</strong><span class="age-text">{{ it.waiting }}</span></span>
+        <span class="lead-preview">{{ it.preview }}</span>
+        <span class="age-bar" aria-hidden="true"><i style="width: {{ it.bar_pct }}%"></i></span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">
+    <p><strong>Nothing waiting.</strong> New messages land here.</p>
+    {% if request.app.state.deps.settings.simulator_enabled %}
+    <p class="muted">Try it: <a href="/simulator">write as a lead in the simulator</a>.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</aside>
+
+<section class="pane-chat" aria-label="Conversation">
+  {% if lead %}
+  {% set draft = lead.draft %}
+  <header class="chat-head">
+    <a href="/" class="back" hx-boost="true" aria-label="Back to the waiting list">‹</a>
+    <h2>{{ lead.name }}</h2>
+    {% if draft %}{% for c in draft.categories %}<span class="pill">{{ c }}</span>{% endfor %}{% endif %}
+  </header>
+
+  {% if error %}<p class="banner banner-error" role="alert">{{ error }}</p>{% endif %}
+
+  <ol class="conversation">
+    {% for m in lead.messages %}
+    <li class="bubble bubble-{{ m.direction }}">
+      <span class="bubble-meta">{{ m.who }} · {{ m.at }}</span>
+      <span class="body">{{ m.body }}</span>
+    </li>
+    {% endfor %}
+  </ol>
+
+  <div class="reply-area">
+    {% if draft %}
+    {% if draft.notes %}
+    <ul class="note">{% for n in draft.notes %}<li><strong>Needs you:</strong> {{ n }}</li>{% endfor %}</ul>
+    {% endif %}
+    <p class="facts-line">
+      {% if draft.citations %}Based on {{ draft.citations | join(", ") }}. {% endif %}
+      {% if draft.alerts %}<span class="bad">Checks failed: see below.</span>{% elif draft.reply %}<span class="good">✓ Checks passed</span>{% endif %}
+    </p>
+    {% endif %}
+
+    {% if lead.window_open %}
+    {# One box for every answer: the draft pre-filled when there is one, the owner's own words when not. #}
+    {% if draft and draft.reply %}
+    <form method="post" action="/drafts/{{ draft.id }}/send" class="composer">
+      <label for="final_text">Reply to {{ lead.name }} <span class="hint" id="composer-hint">Wingman's draft, edit freely</span></label>
+      <textarea id="final_text" name="final_text" rows="5" required aria-describedby="composer-hint">{{ draft.reply if lead.composer_text is none else lead.composer_text }}</textarea>
+    {% else %}
+    <form method="post" action="/leads/{{ lead.lead_id }}/reply" class="composer">
+      <label for="text">Reply to {{ lead.name }} <span class="hint" id="composer-hint">{% if draft %}No draft. Write your reply.{% else %}Write your reply.{% endif %}</span></label>
+      <textarea id="text" name="text" rows="5" required aria-describedby="composer-hint">{{ lead.composer_text or "" }}</textarea>
+    {% endif %}
+      <div class="composer-actions">
+        <button type="submit" class="button">Send</button>
+      </div>
+    </form>
+    {% else %}
+    <p class="banner">The 24-hour reply window has closed, so a free-text reply can't be sent.
+      Only an approved template can reach this lead now.</p>
+    {% endif %}
+
+    {% if draft or lead.window_open %}
+    <form method="post" action="/leads/{{ lead.lead_id }}/handled" class="handled">
+      <button type="submit" class="button-link">Handled outside the chat</button>
+    </form>
+    {% endif %}
+  </div>
+  {% elif items %}
+  <p class="empty muted">Pick someone from the list.</p>
+  {% endif %}
+</section>
+
+<aside class="pane-facts" aria-label="What Wingman used">
+  {% if lead and lead.draft %}
+  {% set draft = lead.draft %}
+  <h2 class="pane-title">What Wingman used</h2>
+  {% for f in lead.facts %}
+  <div class="fact">
+    <strong>{{ f.title }}</strong>
+    {% for line in f.lines %}<span>{{ line }}</span>{% endfor %}
+  </div>
+  {% else %}
+  <p class="muted small">No knowledge cited.</p>
+  {% endfor %}
+  {% if draft.alerts %}
+  <p class="bad"><strong>Checks failed: read the draft carefully before sending.</strong></p>
+  <ul class="alert">{% for a in draft.alerts %}<li>{{ a }}</li>{% endfor %}</ul>
+  {% elif draft.reply %}
+  <p class="good">✓ Checks passed: prices, dates, links and phone numbers match the knowledge.</p>
+  {% endif %}
+  {% if draft.model %}
+  <p class="muted small" id="draft-model">Written by {{ draft.model_label }} <code>{{ draft.model }}</code></p>
+  {% endif %}
+  {% endif %}
+</aside>
+{% endblock %}

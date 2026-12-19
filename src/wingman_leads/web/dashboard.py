@@ -1,4 +1,5 @@
-"""Dashboard pages: the approval queue and one lead's page with the four owner actions.
+"""Dashboard pages: the Desk, with the waiting list, one lead's conversation and reply box, and the
+knowledge its draft used.
 
 Every route here needs a logged-in session. Actions answer with a redirect (post/redirect/get),
 so a phone's back button or a reload never repeats a send. When an action is refused, the
@@ -17,7 +18,7 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.core.views import lead_view, pending_queue
-from wingman_leads.db.models import Draft, Lead
+from wingman_leads.db.models import Draft, Lead, Message
 from wingman_leads.knowledge.models import Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
 
@@ -41,66 +42,120 @@ ERRORS = {
 
 _NOT_TEXT = "(not text: a photo, voice note or file)"
 
+BAR_FULL_MINUTES = 60
+
+# Check failures that only route a draft to a person; the rest mean the draft may state
+# something wrong, so they are shown as alerts.
+ROUTING_CODES = {"unknown_category", "sensitive_category"}
+
 
 @router.get("/")
 def queue(request: Request) -> Response:
+    """The waiting list, with the oldest waiting lead open beside it on wide screens."""
     deps = request.app.state.deps
-    now = deps.clock()
-    k = deps.holder.current
     with deps.session_factory() as session:
-        cards = [_card(d, k, now) for d in pending_queue(session)]
-    return request.app.state.templates.TemplateResponse(
-        request, "queue.html", {"cards": cards, "knowledge_version": k.version}
-    )
+        oldest = next(iter(pending_queue(session)), None)
+        selected = oldest.lead_id if oldest else None
+    return _desk(request, selected, mode="list")
 
 
 @router.get("/leads/{lead_id}")
 def lead_page(request: Request, lead_id: int, error: str | None = None) -> Response:
+    return _desk(request, lead_id, mode="lead", error=error)
+
+
+def _desk(
+    request: Request,
+    selected_id: int | None,
+    *,
+    mode: str,
+    error: str | None = None,
+    composer_text: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    """The Desk: the waiting list, one lead's conversation with its reply box, and the
+    knowledge its draft used. `mode` says which pane a phone shows ("list" or "lead").
+    `composer_text` puts the owner's own words back in the box after a refused send."""
     deps = request.app.state.deps
     now = deps.clock()
     k = deps.holder.current
     zone = k.settings.zone
     with deps.session_factory() as session:
-        try:
-            view = lead_view(session, lead_id, now=now)
-        except LookupError:
-            raise HTTPException(404, "No such lead") from None
-        draft = view.pending_draft
+        pending = pending_queue(session)
+        lead = None
+        if selected_id is not None:
+            try:
+                view = lead_view(session, selected_id, now=now)
+            except LookupError:
+                raise HTTPException(404, "No such lead") from None
+            draft = view.pending_draft
+            card = _card(draft, k, now) if draft else None
+            lead = {
+                "lead_id": view.lead.id,
+                "name": _name(view.lead),
+                "messages": [
+                    {
+                        "direction": m.direction,
+                        "who": _who(m.sender),
+                        "body": m.body if m.kind == "text" else _NOT_TEXT,
+                        "at": m.created_at.astimezone(zone).strftime("%d %b, %H:%M"),
+                    }
+                    for m in view.messages
+                ],
+                "draft": card,
+                "facts": [_fact(c, k) for c in draft.citations] if draft else [],
+                "window_open": view.window_open,
+                "composer_text": composer_text,
+            }
         context = {
-            "lead_id": view.lead.id,
-            "name": _name(view.lead),
-            "messages": [
-                {
-                    "direction": m.direction,
-                    "who": _who(m.sender),
-                    "body": m.body if m.kind == "text" else _NOT_TEXT,
-                    "at": m.created_at.astimezone(zone).strftime("%d %b, %H:%M"),
-                }
-                for m in view.messages
-            ],
-            "draft": _card(draft, k, now) if draft else None,
-            "window_open": view.window_open,
+            "mode": mode,
+            "items": [_list_item(session, d, now, selected_id) for d in pending],
+            "lead": lead,
             "error": ERRORS.get(error or ""),
         }
-    return request.app.state.templates.TemplateResponse(request, "lead.html", context)
+    return request.app.state.templates.TemplateResponse(
+        request, "desk.html", context, status_code=status_code
+    )
 
 
 @router.post("/drafts/{draft_id}/send")
 def send_draft(
     request: Request, draft_id: int, final_text: Annotated[str | None, Form()] = None
 ) -> Response:
-    """Send as drafted, or with the owner's edit when the Edit form sends `final_text`."""
+    """Send what the composer holds (`final_text`): unchanged counts as sent as drafted.
+
+    A blank box is refused rather than falling back to the draft: the owner cleared it, so
+    sending the original would not be what they meant. Without `final_text` at all, the draft
+    goes as drafted.
+    """
     deps = request.app.state.deps
     with deps.session_factory() as session:
         lead_id = session.scalar(select(Draft.lead_id).where(Draft.id == draft_id))
         if lead_id is None:
             raise HTTPException(404, "No such draft")
+        if final_text is not None:
+            # Browsers send a textarea's line breaks as CRLF; an untouched draft must still
+            # compare equal to what was drafted.
+            final_text = final_text.replace("\r\n", "\n")
+            if not final_text.strip():
+                return _refused(lead_id, "empty")
         try:
             actions.approve(
                 session, draft_id, core=deps.core, now=deps.clock(), final_text=final_text
             )
         except actions.DraftNotPending as refused:
-            return _refused(lead_id, _not_pending_code(refused.status))
+            code = _not_pending_code(refused.status)
+            if code == "superseded" and final_text is not None:
+                # The lead wrote again: show the new message with the owner's words kept.
+                return _desk(
+                    request,
+                    lead_id,
+                    mode="lead",
+                    error=code,
+                    composer_text=final_text,
+                    status_code=409,
+                )
+            return _refused(lead_id, code)
         except WindowClosed:
             return _refused(lead_id, "window_closed")
         except ValueError:
@@ -113,6 +168,7 @@ def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> 
     deps = request.app.state.deps
     with deps.session_factory() as session:
         _require_lead(session, lead_id)
+        text = text.replace("\r\n", "\n")
         if not text.strip():
             return _refused(lead_id, "empty")
         try:
@@ -159,13 +215,78 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
         "reply": draft.reply,
         "needs_human_reason": draft.needs_human_reason,
         "error": draft.error,
-        # Each detail is already a plain sentence ("Says ₹999, but ...").
-        "check_failures": [f.get("detail") or f.get("code", "") for f in draft.check_failures],
+        **_notes_and_alerts(draft),
         "citations": [_citation(c, k) for c in draft.citations],
         # "none" marks a draft held for a person without calling a model (a photo, say).
         "model": None if draft.model == "none" else draft.model,
         "model_label": model_label(draft.model),
     }
+
+
+def _notes_and_alerts(draft: Draft) -> dict[str, list[str]]:
+    """Why a draft needs the owner, split by severity: `alerts` could make the reply wrong,
+    `notes` only explain why a person decides. Each check detail is already a plain sentence."""
+    alerts: list[str] = []
+    notes: list[str] = [draft.needs_human_reason] if draft.needs_human_reason else []
+    if draft.error:
+        alerts.append(f"The assistant couldn't write a reply ({draft.error}).")
+    for f in draft.check_failures:
+        text = f.get("detail") or f.get("code", "")
+        (notes if f.get("code") in ROUTING_CODES else alerts).append(text)
+    return {"alerts": alerts, "notes": notes}
+
+
+def _list_item(session: Session, draft: Draft, now: datetime, selected_id: int | None) -> dict:
+    """One row of the waiting list: who, what they last said, how long they've waited."""
+    last = session.scalar(
+        select(Message)
+        .where(Message.lead_id == draft.lead_id, Message.direction == "in")
+        .order_by(Message.id.desc())
+        .limit(1)
+    )
+    if last is None:
+        preview = ""
+    elif last.kind == "text":
+        preview = (last.body or "").strip().splitlines()[0] if (last.body or "").strip() else ""
+    else:
+        preview = "Photo, voice note or file"
+    minutes = max(0, (now - draft.created_at).total_seconds() / 60)
+    return {
+        "lead_id": draft.lead_id,
+        "name": _name(draft.lead),
+        "preview": preview,
+        "waiting": _waiting(now - draft.created_at),
+        # The bar fills over an hour: past that, everything waiting is simply late.
+        "bar_pct": min(100, max(4, round(minutes / BAR_FULL_MINUTES * 100))),
+        "selected": draft.lead_id == selected_id,
+    }
+
+
+def _fact(entry_id: str, k: Knowledge) -> dict:
+    """A cited knowledge entry as the owner would check it: its name and the facts in it."""
+    entry = k.entry(entry_id)
+    if isinstance(entry, Offering):
+        symbol = k.settings.currency_symbols[0] if k.settings.currency_symbols else ""
+        lines = []
+        if entry.starts_at is not None:
+            lines.append(_when(entry.starts_at.astimezone(k.settings.zone)))
+        if entry.location:
+            lines.append(entry.location)
+        if entry.price is not None:
+            lines.append(f"{symbol or k.settings.currency + ' '}{entry.price}")
+        return {"title": entry.name, "kind": "Offering", "lines": lines}
+    if isinstance(entry, Faq):
+        return {"title": entry.question, "kind": "FAQ", "lines": []}
+    if isinstance(entry, Section):
+        return {"title": entry.title, "kind": "Business", "lines": []}
+    return {"title": f"{entry_id} (not in the knowledge files)", "kind": "Unknown", "lines": []}
+
+
+def _when(at: datetime) -> str:
+    """Sat 19 Dec, 7 PM (or 7:30 PM), as an owner would say it."""
+    hour = at.strftime("%I").lstrip("0")
+    minutes = "" if at.minute == 0 else at.strftime(":%M")
+    return f"{at.strftime('%a %d %b')}, {hour}{minutes} {at.strftime('%p')}"
 
 
 def _name(lead: Lead) -> str:
