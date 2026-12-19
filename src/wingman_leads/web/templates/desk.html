@@ -49,7 +49,7 @@
   <div class="reply-area">
     {% if draft %}
     {% if draft.notes %}
-    <ul class="note">{% for n in draft.notes %}<li>Needs you: {{ n }}</li>{% endfor %}</ul>
+    <ul class="note">{% for n in draft.notes %}<li><strong>Needs you:</strong> {{ n }}</li>{% endfor %}</ul>
     {% endif %}
     <p class="facts-line">
       {% if draft.citations %}Based on {{ draft.citations | join(", ") }}. {% endif %}
