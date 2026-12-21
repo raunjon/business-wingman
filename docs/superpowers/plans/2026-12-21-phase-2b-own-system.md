@@ -57,11 +57,11 @@ Tests: `tests/web/test_api.py`, `tests/core/test_messaging.py`, `tests/test_sett
 all-or-nothing), `web/api.py` (`POST /api/messages/{id}/status`), `core/delivery.py` (reuse),
 README (request, signature, verification example), ledger.
 
-- [ ] Tests (stub receiver): one signed post per approved draft, returned id stored; retry with
+- [x] Tests (stub receiver): one signed post per approved draft, returned id stored; retry with
   the same idempotency key recognisable; error/timeout/missing id → `ChannelError`, nothing
   stored; a Cloud API lead never hits the relay and the reverse; statuses forward-only, failure
   alerts the owner; window still enforced.
-- [ ] Implement; green; docs.
+- [x] Implement; green; docs (ledger 67 to 69).
 
 ### Task 3 (BW-36): Event webhooks
 

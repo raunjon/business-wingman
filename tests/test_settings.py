@@ -27,6 +27,8 @@ def isolated_env(monkeypatch, tmp_path):
         "WHATSAPP_APP_SECRET",
         "WHATSAPP_VERIFY_TOKEN",
         "WINGMAN_API_KEY",
+        "RELAY_SEND_URL",
+        "RELAY_SECRET",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -233,3 +235,41 @@ def test_a_short_api_key_is_refused_without_repeating_it(required, monkeypatch):
 
     assert "WINGMAN_API_KEY" in str(caught.value)
     assert "short-key-1234" not in str(caught.value)
+
+
+def test_relay_unset_means_no_relay(required):
+    settings = get_settings()
+    assert not settings.relay_configured
+
+
+def test_relay_configured(required, monkeypatch):
+    monkeypatch.setenv("RELAY_SEND_URL", "https://operator.example.com/send")
+    monkeypatch.setenv("RELAY_SECRET", "s" * 32)
+
+    settings = get_settings()
+
+    assert settings.relay_configured
+    assert settings.relay_secret.get_secret_value() == "s" * 32
+
+
+@pytest.mark.parametrize(
+    ("env", "named"),
+    [
+        ({"RELAY_SEND_URL": "https://operator.example.com/send"}, "RELAY_SECRET"),
+        ({"RELAY_SECRET": "s" * 32}, "RELAY_SEND_URL"),
+        ({"RELAY_SEND_URL": "ftp://x", "RELAY_SECRET": "s" * 32}, "RELAY_SEND_URL"),
+        (
+            {"RELAY_SEND_URL": "https://x.example.com", "RELAY_SECRET": "short-secret"},
+            "RELAY_SECRET",
+        ),
+    ],
+)
+def test_half_or_bad_relay_configuration_is_refused(required, monkeypatch, env, named):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError) as caught:
+        get_settings()
+
+    assert named in str(caught.value)
+    assert "short-secret" not in str(caught.value)

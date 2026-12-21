@@ -122,6 +122,7 @@ class World:
         holder: KnowledgeHolder | None = None,
         whatsapp: bool = False,
         api_key: str | None = None,
+        relay: RelayChannel | None = None,
     ):
         engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
         Base.metadata.create_all(engine)
@@ -134,8 +135,9 @@ class World:
         if whatsapp:
             # Replies to WhatsApp leads are recorded on the same channel.
             channels["whatsapp_cloud"] = self.channel
-        # Leads a business's own system passes in through the API; replies can't reach them yet.
-        channels["relay"] = RelayChannel()
+        # Leads a business's own system passes in through the API. Unconfigured by default:
+        # replies to them are refused with a sentence.
+        channels["relay"] = relay if relay is not None else RelayChannel(None, None)
         self.core = MessagingCore(channels, lambda: DEBOUNCE)
         self.holder = holder if holder is not None else KnowledgeHolder(EVENTCO)
         self.clock = Clock(START)

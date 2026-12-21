@@ -1,5 +1,6 @@
 """What every channel (the simulator, the WhatsApp Cloud API, the relay) must provide."""
 
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 # Why a channel couldn't send, in words the owner can act on. Keyed by `ChannelError.reason`;
@@ -40,8 +41,25 @@ SEND_FAILURES = {
         "tell whether the message was sent. Check with the lead before sending it again."
     ),
     "no_relay": (
-        "Not sent: this lead writes through your own system, and Wingman can't hand replies to "
-        "it yet. Answer the lead from your own system."
+        "Not sent: this lead writes through your own system, and Wingman has nowhere to hand "
+        "the reply (RELAY_SEND_URL isn't set). Answer the lead from your own system, or set "
+        "RELAY_SEND_URL and RELAY_SECRET and restart Wingman."
+    ),
+    "relay_unreachable": (
+        "Not sent: your own system couldn't be reached or had a problem of its own. Try again "
+        "in a minute."
+    ),
+    "relay_refused": (
+        "Not sent: your own system refused the reply. Its log says why (Wingman logs only the "
+        "status code)."
+    ),
+    "relay_timeout": (
+        "Your own system didn't answer in time, so Wingman can't tell whether the reply was "
+        "sent. Check with the lead before sending it again."
+    ),
+    "relay_unclear": (
+        "Your own system's answer had no message id, so Wingman can't tell whether the reply "
+        "was sent. Check with the lead before sending it again."
     ),
     "refused": (
         "Not sent: WhatsApp refused the message for a reason Wingman doesn't recognise. The "
@@ -50,7 +68,7 @@ SEND_FAILURES = {
 }
 
 # Reasons where the message may have reached the lead anyway: sending it again could send it twice.
-UNKNOWN_OUTCOMES = frozenset({"timeout", "unclear"})
+UNKNOWN_OUTCOMES = frozenset({"timeout", "unclear", "relay_timeout", "relay_unclear"})
 
 
 class ChannelError(Exception):
@@ -67,6 +85,18 @@ class ChannelError(Exception):
         super().__init__(SEND_FAILURES[reason])
 
 
+@dataclass(frozen=True)
+class SendContext:
+    """What a channel that wants it (`wants_context = True`, the relay) is told about a send.
+
+    `idempotency_key` is the same for a retry of the same reply (same lead, same latest lead
+    message, same draft, same text), so a receiver can recognise it."""
+
+    lead_id: int
+    draft_id: int | None
+    idempotency_key: str
+
+
 @runtime_checkable
 class Channel(Protocol):
     """A way to reach leads. Only `MessagingCore` may call `send_text`."""
@@ -76,6 +106,7 @@ class Channel(Protocol):
     def send_text(self, to: str, text: str) -> str:
         """Send `text` to the lead with channel id `to`; return the channel's message id.
 
-        Raises `ChannelError` when the message wasn't sent, or might not have been.
+        Raises `ChannelError` when the message wasn't sent, or might not have been. A channel
+        with `wants_context = True` is also passed `context=SendContext(...)`.
         """
         ...

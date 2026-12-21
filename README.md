@@ -165,7 +165,50 @@ If your business already runs its own system in front of its WhatsApp number (it
 
 The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing or wrong key, `409` when a message id is already used for another lead, and `422` for an invalid body.
 
-Coming next in this phase: Wingman hands approved replies to your system to deliver, sends events (messages, drafts waiting and decided) to a webhook, and reports what it notices about each lead. Until replies can be handed over, a reply to a lead your system passed in is refused with a note to answer from your own system.
+4. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Set both, then restart:
+
+   ```
+   RELAY_SEND_URL=https://your-system.example.com/wingman/send
+   RELAY_SECRET=...   # openssl rand -hex 32; your system checks signatures with it
+   ```
+
+   Each reply arrives as one `POST`:
+
+   ```
+   X-Wingman-Timestamp: 1766300000
+   X-Wingman-Signature-256: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>" with RELAY_SECRET>
+   Idempotency-Key: 3f9c…
+
+   {"lead": {"external_id": "919812345678", "wingman_id": 12}, "text": "The mixer is ₹1500.",
+    "draft_id": 87, "idempotency_key": "3f9c…"}
+   ```
+
+   Answer `2xx` with `{"message_id": "<your id for it, e.g. Meta's wamid>"}` once you've accepted it. Any other answer, no `message_id`, or no answer within 10 seconds means not sent: the owner sees why in the reply box, and an automatic reply goes to the owner's queue instead. Wingman never retries by itself. If the owner sends the same reply again (same lead, same text, nothing new from the lead), it carries the **same** idempotency key, so treat a key you've already accepted as a repeat and answer the same `message_id` without sending twice.
+
+   Check every call before trusting it, and refuse old ones (a replay):
+
+   ```python
+   import hashlib, hmac, time
+
+
+   def from_wingman(secret: str, body: bytes, timestamp: str, signature: str) -> bool:
+       if abs(time.time() - int(timestamp)) > 300:
+           return False
+       expected = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256)
+       return hmac.compare_digest("sha256=" + expected.hexdigest(), signature)
+   ```
+
+5. **Report how far each reply got.** As your provider tells you, post `sent`, `delivered`, `read` or `failed` to Wingman, by your id (`?by=external_id`) or Wingman's message id:
+
+   ```bash
+   curl -X POST "https://wingman.example.com/api/messages/wamid.HBgO.../status?by=external_id" \
+     -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+     -d '{"status": "failed", "error_code": 131026, "error": "Message undeliverable"}'
+   ```
+
+   Statuses only move forward, and the lead page shows the ticks. A failure puts the lead back in your waiting list and sends one alert; pass Meta's error code when you have it, so the owner sees what it means. Without `RELAY_SEND_URL`, a reply to a lead your system passed in is refused with a note to answer from your own system.
+
+Coming next in this phase: events (messages, drafts waiting and decided) sent to a webhook of yours, and what Wingman notices about each lead.
 
 ## Configuration
 
@@ -184,6 +227,7 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
 | `WINGMAN_API_KEY` | | Turns on the messaging API for your own system (at least 32 characters). Unset, the API is off. |
+| `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. |
 | `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |

@@ -101,7 +101,16 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
 def make_channels(settings: Settings) -> dict[str, Channel]:
     """The simulator and the relay (leads passed in through the messaging API) always; the
     WhatsApp Cloud API when its token and phone number id are set."""
-    channels: dict[str, Channel] = {"simulator": SimulatorChannel(), "relay": RelayChannel()}
+    relay = (
+        RelayChannel(
+            settings.relay_send_url,
+            settings.relay_secret.get_secret_value(),
+            client=httpx.Client(),
+        )
+        if settings.relay_configured
+        else RelayChannel(None, None)
+    )
+    channels: dict[str, Channel] = {"simulator": SimulatorChannel(), "relay": relay}
     if settings.whatsapp_configured:
         channels["whatsapp_cloud"] = WhatsAppCloudChannel(
             settings.whatsapp_access_token.get_secret_value(),

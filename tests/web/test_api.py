@@ -145,7 +145,7 @@ def test_openapi_document(world):
 
     assert response.status_code == 200
     doc = response.json()
-    assert set(doc["paths"]) == {INBOUND, OUTBOUND}
+    assert set(doc["paths"]) == {INBOUND, OUTBOUND, "/api/messages/{ref}/status"}
     assert doc["components"]["securitySchemes"]["apiKey"]["scheme"] == "bearer"
     # Only the API: the dashboard's routes are not part of it.
     assert not any(path.startswith("/leads") for path in doc["paths"])
@@ -480,3 +480,161 @@ def test_api_requests_are_never_logged_with_their_text(world, caplog):
     assert "my secret plan" not in caplog.text
     assert PHONE not in caplog.text
     assert json.dumps(KEY) not in caplog.text and KEY not in caplog.text
+
+
+# ---------------------------------------------------------------- relay sends and statuses
+
+
+RELAY_URL = "https://operator.example.com/wingman/send"
+RELAY_SECRET = "relay-secret-0123456789abcdef0123456789"
+
+
+@pytest.fixture
+def relayed(tmp_path):
+    """A world whose relay accepts every reply and answers a new id for each."""
+    import httpx
+
+    from wingman_leads.channels.relay import RelayChannel
+
+    requests: list = []
+
+    def accept(request):
+        requests.append(request)
+        return httpx.Response(200, json={"message_id": f"wamid.relayed-{len(requests)}"})
+
+    channel = RelayChannel(
+        RELAY_URL, RELAY_SECRET, client=httpx.Client(transport=httpx.MockTransport(accept))
+    )
+    w = World(tmp_path, api_key=KEY, relay=channel)
+    w.relay_requests = requests
+    yield w
+    w.engine.dispose()
+
+
+def approved_reply(world: World) -> tuple[int, int]:
+    """A relay lead whose drafted reply the owner sent: (lead id, sent message id)."""
+    lead_id = post(world, INBOUND, message_in()).json()["lead_id"]
+    [draft_id] = world.draft(result())
+    world.login()
+    assert world.client.post(f"/drafts/{draft_id}/send").status_code == 303
+    [message] = world.outbound()
+    return lead_id, message.id
+
+
+def status(world: World, ref, body: dict, by: str | None = None):
+    params = {"by": by} if by else None
+    return world.client.post(f"/api/messages/{ref}/status", json=body, headers=AUTH, params=params)
+
+
+def test_an_approved_reply_goes_to_the_relay_once_and_stores_its_id(relayed):
+    lead_id, message_id = approved_reply(relayed)
+
+    assert len(relayed.relay_requests) == 1
+    sent = json.loads(relayed.relay_requests[0].content)
+    assert sent["lead"] == {"external_id": PHONE, "wingman_id": lead_id}
+    assert sent["text"] == result().reply
+    [message] = relayed.outbound()
+    assert (message.channel, message.external_id) == ("relay", "wamid.relayed-1")
+    assert message.delivery_status == "sent"
+
+
+def test_status_by_the_systems_id_moves_forward_only(relayed):
+    _, message_id = approved_reply(relayed)
+
+    assert status(relayed, "wamid.relayed-1", {"status": "read"}, by="external_id").json() == {
+        "message_id": message_id,
+        "delivery_status": "read",
+    }
+    late = status(relayed, "wamid.relayed-1", {"status": "delivered"}, by="external_id")
+
+    assert late.status_code == 200
+    assert late.json()["delivery_status"] == "read"
+
+
+def test_status_by_wingmans_id(relayed):
+    _, message_id = approved_reply(relayed)
+
+    response = status(relayed, message_id, {"status": "delivered"})
+
+    assert response.status_code == 200
+    assert relayed.outbound()[0].delivery_status == "delivered"
+
+
+def test_a_failed_reply_reopens_the_lead_and_alerts_the_owner_once(relayed):
+    lead_id, message_id = approved_reply(relayed)
+    failed = {"status": "failed", "error_code": 131026, "error": "Message undeliverable"}
+
+    status(relayed, message_id, failed)
+    status(relayed, message_id, failed)
+
+    [message] = relayed.outbound()
+    assert message.delivery_status == "failed"
+    assert message.delivery_error_code == 131026
+    assert [d.status for d in drafts(relayed)][-1] == "pending"
+    alerts = [n for n in relayed.notifier.sent if "wasn't delivered" in n[1]]
+    assert len(alerts) == 1
+    assert alerts[0][2].endswith(f"/leads/{lead_id}")
+
+
+def test_status_for_an_id_not_stored_yet_waits(relayed):
+    response = status(relayed, "wamid.not-yet", {"status": "delivered"}, by="external_id")
+
+    assert response.status_code == 200
+    assert response.json() == {"message_id": None, "delivery_status": None}
+
+
+@pytest.mark.parametrize("ref", ["999", "abc"])
+def test_status_for_an_unknown_wingman_id_is_404(relayed, ref):
+    response = status(relayed, ref, {"status": "delivered"})
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "unknown_message"
+
+
+def test_status_for_a_message_not_handed_to_the_system_is_404(relayed):
+    relayed.inbound()  # a simulator lead
+    relayed.draft(result())
+    relayed.login()
+    [draft] = [d for d in drafts(relayed) if d.status == "pending"]
+    relayed.client.post(f"/drafts/{draft.id}/send")
+    [message] = relayed.outbound()
+
+    assert status(relayed, message.id, {"status": "read"}).status_code == 404
+
+
+def test_invalid_status_is_422(relayed):
+    _, message_id = approved_reply(relayed)
+    assert status(relayed, message_id, {"status": "lost"}).status_code == 422
+
+
+def test_status_needs_the_key(relayed):
+    response = relayed.client.post("/api/messages/1/status", json={"status": "read"})
+    assert response.status_code == 401
+
+
+def test_the_owner_replying_twice_the_same_way_is_one_message(tmp_path):
+    """Same reply, nothing new from the lead: same key, the receiver answers the same id."""
+    import httpx
+
+    from wingman_leads.channels.relay import RelayChannel
+
+    ids: dict[str, str] = {}
+
+    def honour(request):
+        key = json.loads(request.content)["idempotency_key"]
+        ids.setdefault(key, f"wamid.{len(ids) + 1}")
+        return httpx.Response(200, json={"message_id": ids[key]})
+
+    channel = RelayChannel(
+        RELAY_URL, RELAY_SECRET, client=httpx.Client(transport=httpx.MockTransport(honour))
+    )
+    w = World(tmp_path, api_key=KEY, relay=channel)
+    try:
+        lead_id = post(w, INBOUND, message_in()).json()["lead_id"]
+        w.login()
+        for _ in range(2):
+            response = w.client.post(f"/leads/{lead_id}/reply", data={"text": "Call you at 5?"})
+            assert response.status_code == 303
+        assert len(w.outbound()) == 1
+    finally:
+        w.engine.dispose()
