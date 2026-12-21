@@ -299,3 +299,12 @@ def test_the_page_asks_when_back_restores_a_cached_page(world):
     )
     assert restored, "no historyRestore listener"
     assert "changed()" in restored.group(1)
+
+
+def test_a_failed_ask_is_asked_again(world):
+    """Codex on #65: a /live that fails (a network error, a 5xx) while the stream stays up is
+    never announced again, and nothing polls. The page asks again a few seconds later."""
+    script = world.client.get("/static/desk.js").text
+    after = re.search(r'"htmx:afterRequest", function \(event\) \{(.*?)\n  \}\);', script, re.S)
+    assert "detail.successful" in after.group(1)
+    assert "setTimeout(changed, RECHECK)" in after.group(1)

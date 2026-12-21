@@ -397,7 +397,12 @@
     if (!asking || event.detail.xhr !== request) return;
     asking = false;
     request = null;
-    if (askAgain) {
+    if (event.detail.successful !== true) {
+      // A network error or an error status: the stream has moved past this change and won't
+      // announce it again, and nothing polls while it is up. Ask again shortly.
+      askAgain = false;
+      setTimeout(changed, RECHECK);
+    } else if (askAgain) {
       askAgain = false;
       setTimeout(changed, 0);
     }
