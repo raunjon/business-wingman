@@ -37,7 +37,151 @@
   }
 
   document.addEventListener("DOMContentLoaded", toNewest);
-  document.addEventListener("htmx:afterSettle", toNewest);
+  // Only when a page loads (boosted links), never for a live update (BW-52 scrolls those itself).
+  document.addEventListener("htmx:afterSettle", function (event) {
+    if (event.detail && event.detail.boosted) toNewest();
+  });
+})();
+
+// Live updates (BW-52): the poller in _live.html asks /live what changed. These tell it whether
+// the owner has typed in the reply box (then it's never replaced) and whether the chat is on
+// screen (then what arrives counts as read), and handle what comes back.
+(function () {
+  "use strict";
+  var NEAR_BOTTOM = 80; // px: closer than this to the end counts as "at the bottom"
+  var wasAtBottom = true;
+
+  function composer() {
+    return document.querySelector("#reply-area textarea");
+  }
+
+  window.wingmanTyped = function () {
+    var box = composer();
+    if (!box) return 0;
+    // Words the server put back after a refused send are the owner's, though unchanged.
+    if (box.hasAttribute("data-edited")) return 1;
+    return box.value.replace(/\r\n/g, "\n") !== box.defaultValue.replace(/\r\n/g, "\n") ? 1 : 0;
+  };
+
+  window.wingmanViewing = function () {
+    var thread = document.getElementById("thread");
+    return thread && thread.offsetParent && document.visibilityState === "visible" ? 1 : 0;
+  };
+
+  // The chat scrolls in its own pane on wide screens, with the page on a phone.
+  function scroller() {
+    var thread = document.getElementById("thread");
+    var pane = thread && thread.closest(".pane-chat");
+    if (pane && getComputedStyle(pane).overflowY === "auto") return pane;
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function atBottom() {
+    var s = scroller();
+    return s.scrollHeight - s.scrollTop - s.clientHeight < NEAR_BOTTOM;
+  }
+
+  function toBottom() {
+    var s = scroller();
+    s.scrollTop = s.scrollHeight;
+    var pill = document.getElementById("new-pill");
+    if (pill) pill.hidden = true;
+  }
+
+  // If the owner started typing after the poll went out, its answer may still bring a new reply
+  // box. Keep theirs: drop the new box (and its facts), show the notice it carries, and keep the
+  // next poll on what their box was made for, so the notice stays until they send or reload.
+  function keepTypedBox(detail) {
+    if (!wingmanTyped()) return;
+    var answer = document.createElement("template");
+    answer.innerHTML = detail.serverResponse;
+    var incoming = answer.content.getElementById("reply-area");
+    var mine = document.getElementById("reply-area");
+    if (!incoming || !mine) return;
+    var notice = document.createElement("div");
+    notice.id = "reply-notice";
+    notice.setAttribute("hx-swap-oob", "true");
+    if (incoming.dataset.notice) {
+      var p = document.createElement("p");
+      p.className = "banner";
+      p.setAttribute("role", "status");
+      p.textContent = incoming.dataset.notice + " ";
+      if (incoming.dataset.noticeLink) {
+        var a = document.createElement("a");
+        a.href = incoming.dataset.noticeLink;
+        a.textContent = "Use the new suggestion";
+        p.appendChild(a);
+        p.appendChild(document.createTextNode(" (replaces your text)."));
+      }
+      notice.appendChild(p);
+    }
+    // The new box's warning (a failed send) shows anyway: it sits outside the text.
+    // The new card and info panel describe a draft the owner's box isn't for: both stay.
+    var card = answer.content.getElementById("suggestion");
+    var warning = card && card.querySelector("#reply-warning");
+    if (warning) {
+      warning.setAttribute("hx-swap-oob", "true");
+      answer.content.appendChild(warning);
+    }
+    incoming.replaceWith(notice);
+    if (card) card.remove();
+    var info = answer.content.getElementById("chat-info");
+    if (info) info.remove();
+    var live = answer.content.getElementById("live");
+    if (live) {
+      var url = new URL(live.getAttribute("hx-get"), location.href);
+      url.searchParams.set("draft", mine.dataset.draft);
+      url.searchParams.set("w", mine.dataset.window);
+      url.searchParams.set("warn", warning ? incoming.dataset.warn : mine.dataset.warn);
+      live.setAttribute("hx-get", url.pathname + url.search);
+    }
+    detail.serverResponse = answer.innerHTML;
+  }
+
+  // Before a live update lands: keep a box the owner is typing in, and remember whether they
+  // were reading the newest message.
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    if (!event.detail.target || event.detail.target.id !== "live") return;
+    keepTypedBox(event.detail);
+    if (document.getElementById("thread")) wasAtBottom = atBottom();
+  });
+
+  document.addEventListener("htmx:oobAfterSwap", function (event) {
+    if (!event.detail.target || event.detail.target.id !== "thread") return;
+    // The bubble that used to end a run loses its tail when the new one continues it.
+    var bubbles = event.detail.target.querySelectorAll("li.msg");
+    for (var i = 1; i < bubbles.length; i++) {
+      var before = bubbles[i - 1], now = bubbles[i];
+      if (before.dataset.direction === now.dataset.direction && before.nextElementSibling === now) {
+        before.classList.remove("tail");
+      }
+    }
+    if (wasAtBottom) {
+      requestAnimationFrame(toBottom);
+    } else {
+      var pill = document.getElementById("new-pill");
+      if (pill) pill.hidden = false;
+    }
+  });
+
+  // The tab title carries the waiting count: "(3) Wingman".
+  document.addEventListener("htmx:load", function (event) {
+    var live = event.detail.elt;
+    if (!live || live.id !== "live") return;
+    var n = Number(live.dataset.waiting) || 0;
+    var title = document.title.replace(/^\(\d+\) /, "");
+    document.title = n ? "(" + n + ") " + title : title;
+  });
+
+  document.addEventListener("click", function (event) {
+    if (event.target.closest && event.target.closest("#new-pill")) toBottom();
+  });
+
+  // Reading down to the newest message puts the pill away.
+  document.addEventListener("scroll", function () {
+    var pill = document.getElementById("new-pill");
+    if (pill && !pill.hidden && atBottom()) pill.hidden = true;
+  }, true);
 })();
 
 // The chat info panel (BW-53). The header's ⓘ opens it: on laptops a column that stays open

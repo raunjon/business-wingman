@@ -1,0 +1,20 @@
+{# The open chat's header. With `oob`, a live update replaces it in place. #}
+{% set draft = lead.draft %}
+<header class="chat-head" id="chat-head"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <a href="/" class="back" hx-boost="true" aria-label="Back to your chats">‹</a>
+  <span class="avatar avatar-{{ lead.colour }}" aria-hidden="true">{{ lead.initials }}</span>
+  <div class="who">
+    <h2>{{ lead.name }}</h2>
+    <span class="contact">{{ lead.contact }} · <span class="window window-{{ lead.window.state }}">{{ lead.window.text }}</span></span>
+  </div>
+  {% if draft %}<span class="head-pills">{% for c in draft.categories %}<span class="pill">{{ c }}</span>{% endfor %}</span>{% endif %}
+  {% if draft or lead.window_open %}
+  <details class="chat-menu">
+    <summary aria-label="More for this chat" title="More">⋮</summary>
+    <form method="post" action="/leads/{{ lead.lead_id }}/handled" class="handled">
+      <button type="submit" class="menu-item">Handled outside the chat</button>
+    </form>
+  </details>
+  {% endif %}
+  <button type="button" class="iconbtn info-toggle" id="info-toggle" aria-controls="chat-info" aria-expanded="{{ 'true' if info_open else 'false' }}" aria-label="Chat info" title="Chat info">ⓘ</button>
+</header>

@@ -157,6 +157,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.state.deps = deps
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
     app.state.templates.env.globals["waiting_count"] = _waiting_count
+    app.state.templates.env.globals["default_live_url"] = dashboard.default_live_url
     # Changes with the stylesheet, so a browser holding an old copy fetches the new one.
     app.state.templates.env.globals["static_version"] = hashlib.sha256(
         (WEB_DIR / "static" / "app.css").read_bytes()

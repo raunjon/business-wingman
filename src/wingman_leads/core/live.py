@@ -1,0 +1,115 @@
+"""What an open Desk needs to keep up without a reload (BW-52).
+
+A page remembers a `Cursor` of the whole database: the newest message and draft ids, and tallies
+that move whenever something changes in place (a delivery tick, a draft dealt with, a chat
+resolved, marked handled or read). Polling compares the stored cursor with `cursor()`, one
+query; only when they differ does it look for what changed.
+
+The tallies count changes rather than compare times: a channel's report carries its own event
+time, which can be older than one already stored, or equal to it.
+"""
+
+from dataclasses import astuple, dataclass
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import case, func, select, type_coerce, update
+from sqlalchemy.orm import Session
+
+from wingman_leads.db.base import UTCDateTime
+from wingman_leads.db.models import Draft, Lead, Message
+
+# A message's delivery status only moves forward (and `failed` only once), so the sum of these
+# ranks over every message grows with each status change.
+_STATUS_RANK = {"sent": 1, "delivered": 2, "read": 3, "failed": 4}
+
+
+@dataclass(frozen=True)
+class Cursor:
+    # The newest message and draft ids.
+    message_id: int = 0
+    draft_id: int = 0
+    # Sum of every message's delivery-status rank: grows with each tick.
+    deliveries: int = 0
+    # Drafts no longer pending: grows as each is sent, superseded or marked handled.
+    decided: int = 0
+    # Sum of every chat's resolved-up-to and seen-up-to ids; neither moves backwards.
+    resolved: int = 0
+    seen: int = 0
+    # The latest "handled outside the chat", as microseconds since the epoch (the server's own
+    # clock).
+    handled_at: int = 0
+
+    def encode(self) -> str:
+        return ".".join(str(part) for part in astuple(self))
+
+    @classmethod
+    def decode(cls, text: str | None) -> "Cursor | None":
+        """None for a missing or garbled cursor, which counts as "changed"."""
+        try:
+            parts = [int(p) for p in (text or "").split(".")]
+        except ValueError:
+            return None
+        return cls(*parts) if len(parts) == len(astuple(cls())) else None
+
+
+def cursor(session: Session) -> Cursor:
+    """The whole database's cursor, in one query."""
+    rank = case(*((Message.delivery_status == s, r) for s, r in _STATUS_RANK.items()), else_=0)
+    row = session.execute(
+        select(
+            select(func.max(Message.id)).scalar_subquery(),
+            select(func.max(Draft.id)).scalar_subquery(),
+            select(func.sum(rank)).scalar_subquery(),
+            select(func.count()).where(Draft.status != "pending").scalar_subquery(),
+            select(func.sum(Lead.resolved_up_to_message_id)).scalar_subquery(),
+            select(func.sum(Lead.owner_seen_up_to_message_id)).scalar_subquery(),
+            type_coerce(select(func.max(Lead.handled_at)).scalar_subquery(), UTCDateTime),
+        )
+    ).one()
+    *numbers, handled = row
+    return Cursor(*(int(n or 0) for n in numbers), _micros(handled))
+
+
+def mark_seen(session: Session, lead_id: int) -> None:
+    """The owner has seen every message in this chat so far. Never moves backwards."""
+    newest = select(func.max(Message.id)).where(Message.lead_id == lead_id).scalar_subquery()
+    session.execute(
+        update(Lead)
+        .where(Lead.id == lead_id)
+        .where(func.coalesce(Lead.owner_seen_up_to_message_id, 0) < newest)
+        .values(owner_seen_up_to_message_id=newest)
+    )
+
+
+def messages_after(session: Session, lead_id: int, after: int) -> list[Message]:
+    """The lead's messages newer than `after`, oldest first."""
+    return list(
+        session.scalars(
+            select(Message)
+            .where(Message.lead_id == lead_id, Message.id > after)
+            .order_by(Message.id)
+        )
+    )
+
+
+def delivered(session: Session, lead_id: int, first: int, last: int) -> list[Message]:
+    """Messages the page shows (`first <= id <= last`) that have a delivery status: what to
+    redraw when the deliveries tally moved, since the tally can't say which."""
+    return list(
+        session.scalars(
+            select(Message)
+            .where(
+                Message.lead_id == lead_id,
+                Message.id.between(first, last),
+                Message.delivery_status.is_not(None),
+            )
+            .order_by(Message.id)
+        )
+    )
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _micros(at: datetime | None) -> int:
+    return (at - _EPOCH) // timedelta(microseconds=1) if at is not None else 0

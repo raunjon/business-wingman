@@ -4,23 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>{% block title %}Wingman{% endblock %}</title>
+  {% set logged_in = request.session.get("logged_in") %}
+  {% set waiting = waiting_count(request) if logged_in else 0 %}
+  <title>{% if waiting %}({{ waiting }}) {% endif %}{% block title %}Wingman{% endblock %}</title>
   <link rel="preload" href="{{ url_for('static', path='fonts/manrope-latin.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}?v={{ static_version }}">
   <script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
   <script src="{{ url_for('static', path='desk.js') }}" defer></script>
 </head>
 <body>
-  {% if request.session.get("logged_in") %}
+  {% if logged_in %}
   {% set path = request.url.path %}
-  {% set waiting = waiting_count(request) %}
   {% macro link(href, label, current) -%}
   <a href="{{ href }}" class="nav-link"{% if current %} aria-current="page"{% endif %}>{{ label }}{{ caller() if caller }}</a>
   {%- endmacro %}
   <header class="topbar">
     <a class="brand" href="/">Wingman</a>
     <nav class="nav" aria-label="Main" hx-boost="true">
-      {% call link("/", "Chats", path == "/" or path.startswith("/leads/")) %}{% if waiting %} <span class="count">{{ waiting }}</span>{% endif %}{% endcall %}
+      {% call link("/", "Chats", path == "/" or path.startswith("/leads/")) %}{% include "_nav_waiting.html" %}{% endcall %}
       {{ link("/overview", "Overview", path == "/overview") }}
       {{ link("/leads", "Leads", path == "/leads") }}
       {{ link("/knowledge", "Knowledge", path.startswith("/knowledge")) }}
@@ -34,5 +35,9 @@
   <main class="{% block main_class %}page{% endblock %}">
     {% block content %}{% endblock %}
   </main>
+  {% if logged_in %}
+  {% set live_url = live_url or default_live_url(request) %}
+  {% include "_live.html" %}
+  {% endif %}
 </body>
 </html>

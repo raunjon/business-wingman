@@ -96,11 +96,8 @@ def test_handled_outside_lives_in_the_header_menu(world, waiting):
     lead_id, _ = waiting
 
     page = world.client.get(f"/leads/{lead_id}").text
-    head = page[
-        page.index('<header class="chat-head">') : page.index(
-            "</header>", page.index('<header class="chat-head">')
-        )
-    ]
+    start = page.index('<header class="chat-head"')
+    head = page[start : page.index("</header>", start)]
 
     assert f'action="/leads/{lead_id}/handled"' in head
     assert page.count(f'action="/leads/{lead_id}/handled"') == 1
@@ -175,7 +172,10 @@ def test_refused_edit_comes_back_in_the_composer(world, waiting):
     response = world.client.post(f"/drafts/{draft_id}/send", data={"final_text": "Edited, ₹1500"})
 
     assert response.status_code == 502
-    assert 'name="final_text" rows="1" required>Edited, ₹1500</textarea>' in response.text
+    # Marked as the owner's words (BW-52), so a live update doesn't replace them.
+    assert (
+        'name="final_text" rows="1" required data-edited>Edited, ₹1500</textarea>' in response.text
+    )
     assert '<article class="reply-card' not in response.text
 
 
