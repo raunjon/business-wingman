@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Leads · Wingman{% endblock %}
+{% block content %}
+<h1>Leads <span class="muted">{{ chats | length }}</span></h1>
+{% if chats %}
+<ul class="leads chats" hx-boost="true">
+  {% for c in chats %}
+  <li>
+    <a href="/leads/{{ c.lead_id }}" class="lead-item">
+      <span class="lead-row"><strong>{{ c.name }}</strong><span class="muted small">{{ c.at }}</span></span>
+      <span class="lead-preview">{{ c.preview }}</span>
+      <span class="lead-row small">
+        <span class="chat-status chat-{{ c.status }}">{{ c.status_label }}</span>
+        <span class="muted">{{ c.channel }} · {{ c.messages }} message{{ "" if c.messages == 1 else "s" }}</span>
+      </span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="card empty">
+  <p><strong>No chats yet.</strong> Every lead who writes in shows up here.</p>
+  {% if request.app.state.deps.settings.simulator_enabled %}
+  <p class="muted">Try it: <a href="/simulator">write as a lead in the simulator</a>.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

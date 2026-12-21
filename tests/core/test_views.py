@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from wingman_leads.core.views import lead_view, pending_queue
+from wingman_leads.core.views import all_chats, lead_view, pending_queue
 from wingman_leads.db.models import Draft, Lead, Message
 
 
@@ -110,3 +110,50 @@ def test_lead_view_window_closed(session, now):
 def test_lead_view_unknown_lead(session, now):
     with pytest.raises(LookupError):
         lead_view(session, 999, now=now)
+
+
+# ---------------------------------------------------------------- all chats
+
+
+def test_all_chats_newest_activity_first_with_counts_and_status(session, now):
+    quiet = make_lead(session, "quiet", None)
+    quiet.created_at = now
+    answered = make_lead(session, "answered", now)
+    make_message(session, answered, "in", "Hi", now + timedelta(minutes=1), "lead")
+    reply = make_message(session, answered, "out", "Hello!", now + timedelta(minutes=2), "owner")
+    answered.resolved_up_to_message_id = reply.id - 1
+    waiting = make_lead(session, "waiting", now)
+    asked = make_message(session, waiting, "in", "Price?", now + timedelta(minutes=3), "lead")
+    make_draft(session, waiting, now + timedelta(minutes=3), covers=asked.id)
+    unanswered = make_lead(session, "unanswered", now)
+    make_message(session, unanswered, "in", "Hello?", now + timedelta(minutes=4), "lead")
+    session.commit()
+
+    chats = all_chats(session)
+
+    assert [c.lead.external_id for c in chats] == ["unanswered", "waiting", "answered", "quiet"]
+    by_id = {c.lead.external_id: c for c in chats}
+    assert by_id["answered"].message_count == 2
+    assert by_id["answered"].last_message.body == "Hello!"
+    assert (by_id["answered"].waiting, by_id["answered"].unanswered) == (False, False)
+    assert (by_id["waiting"].waiting, by_id["waiting"].unanswered) == (True, False)
+    assert (by_id["unanswered"].waiting, by_id["unanswered"].unanswered) == (False, True)
+    assert by_id["quiet"].last_message is None
+    assert by_id["quiet"].message_count == 0
+    assert by_id["quiet"].unanswered is False
+
+
+def test_all_chats_goes_by_message_time_not_arrival_order(session, now):
+    # WhatsApp can deliver an older message late: it gets a higher id but keeps its own time.
+    late = make_lead(session, "late", now)
+    make_message(session, late, "in", "Newest", now + timedelta(minutes=10), "lead")
+    make_message(session, late, "in", "Delivered late", now + timedelta(minutes=1), "lead")
+    other = make_lead(session, "other", now)
+    make_message(session, other, "in", "Hello", now + timedelta(minutes=5), "lead")
+    session.commit()
+
+    chats = all_chats(session)
+
+    assert [c.lead.external_id for c in chats] == ["late", "other"]
+    assert chats[0].last_message.body == "Newest"
+    assert chats[0].message_count == 2
