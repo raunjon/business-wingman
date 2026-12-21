@@ -27,8 +27,16 @@
 </details>
 <script>
   (function () {
-    var box = document.getElementById("lead-filters");
-    if (box && !window.matchMedia("(min-width: 48rem)").matches) box.open = {{ "true" if active else "false" }};
+    var wide = window.matchMedia("(min-width: 48rem)");
+    // Wide screens hide the toggle, so the form must be open there; phones fold it unless a
+    // filter is on. Follows the screen when it crosses the breakpoint.
+    function fit() {
+      // Looked up each time: htmx swaps the page body on boosted navigation.
+      var box = document.getElementById("lead-filters");
+      if (box) box.open = wide.matches || {{ "true" if active else "false" }};
+    }
+    fit();
+    wide.addEventListener("change", fit);
   })();
 </script>
 
