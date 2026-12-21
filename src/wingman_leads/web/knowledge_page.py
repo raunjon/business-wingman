@@ -122,7 +122,7 @@ async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
     opened = str(posted.get("opened", ""))
     action = str(posted.get("action", "save"))
     holder = request.app.state.deps.holder
-    content, _ = holder.read_file(file)
+    content, current = holder.read_file(file)
     rows = forms.rows_from_form(spec, posted)
     try:
         doc = forms.parse(spec, content)
@@ -142,6 +142,13 @@ async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
             rows[i], rows[i + 1] = rows[i + 1], rows[i]
         return _render_form(request, spec, rows, opened)
 
+    if current != opened:
+        # Rows are matched to the file by position: against a file changed since the form opened,
+        # they would be checked against the wrong entries. Say so, as the save itself would.
+        stale = ReloadResult(
+            ok=False, version=holder.current.version, errors=[CHANGED_SINCE_OPENED]
+        )
+        return _render_form(request, spec, rows, opened, failed=stale, status_code=409)
     if not forms.check(spec, rows, doc):
         return _render_form(request, spec, rows, opened, status_code=422)
     content = forms.write(spec, rows, doc, holder.current.settings.zone)

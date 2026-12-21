@@ -15,6 +15,7 @@ import io
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 import yaml
@@ -148,8 +149,14 @@ class FormUnavailable(Exception):
     it can still be edited as text."""
 
 
+def _represent_decimal(representer: Any, value: Decimal) -> Any:
+    # A plain number, written digit for digit (1499.99, not a float's nearest value).
+    return representer.represent_scalar("tag:yaml.org,2002:float", format(value, "f"))
+
+
 def _yaml() -> YAML:
     y = YAML()
+    y.representer.add_representer(Decimal, _represent_decimal)
     y.preserve_quotes = True
     y.width = 4096
     y.indent(mapping=2, sequence=2, offset=0)
@@ -255,11 +262,14 @@ def _typed(f: Field, text: str) -> Any:
     if text == "":
         return None
     if f.kind == "number":
+        # Exact: a price never passes through a binary float.
         try:
-            number = float(text)
-        except ValueError:
+            number = Decimal(text)
+        except InvalidOperation:
             return text  # left as text: the model check reports it next to the field
-        return int(number) if number.is_integer() and "." not in text else number
+        if not number.is_finite():
+            return text
+        return int(number) if re.fullmatch(r"-?\d+", text) else number
     if f.kind == "int":
         return int(text) if re.fullmatch(r"-?\d+", text) else text
     return text

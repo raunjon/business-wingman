@@ -312,3 +312,34 @@ def test_a_multi_line_answer_round_trips(world):
     text = "First line.\nSecond: with a colon."
     assert _post(world, "faqs.yaml", _set(fields, "f-0-answer", text)).status_code == 303
     assert world.holder.current.faqs[0].answer == text
+
+
+def test_a_form_opened_before_an_entry_was_removed_gets_the_conflict_not_id_errors(world, folder):
+    fields = _form(world.client.get("/knowledge/form?file=faqs.yaml").text)
+    path = folder / "faqs.yaml"
+    # Someone else removes the first entry: every row's position now points at the next one.
+    entries = path.read_text().split("\n\n")
+    path.write_text("\n\n".join(entries[1:]))
+
+    result = _post(world, "faqs.yaml", fields)
+
+    assert result.status_code == 409
+    assert "can&#39;t be changed" not in result.text and "can't be changed" not in result.text
+    assert 'href="/knowledge/form?file=faqs.yaml">Open the latest' in result.text
+
+
+@pytest.mark.parametrize("price", ["9007199254740993", "1499.99", "0.1"])
+def test_a_price_is_saved_exactly(world, folder, price):
+    fields = _form(world.client.get("/knowledge/form?file=offerings.yaml").text)
+    assert _post(world, "offerings.yaml", _set(fields, "f-0-price", price)).status_code == 303
+    assert f"price: {price}\n" in (folder / "offerings.yaml").read_text()
+
+
+def test_an_exact_quoted_price_is_kept_when_the_form_is_saved_unchanged(world, folder):
+    path = folder / "offerings.yaml"
+    path.write_text(path.read_text().replace("price: 1500", 'price: "9007199254740993"', 1))
+    world.holder.reload()
+    fields = _form(world.client.get("/knowledge/form?file=offerings.yaml").text)
+    assert _post(world, "offerings.yaml", fields).status_code == 303
+    assert 'price: "9007199254740993"' in path.read_text()
+    assert str(world.holder.current.entry("offering:ev1").price) == "9007199254740993"
