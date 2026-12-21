@@ -654,6 +654,54 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .composer-send:disabled { color: var(--muted); background: var(--selected); cursor: not-allowed; }
 .composer-send:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
+/* The simulator (BW-54): the Desk's list, bubbles and composer, seen from the lead's side. */
+.sim-note { margin: 0; padding: 0 1.1rem 0.6rem; font-size: 0.85rem; }
+.sim-new {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+  margin: 0 1.1rem 0.5rem;
+  padding: 0 1rem;
+  font-weight: 700;
+  color: var(--primary);
+  text-decoration: none;
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+}
+.sim-new:hover { background: var(--canvas); }
+.sim-desk { flex: none; margin-left: auto; font-size: 0.85rem; font-weight: 700; white-space: nowrap; }
+.composer-new .sim-name {
+  order: -2;
+  flex-basis: 100%;
+  min-height: var(--tap);
+  padding: 0 1rem;
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+}
+.composer-attach {
+  /* After Send in the markup (Send is the form's default button), first on the line. */
+  order: -1;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
+  font-size: 1.15rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.composer-attach:hover { background: var(--selected); }
+.composer-attach:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sim-run { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem; margin-top: 0.4rem; font-size: 0.8rem; }
+.sim-run .button-link { min-height: 0; padding: 0.25rem 0; font-size: inherit; font-weight: 700; color: var(--primary); }
+
 /* The ⋮ menu in the chat header: "Handled outside the chat" lives here. */
 .chat-menu { position: relative; flex: none; margin-left: auto; }
 .head-pills + .chat-menu { margin-left: 0; }
@@ -814,6 +862,9 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   }
   body:has(.composer textarea:focus) .topbar .nav { display: none; }
   body:has(.composer textarea:focus) .reply-area { padding-bottom: 0.75rem; }
+  /* A phone can't show two windows side by side. */
+  .sim-desk { display: none; }
+  .sim-run .muted { display: none; }
 }
 
 /* Tablet and up: the list beside the conversation. */

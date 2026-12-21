@@ -56,6 +56,8 @@ ERRORS = {
 
 _NOT_TEXT_SHORT = "Photo, voice note or file"
 _MEDIA = "📎 Photo, voice note or file. Open WhatsApp to see it."
+# The simulator's only non-text message is a photo.
+_PHOTO = "📷 Photo"
 _CHANNELS = {"simulator": "Simulator", "whatsapp_cloud": "WhatsApp"}
 # The header turns amber when the reply window has this little left.
 _CLOSING_SOON = timedelta(hours=2)
@@ -221,7 +223,7 @@ def _lead(
     return {
         **_head(view.lead, view.pending_draft, k, now),
         **_reply_parts(session, view, k, now, draft_view),
-        "thread": _thread(view, now, k.settings.zone, show),
+        "thread": thread(view, now, k.settings.zone, show),
         "window_open": view.window_open,
         # The range of messages on the page, for redrawing their ticks.
         "first_message_id": view.messages[0].id if view.messages else 0,
@@ -842,30 +844,47 @@ def _when(at: datetime) -> str:
     return f"{at.strftime('%a %d %b')}, {hour}{minutes} {at.strftime('%p')}"
 
 
-def _thread(view, now: datetime, zone: ZoneInfo, show: int) -> list[dict]:
+def thread(
+    view,
+    now: datetime,
+    zone: ZoneInfo,
+    show: int,
+    *,
+    here: str | None = None,
+    lead_side: str | None = None,
+) -> list[dict]:
     """The conversation as a messenger draws it: a link to earlier messages, day separators,
-    a line where the reply window closed, and bubbles grouped by side, the tail on the last."""
+    a line where the reply window closed, and bubbles grouped by side, the tail on the last.
+
+    `here` is the page the "earlier messages" link adds to (the lead's Desk page by default).
+    With `lead_side` (the business's name), the chat is drawn as the lead sees it, for the
+    simulator: their own messages on the right, the business's on the left, and none of the
+    owner's side (who sent a reply, ticks, the reply window)."""
     items: list[dict] = []
     if view.earlier:
-        href = f"/leads/{view.lead.id}?messages={show + PAGE_OF_MESSAGES}"
+        here = here or f"/leads/{view.lead.id}"
+        joiner = "&" if "?" in here else "?"
+        href = f"{here}{joiner}messages={show + PAGE_OF_MESSAGES}"
         items.append({"type": "earlier", "count": view.earlier, "href": href})
     day = None
     last_in = None
     for m in view.messages:
         closes = last_in + REPLY_WINDOW if last_in else None
-        if closes and m.created_at > closes:
+        if closes and m.created_at > closes and lead_side is None:
             items.append(_window_closed(closes, zone))
             last_in = None
         local_day = m.created_at.astimezone(zone).date()
         if local_day != day:
             day = local_day
             items.append({"type": "day", "label": day_label(m.created_at, now, zone)})
-        items.append(_bubble(m, view.lead, zone))
+        items.append(
+            _bubble(m, view.lead, zone) if lead_side is None else _lead_bubble(m, lead_side, zone)
+        )
         if m.direction == "in":
             # Messages come in ID order, and an older one can be delivered late:
             # the window runs from the latest inbound seen so far.
             last_in = max(last_in, m.created_at) if last_in else m.created_at
-    if last_in and now > last_in + REPLY_WINDOW:
+    if last_in and now > last_in + REPLY_WINDOW and lead_side is None:
         items.append(_window_closed(last_in + REPLY_WINDOW, zone))
     _tails(items)
     return items
@@ -899,6 +918,20 @@ def _bubble(m: Message, lead: Lead, zone: ZoneInfo) -> dict:
         "delivery_error": (
             delivery_failure(m.delivery_error_code) if m.delivery_status == "failed" else None
         ),
+    }
+
+
+def _lead_bubble(m: Message, business: str, zone: ZoneInfo) -> dict:
+    """A message as the lead sees it: theirs on the right ("out"), the business's on the left."""
+    mine = m.direction == "in"
+    return {
+        "type": "message",
+        "id": m.id,
+        "direction": "out" if mine else "in",
+        "who": "You" if mine else business,
+        "media": m.kind != "text",
+        "body": m.body if m.kind == "text" else _PHOTO,
+        "time": m.created_at.astimezone(zone).strftime("%H:%M"),
     }
 
 

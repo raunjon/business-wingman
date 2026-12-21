@@ -1,48 +1,79 @@
 {% extends "base.html" %}
-{% block title %}Simulator · Wingman{% endblock %}
+{% block title %}{% if picked %}{{ picked.name }} · {% endif %}Simulator · Wingman{% endblock %}
+{# The Desk seen from the lead's side (BW-54): the same list, bubbles and composer, mirrored. #}
+{% block main_class %}desk sim mode-{{ mode }}{% endblock %}
 {% block content %}
-<h1>Simulator</h1>
-<p class="muted small">Play a lead. Messages go through Wingman exactly as a real chat's would,
-  and are marked as simulator data.</p>
-
-{% if leads %}
-<nav class="tags" aria-label="Simulator leads">
-  {% for l in leads %}
-  <a class="tag{% if l.id == picked %} tag-on{% endif %}" href="/simulator?lead={{ l.id }}">{{ l.name }}</a>
-  {% endfor %}
-  <a class="tag" href="/simulator">+ New lead</a>
-</nav>
-{% endif %}
-
-{% if picked %}
-<ol class="conversation" id="sim-chat"
-    hx-get="/simulator/{{ picked }}/messages" hx-trigger="every 2s" hx-swap="innerHTML">
-  {% include "_sim_messages.html" %}
-</ol>
-{% endif %}
-
-<form method="post" action="/simulator/send" class="card stack"
-      hx-post="/simulator/send" hx-target="#sim-chat" hx-swap="innerHTML"
-      {% if not picked %}hx-disable{% endif %}
-      hx-on::after-request="if (event.detail.successful) this.querySelector('[name=text]').value = ''">
-  {% if picked %}
-  <input type="hidden" name="lead" value="{{ picked }}">
-  <p class="small muted">Writing as <strong>{{ picked_name }}</strong></p>
-  {% else %}
-  <label for="lead_name">Lead name</label>
-  <input id="lead_name" name="lead_name" required placeholder="e.g. Asha Rao">
+<aside class="pane-list" aria-label="Simulator leads" hx-boost="true">
+  <h1 class="pane-title">Simulator</h1>
+  <p class="sim-note muted">Play a lead. Messages go through Wingman exactly as a real chat's
+    would, and are marked as simulator data.</p>
+  <a href="/simulator?new=1" class="sim-new">+ New lead</a>
+  {% if chats %}
+  <ul class="chats">
+    {% for c in chats %}
+    <li>
+      <a href="/simulator?lead={{ c.id }}" class="chat-row"{% if c.selected %} aria-current="true"{% endif %}>
+        <span class="avatar avatar-{{ c.colour }}" aria-hidden="true">{{ c.initials }}</span>
+        <span class="chat-name">{{ c.name }}</span>
+        <span class="chat-when">{{ c.when }}</span>
+        <span class="chat-preview">{% if c.mine %}You: {% endif %}{{ c.preview }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
   {% endif %}
-  <label for="text">Message</label>
-  <textarea id="text" name="text" rows="3" placeholder="How much is the next event?"></textarea>
-  <button type="submit" class="button wide" name="kind" value="text">Send</button>
-  <button type="submit" class="button button-quiet wide" name="kind" value="other"
-          formnovalidate>Send a photo</button>
-</form>
+</aside>
 
-<form method="post" action="/simulator/run-due" class="actions" hx-post="/simulator/run-due" hx-swap="none">
-  <input type="hidden" name="lead" value="{{ picked or '' }}">
-  <button type="submit" class="button button-quiet wide">Run due now (skip the wait)</button>
-  <p class="small muted">Drafts are written a few seconds after the lead's last message.
-    This writes them now. Approve them in the <a href="/">queue</a>.</p>
-</form>
+<section class="pane-chat" aria-label="Conversation">
+  <header class="chat-head">
+    <a href="/simulator" class="back" hx-boost="true" aria-label="Back to the simulator's leads">‹</a>
+    {% if picked %}
+    <span class="avatar avatar-{{ picked.colour }}" aria-hidden="true">{{ picked.initials }}</span>
+    <div class="who">
+      <h2>{{ picked.name }}</h2>
+      <span class="contact">Simulator · you're writing as this lead</span>
+    </div>
+    <a href="/leads/{{ picked.lead_id }}" target="wingman-desk" class="sim-desk"
+       data-side-by-side>Open the Desk side by side</a>
+    {% else %}
+    <div class="who">
+      <h2>New lead</h2>
+      <span class="contact">Simulator · name the lead, then write their first message</span>
+    </div>
+    {% endif %}
+  </header>
+
+  <ol class="thread" id="thread"{% if picked %} aria-label="Messages as {{ picked.name }}"
+      hx-get="/simulator/{{ picked.id }}/messages{% if picked.show %}?messages={{ picked.show }}{% endif %}"
+      hx-trigger="every 2s" hx-swap="innerHTML"{% endif %}>
+    {% if picked %}
+    {% with thread = picked.thread %}{% include "_sim_thread.html" %}{% endwith %}
+    {% endif %}
+  </ol>
+
+  <div class="reply-area">
+    <form method="post" action="/simulator/send" class="composer{% if not picked %} composer-new{% endif %}"
+          {% if picked %}hx-post="/simulator/send" hx-target="#thread" hx-swap="innerHTML"
+          hx-on::after-request="if (event.detail.successful) { const t = this.querySelector('[name=text]'); t.value = ''; t.dispatchEvent(new Event('input')); }"{% endif %}>
+      {% if picked %}
+      <input type="hidden" name="lead" value="{{ picked.id }}">
+      {% else %}
+      <label for="lead_name" class="visually-hidden">Lead name</label>
+      <input id="lead_name" name="lead_name" class="sim-name" required placeholder="Lead name, e.g. Asha Rao" autocomplete="off">
+      {% endif %}
+      <label for="text" class="visually-hidden">Message{% if picked %} as {{ picked.name }}{% endif %}</label>
+      <textarea id="text" name="text" rows="1" required placeholder="How much is the next event?"></textarea>
+      {# Send comes first in the form: Enter in the name input submits with the first
+         submit button. CSS puts the photo button back on the left. #}
+      <button type="submit" class="composer-send" name="kind" value="text" aria-label="Send" title="Send"><span aria-hidden="true">➤</span></button>
+      <button type="submit" class="composer-attach" name="kind" value="other" formnovalidate
+              aria-label="Send a photo" title="Send a photo"><span aria-hidden="true">📷</span></button>
+    </form>
+    <form method="post" action="/simulator/run-due" class="sim-run" hx-post="/simulator/run-due" hx-swap="none">
+      {% if picked %}<input type="hidden" name="lead" value="{{ picked.id }}">{% endif %}
+      <button type="submit" class="button-link">Run due now (skip the wait)</button>
+      <span class="muted">Wingman drafts a few seconds after the lead's last message; this drafts now.</span>
+    </form>
+  </div>
+</section>
 {% endblock %}

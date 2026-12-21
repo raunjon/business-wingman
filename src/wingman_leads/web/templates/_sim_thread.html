@@ -1,0 +1,5 @@
+{# The simulator's conversation, seen from the lead's side: the Desk's bubbles, refreshed whole. #}
+{% from "_thread.html" import thread_item %}
+{% for item in thread %}
+{{ thread_item(item) }}
+{% endfor %}

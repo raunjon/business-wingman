@@ -1,5 +1,6 @@
 """The built-in simulator: play a lead in the browser, through the same messaging core."""
 
+import re
 from datetime import timedelta
 
 import pytest
@@ -301,3 +302,129 @@ def test_send_to_unknown_lead_id_is_404(world):
 
     assert response.status_code == 404
     assert messages(world) == []
+
+
+# ---------------------------------------------------------------- the chat look (BW-54)
+
+
+def _thread(page):
+    start = page.index('class="thread')
+    return page[start : page.index("</ol>", start)]
+
+
+def _bubbles(html):
+    return re.findall(r'<li class="(msg [^"]*)"', html)
+
+
+def test_the_conversation_is_the_desk_thread_mirrored(world):
+    with world.factory() as session:
+        set_mode(session, "price", "auto", k=world.holder.current, now=world.clock())
+    send(world, "Hi")
+    send(world, "How much is the Saturday mixer?")
+    world.queue_drafts(result())
+    run_due(world)
+
+    fragment = world.client.get("/simulator/asha-rao/messages").text
+
+    # The lead's own messages on the right, the business's on the left.
+    assert _bubbles(fragment) == ["msg msg-out", "msg msg-out tail", "msg msg-in tail"]
+    assert '<li class="day" role="separator">Today</li>' in fragment
+    assert '<span class="visually-hidden">You, 15:30: </span>Hi' in fragment
+    assert f"EventCo, 15:30: </span>{REPLY}" in fragment
+    # The lead doesn't see the owner's side: who sent it, or the reply window.
+    assert "Sent by Wingman" not in fragment
+    assert "Reply window" not in fragment
+
+
+def test_the_page_polls_the_thread_every_two_seconds(world):
+    send(world)
+
+    page = world.client.get("/simulator?lead=asha-rao").text
+
+    thread = _thread(page)
+    assert 'hx-get="/simulator/asha-rao/messages"' in thread
+    assert 'hx-trigger="every 2s"' in thread
+    assert QUESTION in thread
+
+
+def test_leads_are_picked_from_a_chat_list(world):
+    send(world, name="Asha Rao")
+    send(world, "Is there parking?", name="Bina Shah")
+    world.inbound(lead="919800000001", name="Live lead")
+
+    page = world.client.get("/simulator?lead=asha-rao").text
+
+    assert 'class="tag' not in page
+    rows = re.findall(r'href="(/simulator\?lead=[^"]+)" class="chat-row"', page)
+    assert rows == ["/simulator?lead=bina-shah", "/simulator?lead=asha-rao"]
+    assert 'href="/simulator?lead=asha-rao" class="chat-row" aria-current="true"' in page
+    assert "You: Is there parking?" in page
+    assert ">BS</span>" in page
+    # Only simulator leads: real chats never show up here.
+    assert "Live lead" not in page
+    assert 'href="/simulator?new=1"' in page
+
+
+def test_new_lead_asks_for_a_name(world):
+    send(world)
+
+    page = world.client.get("/simulator?new=1").text
+
+    assert "desk sim mode-lead" in page
+    assert 'name="lead_name"' in page
+    assert 'name="lead"' not in page
+    assert 'class="composer' in page
+
+
+def test_the_list_shows_first_on_a_phone_once_there_are_leads(world):
+    assert "desk sim mode-lead" in world.client.get("/simulator").text
+    send(world)
+
+    assert "desk sim mode-list" in world.client.get("/simulator").text
+    assert "desk sim mode-lead" in world.client.get("/simulator?lead=asha-rao").text
+
+
+def test_photo_is_an_attachment_button_beside_the_composer(world):
+    send(world)
+
+    page = world.client.get("/simulator?lead=asha-rao").text
+
+    composer = page[page.index('<form method="post" action="/simulator/send" class="composer') :]
+    composer = composer[: composer.index("</form>")]
+    assert 'class="composer-attach" name="kind" value="other"' in composer
+    assert 'aria-label="Send a photo"' in composer
+    assert 'class="composer-send"' in composer
+
+
+@pytest.mark.parametrize("url", ["/simulator", "/simulator?lead=asha-rao"])
+def test_enter_sends_text_not_a_photo(world, url):
+    # Enter in the lead-name input submits with the form's first submit button: that must be
+    # Send (text), never the photo button, which skips validation and drops the typed text.
+    send(world)
+
+    page = world.client.get(url).text
+
+    composer = page[page.index('<form method="post" action="/simulator/send" class="composer') :]
+    composer = composer[: composer.index("</form>")]
+    first_submit = composer[composer.index('<button type="submit"') :]
+    send_button = '<button type="submit" class="composer-send" name="kind" value="text"'
+    assert first_submit.startswith(send_button)
+
+
+def test_a_photo_shows_as_a_photo_bubble(world):
+    send(world, text="", kind="other")
+
+    fragment = world.client.get("/simulator/asha-rao/messages").text
+
+    assert "📷 Photo" in fragment
+    assert "Open WhatsApp" not in fragment
+
+
+def test_desk_side_by_side_link(world):
+    send(world)
+    lead_id = lead(world).id
+
+    page = world.client.get("/simulator?lead=asha-rao").text
+
+    assert f'href="/leads/{lead_id}" target="wingman-desk"' in page
+    assert "Open the Desk side by side" in page

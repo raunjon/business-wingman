@@ -8,7 +8,7 @@ Wingman is an open-source, self-hosted lead assistant for businesses that sell o
 
 | Simulator: you play the lead | Lead page: the conversation, the draft and your choices |
 |---|---|
-| ![The simulator: a lead's three messages and the business's reply](docs/images/simulator.png) | ![A lead page with a draft reply, the reasons it needs a person, and Send and Edit buttons](docs/images/lead.png) |
+| ![The simulator: a chat list of simulator leads and Meera's conversation seen from her side, her messages on the right and the business's reply on the left](docs/images/simulator.png) | ![A lead page with a draft reply, the reasons it needs a person, and Send and Edit buttons](docs/images/lead.png) |
 
 ![The queue of drafts waiting for you](docs/images/queue.png)
 
@@ -39,7 +39,7 @@ docker compose up --build
 This starts Postgres and Wingman, runs the database migrations and loads the example business, **EventCo** (a fictional host of singles evenings in Mumbai). When the log says `Uvicorn running`:
 
 1. Open <http://localhost:8000> and log in with your `DASHBOARD_PASSWORD`.
-2. Open <http://localhost:8000/simulator> in a second tab. Type as a lead would, e.g. *"when's the next event and how much?"*
+2. Open <http://localhost:8000/simulator> in a second tab. Pick **+ New lead**, give them a name and type as a lead would, e.g. *"when's the next event and how much?"* On a laptop, **Open the Desk side by side** puts the Desk in a window beside it, so you see both sides of the chat at once.
 3. About 20 seconds after your last message (Wingman waits in case you are still typing), a draft appears in the queue at <http://localhost:8000>. Open it: the reply box is filled with Wingman's suggestion. Press **Send** as it is, change it first, or write your own; **Handled outside the chat** clears it without sending. What you send shows up in the simulator.
 
 Try a sensitive question too, such as *"is it safe to come alone?"*. Wingman never drafts an answer to those; it hands them to you.

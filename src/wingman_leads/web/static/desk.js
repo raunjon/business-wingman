@@ -25,16 +25,35 @@
 (function () {
   "use strict";
 
+  var stayPut = false;
+
+  function scroller(thread) {
+    var pane = thread.closest(".pane-chat");
+    return pane && getComputedStyle(pane).overflowY === "auto" ? pane : document.documentElement;
+  }
+
   function toNewest() {
     var thread = document.getElementById("thread");
     if (!thread || !thread.offsetParent) return; // no chat open, or a phone showing the list
     if (/[?&]messages=/.test(location.search)) return;
-    var pane = thread.closest(".pane-chat");
+    if (stayPut) { stayPut = false; return; }
+    var box = scroller(thread);
     requestAnimationFrame(function () {
-      if (pane && getComputedStyle(pane).overflowY === "auto") pane.scrollTop = pane.scrollHeight;
-      else window.scrollTo(0, document.documentElement.scrollHeight);
+      if (box === document.documentElement) window.scrollTo(0, box.scrollHeight);
+      else box.scrollTop = box.scrollHeight;
     });
   }
+
+  // The simulator refreshes its thread every 2 s (BW-54): follow new messages only when the
+  // reader is already at the newest, so scrolling back to read isn't undone by the refresh.
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    var thread = document.getElementById("thread");
+    if (!thread || event.detail.target !== thread) return;
+    var box = scroller(thread);
+    var gap = box.scrollHeight - box.scrollTop - box.clientHeight;
+    var polled = event.detail.requestConfig && event.detail.requestConfig.verb === "get";
+    stayPut = polled && gap > 80;
+  });
 
   document.addEventListener("DOMContentLoaded", toNewest);
   // Only when a page loads (boosted links), never for a live update (BW-52 scrolls those itself).
@@ -319,4 +338,23 @@
 
   document.addEventListener("DOMContentLoaded", setUp);
   document.addEventListener("htmx:afterSettle", setUp);
+})();
+
+// The simulator's "Open the Desk side by side" (BW-54): on a laptop, the Desk in a window of its
+// own on the right half of the screen, so a demo shows both sides at once. Without script, or if
+// the browser refuses the window, the link still opens the Desk in a named tab.
+(function () {
+  "use strict";
+  document.addEventListener("click", function (event) {
+    var link = event.target.closest && event.target.closest("a[data-side-by-side]");
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    var width = Math.floor(screen.availWidth / 2);
+    var features = "popup,width=" + width + ",height=" + screen.availHeight +
+      ",left=" + width + ",top=0";
+    var opened = window.open(link.href, link.target, features);
+    if (opened) {
+      event.preventDefault();
+      opened.focus();
+    }
+  });
 })();
