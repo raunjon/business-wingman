@@ -32,10 +32,14 @@ def check_knowledge(k: Knowledge) -> list[str]:
                 "other category; rename it"
             )
 
-    if k.offerings and not any(o.status == "current" for o in k.offerings):
+    # Only past offerings is fine: between events there is nothing to sell, and leads can still
+    # ask about the ones that happened. An upcoming one with nothing current is a slip.
+    statuses = {o.status for o in k.offerings}
+    if statuses - {"past"} and "current" not in statuses:
         problems.append(
             f"{k.offerings_source}: no offering has status 'current', so Wingman has nothing "
-            "to sell; mark the one you are selling now as current"
+            "to sell; mark the one you are selling now as current, or every one as past "
+            "between events"
         )
 
     for offering in k.offerings:

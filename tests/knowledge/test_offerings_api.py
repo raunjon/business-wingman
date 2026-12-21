@@ -307,10 +307,10 @@ def _break(endpoint: Endpoint, how: str) -> None:
     elif how == "not_a_list":
         endpoint.body = json.dumps({"offerings": sample()}).encode()
     elif how == "failing_check":
-        past = sample()
-        past[0]["status"] = "past"  # nothing current left to sell
-        past[0]["details"] = SECRET_BODY_MARKER
-        endpoint.set_offerings(past)
+        upcoming = sample()
+        upcoming[0]["status"] = "upcoming"  # something on sale soon, nothing marked current
+        upcoming[0]["details"] = SECRET_BODY_MARKER
+        endpoint.set_offerings(upcoming)
     elif how == "invalid_entry":
         bad = sample()
         bad[0]["price"] = SECRET_BODY_MARKER
