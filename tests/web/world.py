@@ -14,6 +14,7 @@ from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.assistant.schema import DraftResult
 from wingman_leads.channels.base import ChannelError
 from wingman_leads.channels.simulator import SimulatorChannel
+from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import process_due
 from wingman_leads.db.base import Base, make_engine, make_session_factory
@@ -59,9 +60,24 @@ class WhatsAppRecordingChannel(RecordingChannel):
 
     reports_delivery = True
 
+    def __init__(self):
+        super().__init__()
+        # What the settings page's "Check connection" gets: set to a `CheckError` reason to fail.
+        self.number = NumberCheck(
+            display_phone_number="+91 98100 00000", verified_name="EventCo", quality_rating="GREEN"
+        )
+        self.check_fails_with: str | None = None
+        self.checks = 0
+
     def send_text(self, to: str, text: str) -> str:
         super().send_text(to, text)
         return f"wamid.out-{len(self.sent)}"
+
+    def check_number(self) -> NumberCheck:
+        self.checks += 1
+        if self.check_fails_with is not None:
+            raise CheckError(self.check_fails_with)
+        return self.number
 
 
 class RecordingNotifier:

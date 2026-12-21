@@ -7,6 +7,7 @@ could send it twice.
 """
 
 import logging
+from dataclasses import dataclass
 
 import httpx
 
@@ -38,6 +39,49 @@ _REASONS_BY_CODE = {
 }
 
 
+# What the settings page's "Check connection" tells the owner when Meta can't confirm the number.
+CHECK_FAILURES = {
+    "token": (
+        "WhatsApp refused Wingman's access token (invalid, expired or missing a permission). "
+        "Set a new WHATSAPP_ACCESS_TOKEN and restart Wingman."
+    ),
+    "refused": (
+        "WhatsApp refused to describe the number. Check that WHATSAPP_PHONE_NUMBER_ID is the "
+        "number's id (WhatsApp > API Setup in the Meta app) and that the token's system user "
+        "has access to it. The error code is in the server log."
+    ),
+    "rate_limited": "WhatsApp is limiting calls from this app. Wait a minute and check again.",
+    "blocked": (
+        "WhatsApp has restricted this number (an account or policy block). Check the account "
+        "in Meta's WhatsApp Manager."
+    ),
+    "unreachable": (
+        "WhatsApp couldn't be reached or had a problem of its own. Check again in a minute."
+    ),
+}
+_CHECK_FIELDS = "display_phone_number,verified_name,quality_rating"
+
+
+@dataclass(frozen=True)
+class NumberCheck:
+    """What Meta says about the configured number. Any field Meta leaves out is None."""
+
+    display_phone_number: str | None
+    verified_name: str | None
+    quality_rating: str | None
+
+
+class CheckError(Exception):
+    """Meta couldn't confirm the number. `reason` is a key of `CHECK_FAILURES`; the message is
+    that sentence, never a token or Meta's own error text."""
+
+    def __init__(self, reason: str):
+        if reason not in CHECK_FAILURES:
+            raise ValueError(f"unknown check failure '{reason}'")
+        self.reason = reason
+        super().__init__(CHECK_FAILURES[reason])
+
+
 # Errors raised before any of the request reaches Meta. Every other transport error may come
 # after Meta received it.
 _NOT_SENT = (
@@ -66,7 +110,8 @@ class WhatsAppCloudChannel:
         # The token is only ever put in the Authorization header: never in a URL, a log line or
         # an exception.
         self._headers = {"Authorization": f"Bearer {token}"}
-        self._url = f"{GRAPH_URL}/{version}/{phone_number_id}/messages"
+        self._number_url = f"{GRAPH_URL}/{version}/{phone_number_id}"
+        self._url = f"{self._number_url}/messages"
         self._client = client
 
     def send_text(self, to: str, text: str) -> str:
@@ -112,6 +157,53 @@ class WhatsAppCloudChannel:
             f"HTTP {response.status_code}, code {code}, subcode {error.get('error_subcode')}, "
             f"fbtrace_id {error.get('fbtrace_id')}",
         )
+
+    def check_number(self) -> NumberCheck:
+        """Ask Meta about the configured number: proves the token, the phone number id and the
+        Graph version work together, without sending anything. A read, so any failure is safe
+        to try again."""
+        try:
+            response = self._client.get(
+                self._number_url,
+                params={"fields": _CHECK_FIELDS},
+                headers=self._headers,
+                timeout=TIMEOUT,
+            )
+        except httpx.HTTPError as error:
+            raise _check_failed("unreachable", type(error).__name__) from None
+
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+
+        if response.is_success:
+            if not isinstance(body, dict):
+                raise _check_failed("unreachable", f"HTTP {response.status_code}, no JSON body")
+            return NumberCheck(
+                display_phone_number=_text(body.get("display_phone_number")),
+                verified_name=_text(body.get("verified_name")),
+                quality_rating=_text(body.get("quality_rating")),
+            )
+
+        error = body.get("error") if isinstance(body, dict) else None
+        error = error if isinstance(error, dict) else {}
+        code = error.get("code")
+        reason = _reason(response.status_code, code)
+        raise _check_failed(
+            reason if reason in CHECK_FAILURES else "refused",
+            f"HTTP {response.status_code}, code {code}, subcode {error.get('error_subcode')}, "
+            f"fbtrace_id {error.get('fbtrace_id')}",
+        )
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _check_failed(reason: str, detail: str) -> CheckError:
+    log.warning("WhatsApp number check failed (%s): %s", reason, detail)
+    return CheckError(reason)
 
 
 def _message_id(body: object) -> str | None:
