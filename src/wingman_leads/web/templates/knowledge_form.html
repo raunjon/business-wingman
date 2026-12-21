@@ -20,7 +20,7 @@
   <input id="{{ id }}" name="{{ name }}" value="{{ value }}"
     {%- if f.kind == "number" %} type="number" step="any" min="0" inputmode="decimal"
     {%- elif f.kind == "int" %} type="number" step="1" min="0" inputmode="numeric"
-    {%- elif f.kind == "url" %} type="url" pattern="https://.+" title="A link starting with https://"
+    {%- elif f.kind == "url" %} type="url" pattern="{{ f.pattern }}" title="{{ f.pattern_hint }}"
     {%- elif f.kind == "datetime" %} type="datetime-local"
     {%- else %} type="text"{% endif %}
     {%- if f.required %} required{% endif %}

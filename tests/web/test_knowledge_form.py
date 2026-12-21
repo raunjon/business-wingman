@@ -1,5 +1,6 @@
 """Editing the knowledge YAML files through forms (BW-60)."""
 
+import html
 import re
 import shutil
 from html.parser import HTMLParser
@@ -237,3 +238,59 @@ def test_a_file_that_is_not_yaml_points_to_the_text_editor(world, folder):
 def test_the_save_carries_the_files_opened_version(world, folder):
     page = world.client.get("/knowledge/form?file=faqs.yaml").text
     assert f'name="opened" value="{file_version((folder / "faqs.yaml").read_bytes())}"' in page
+
+
+def test_a_sensitive_value_the_loader_accepts_shows_ticked_and_survives_a_save(world, folder):
+    path = folder / "categories.yaml"
+    path.write_text(path.read_text().replace("sensitive: true", 'sensitive: "yes"', 1))
+    world.holder.reload()
+    assert world.holder.current.category("safety").sensitive is True
+
+    fields = _form(world.client.get("/knowledge/form?file=categories.yaml").text)
+    assert ("f-5-sensitive", "on") in fields
+    assert _post(world, "categories.yaml", fields).status_code == 303
+
+    assert world.holder.current.category("safety").sensitive is True
+    assert 'sensitive: "yes"' in path.read_text()
+
+
+def test_a_time_with_an_offset_is_shown_and_edited_in_the_business_time_zone(world, folder):
+    path = folder / "offerings.yaml"
+    # 13:30Z is 19:00 in Asia/Kolkata.
+    path.write_text(path.read_text().replace("2026-12-19T19:00", "2026-12-19T13:30:00Z", 1))
+    world.holder.reload()
+
+    fields = _form(world.client.get("/knowledge/form?file=offerings.yaml").text)
+    assert ("f-0-starts_at", "2026-12-19T19:00") in fields
+    # Unchanged, the original timestamp stays as written.
+    assert _post(world, "offerings.yaml", fields).status_code == 303
+    assert "2026-12-19T13:30:00Z" in path.read_text()
+
+    fields = _form(world.client.get("/knowledge/form?file=offerings.yaml").text)
+    assert (
+        _post(
+            world, "offerings.yaml", _set(fields, "f-0-starts_at", "2026-12-19T19:30")
+        ).status_code
+        == 303
+    )
+    zone = world.holder.current.settings.zone
+    starts = world.holder.current.entry("offering:ev1").starts_at.astimezone(zone)
+    assert (starts.hour, starts.minute) == (19, 30)
+
+
+def test_the_offerings_url_field_allows_http_for_localhost_like_the_model(world):
+    page = world.client.get("/knowledge/form?file=settings.yaml").text
+    field = re.search(r'<input id="f0-offerings_url"[^>]*>', page).group(0)
+    pattern = html.unescape(re.search(r'pattern="([^"]*)"', field).group(1))
+    for ok in (
+        "https://shop.example.com/x",
+        "http://localhost:8080/offerings",
+        "http://127.0.0.1/x",
+    ):
+        assert re.fullmatch(pattern, ok)
+    for bad in ("http://shop.example.com/x", "http://localhost.evil.com/x"):
+        assert not re.fullmatch(pattern, bad)
+    # Payment links stay https only.
+    offerings = world.client.get("/knowledge/form?file=offerings.yaml").text
+    link = re.search(r'<input id="f0-payment_link"[^>]*>', offerings).group(0)
+    assert 'pattern="https://.+"' in link

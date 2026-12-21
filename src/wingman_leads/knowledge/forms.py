@@ -14,9 +14,10 @@ the page can put them next to it. The whole folder is still checked on save by
 import io
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, tzinfo
 from typing import Any, Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.error import YAMLError
@@ -34,6 +35,9 @@ class Field:
     required: bool = False
     choices: tuple[str, ...] = ()
     hint: str = ""
+    # For a link, what the browser checks as you type (the model checks again on save).
+    pattern: str = "https://.+"
+    pattern_hint: str = "A link starting with https://"
 
 
 @dataclass(frozen=True)
@@ -107,6 +111,9 @@ SPECS: dict[str, FormSpec] = {
                     "Offerings URL",
                     "url",
                     hint="Leave blank to use offerings.yaml",
+                    # As BusinessSettings allows: https, or http for a local test server.
+                    pattern=r"(https://|http://(localhost|127\.0\.0\.1|\[::1\])([:/]|$)).*",
+                    pattern_hint="A link starting with https:// (http:// only for localhost)",
                 ),
             ),
             is_list=False,
@@ -166,21 +173,41 @@ def parse(spec: FormSpec, content: bytes | None) -> Any:
     return doc
 
 
-def _as_text(f: Field, value: Any) -> str:
+_BOOL = TypeAdapter(bool)
+
+
+def _as_text(f: Field, value: Any, zone: tzinfo | None = None) -> str:
     if value is None:
         return ""
     if f.kind == "checkbox":
-        return "on" if value is True else ""
+        # The loader's rules: "true", "yes" and 1 are sensitive too, so they show as ticked.
+        try:
+            return "on" if _BOOL.validate_python(value) else ""
+        except ValidationError:
+            return ""
     if f.kind == "datetime":
-        text = str(value).strip().replace(" ", "T")
-        return text[:16]  # datetime-local wants YYYY-MM-DDTHH:MM
+        return _local_time(value, zone)
     return str(value)
 
 
-def rows_of(spec: FormSpec, doc: Any) -> list[Row]:
+def _local_time(value: Any, zone: tzinfo | None) -> str:
+    """A date and time as datetime-local wants it (YYYY-MM-DDTHH:MM). One with an offset is shown
+    in the business's time zone, since a time without one is read in that zone when saved."""
+    when = value
+    if not isinstance(when, datetime):
+        try:
+            when = datetime.fromisoformat(str(value).strip())
+        except ValueError:
+            return str(value).strip().replace(" ", "T")[:16]
+    if when.tzinfo is not None and zone is not None:
+        when = when.astimezone(zone)
+    return when.strftime("%Y-%m-%dT%H:%M")
+
+
+def rows_of(spec: FormSpec, doc: Any, zone: tzinfo | None = None) -> list[Row]:
     entries = doc if spec.is_list else [doc]
     return [
-        Row(i, {f.name: _as_text(f, entry.get(f.name)) for f in spec.fields})
+        Row(i, {f.name: _as_text(f, entry.get(f.name), zone) for f in spec.fields})
         for i, entry in enumerate(entries)
     ]
 
@@ -287,7 +314,7 @@ def _merged(spec: FormSpec, base: dict, row: Row) -> dict:
     return data
 
 
-def write(spec: FormSpec, rows: list[Row], doc: Any) -> bytes:
+def write(spec: FormSpec, rows: list[Row], doc: Any, zone: tzinfo | None = None) -> bytes:
     """The file with the rows' values, keeping comments and untouched values as they were."""
     if spec.is_list:
         out = CommentedSeq()
@@ -296,11 +323,11 @@ def write(spec: FormSpec, rows: list[Row], doc: Any) -> bytes:
             out.ca.comment = doc.ca.comment
         for row in rows:
             entry = doc[row.orig] if row.orig is not None else CommentedMap()
-            _update(spec, entry, row)
+            _update(spec, entry, row, zone)
             out.append(entry)
         result: Any = out
     else:
-        _update(spec, doc, rows[0])
+        _update(spec, doc, rows[0], zone)
         result = doc
     if spec.is_list and not rows:
         return b"[]\n"
@@ -309,7 +336,7 @@ def write(spec: FormSpec, rows: list[Row], doc: Any) -> bytes:
     return buffer.getvalue().encode("utf-8")
 
 
-def _update(spec: FormSpec, entry: CommentedMap, row: Row) -> None:
+def _update(spec: FormSpec, entry: CommentedMap, row: Row, zone: tzinfo | None) -> None:
     for f in spec.fields:
         if f.name == "id" and row.orig is not None:
             continue  # an existing id never changes
@@ -319,6 +346,6 @@ def _update(spec: FormSpec, entry: CommentedMap, row: Row) -> None:
             if f.name in entry:
                 del entry[f.name]
             continue
-        if _as_text(f, old) == _as_text(f, new) and f.name in entry:
+        if _as_text(f, old, zone) == _as_text(f, new, zone) and f.name in entry:
             continue  # unchanged: keep the original scalar, its quoting and comment
         entry[f.name] = new

@@ -103,7 +103,9 @@ def form_page(request: Request, file: str = "offerings.yaml") -> Response:
     spec = _spec(file)
     content, opened = request.app.state.deps.holder.read_file(file)
     try:
-        rows = forms.rows_of(spec, forms.parse(spec, content))
+        rows = forms.rows_of(
+            spec, forms.parse(spec, content), request.app.state.deps.holder.current.settings.zone
+        )
     except forms.FormUnavailable as exc:
         return _render_form(request, spec, [], opened, unavailable=str(exc))
     saved = request.query_params.get("saved")
@@ -141,7 +143,7 @@ async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
 
     if not forms.check(spec, rows, doc):
         return _render_form(request, spec, rows, opened, status_code=422)
-    result = holder.save(file, forms.write(spec, rows, doc), opened)
+    result = holder.save(file, forms.write(spec, rows, doc, holder.current.settings.zone), opened)
     if result.ok:
         return RedirectResponse(
             f"/knowledge/form?file={file}&saved={result.version}", status_code=303
