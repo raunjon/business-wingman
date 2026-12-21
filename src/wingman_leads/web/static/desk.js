@@ -369,6 +369,15 @@
   var source = null;
   var ask = null; // the /live request that is out: {xhr, poller, lost}
   var askAgain = false; // something changed while it was out
+  var WATCHDOG = 1000; // ms: a change dispatched in view must have started an ask by then
+  var watchdog = null;
+  var started = 0; // asks begun so far
+
+  // htmx wires up a swapped-in poller in its settle step, after the swap: a change replayed
+  // sooner would reach no listener and be lost.
+  function settleDelay() {
+    return ((window.htmx && htmx.config.defaultSettleDelay) || 20) + 10;
+  }
 
   // A change announced while /live is out may be newer than what that answer read, and htmx
   // would queue the ask on the poller the answer replaces, then drop it. Hold it here instead,
@@ -379,7 +388,17 @@
       askAgain = true;
       return;
     }
+    var before = started;
     document.dispatchEvent(new CustomEvent("wingman:changed"));
+    // A safety net under every timing gap: in view, the poller asks on this event (often while
+    // it is dispatched). If no ask has started since, a moment later (no poller listening yet,
+    // or one going away), send it again.
+    clearTimeout(watchdog);
+    if (document.visibilityState === "visible" && document.getElementById("live")) {
+      watchdog = setTimeout(function () {
+        if (started === before) changed();
+      }, WATCHDOG);
+    }
   }
 
   function isPoller(event) {
@@ -390,6 +409,7 @@
   // reliably reach the document once the poller is gone, and waiting on it froze the page.
   document.addEventListener("htmx:beforeRequest", function (event) {
     if (!isPoller(event)) return;
+    started += 1;
     var mine = { xhr: event.detail.xhr, poller: event.detail.elt, lost: false };
     var xhr = mine.xhr;
     ask = mine;
@@ -408,7 +428,7 @@
         setTimeout(changed, RECHECK);
       } else if (askAgain || mine.lost) {
         askAgain = false;
-        setTimeout(changed, 0);
+        setTimeout(changed, settleDelay());
       }
     });
   });
@@ -477,10 +497,10 @@
 
   // Widening the window (or turning a tablet) can bring a chat on screen that the list hid,
   // with no visibility change to ask on.
-  var settled = null;
+  var resizing = null;
   window.addEventListener("resize", function () {
-    clearTimeout(settled);
-    settled = setTimeout(function () { if (unreadOnScreen()) changed(); }, 250);
+    clearTimeout(resizing);
+    resizing = setTimeout(function () { if (unreadOnScreen()) changed(); }, 250);
   });
 
   document.addEventListener("DOMContentLoaded", connect);

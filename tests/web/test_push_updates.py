@@ -279,7 +279,7 @@ def test_an_ask_ends_by_the_request_itself_not_by_htmx_events(world):
     ended = re.search(r'addEventListener\("loadend", function \(\) \{(.*?)\n    \}\);', body, re.S)
     end = ended.group(1)
     assert "setTimeout(changed, RECHECK)" in end  # failed: ask again shortly
-    assert "askAgain || mine.lost" in end and "setTimeout(changed, 0)" in end
+    assert "askAgain || mine.lost" in end and "setTimeout(changed, settleDelay())" in end
 
 
 def test_the_deadline_ask_repeats_until_the_server_agrees_the_window_closed(world):
@@ -330,3 +330,34 @@ def test_the_page_asks_after_a_boosted_navigation(world):
     script = world.client.get("/static/desk.js").text
     handlers = re.findall(r'"htmx:afterSettle", function \(event\) \{(.*?)\n  \}\);', script, re.S)
     assert any("detail.boosted" in h and "changed()" in h for h in handlers)
+
+
+def test_a_held_change_is_replayed_after_the_new_poller_is_wired_up(world):
+    """Codex on #65: htmx wires up a swapped-in poller in its settle step (20 ms later), so a
+    held change replayed at once reached no listener and was lost."""
+    script = world.client.get("/static/desk.js").text
+    delay = re.search(r"function settleDelay\(\) \{(.*?)\n  \}", script, re.S).group(1)
+    assert "defaultSettleDelay" in delay
+
+
+def test_a_change_that_started_no_ask_is_dispatched_again(world):
+    """Whatever the next timing gap turns out to be: a change dispatched while the page is in
+    view must start an ask. If none has started a moment later, dispatch it again."""
+    script = world.client.get("/static/desk.js").text
+    held = re.search(r"function changed\(\) \{(.*?)\n  \}", script, re.S).group(1)
+    assert "watchdog = setTimeout(" in held and "if (started === before) changed();" in held
+    # Counted, not cleared: the ask usually starts while the event is being dispatched, before
+    # the watchdog is set, so clearing it from the ask loops once a second (seen in a browser).
+    begun = re.search(r'"htmx:beforeRequest", function \(event\) \{(.*?)\n  \}\);', script, re.S)
+    assert "started += 1" in begun.group(1)
+
+
+def test_no_name_in_the_page_script_is_both_a_variable_and_a_function(world):
+    # A `var` of the same name in the same scope silently replaces a function once it's
+    # assigned ("settled is not a function", caught in a browser, not by these text checks).
+    script = world.client.get("/static/desk.js").text
+    # Each feature is its own top-level `(function () { ... })();`, its own scope.
+    for block in script.split("\n(function () {")[1:]:
+        functions = set(re.findall(r"\bfunction (\w+)\(", block))
+        variables = set(re.findall(r"\bvar (\w+)\b", block))
+        assert not functions & variables
