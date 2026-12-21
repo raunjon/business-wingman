@@ -476,9 +476,15 @@ def test_automatic_send_that_failed_warns_on_the_lead_page(world):
 
     assert world.draft_row(draft_id).status == "pending"
     page = world.client.get(f"/leads/{lead_id}").text
-    assert "Wingman tried to send this reply automatically." in page
+    warning = page.find("Wingman tried to send this reply automatically.")
     assert "can&#39;t tell whether the message was sent" in page
-    assert 'class="alert"' in page
+    # Beside the reply box, not in the facts pane (hidden below laptop width), and only once.
+    assert -1 < warning < page.index(f'action="/drafts/{draft_id}/send"')
+    assert page.count("Wingman tried to send this reply automatically.") == 1
+    assert '<p class="banner banner-error" role="alert">Wingman tried to send' in page
+    # Sending failed; the checks didn't.
+    assert "Checks failed" not in page
+    assert "✓ Checks passed" in page
 
 
 # ---------------------------------------------------------------- desk (BW-27)

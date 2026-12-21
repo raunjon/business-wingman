@@ -238,6 +238,9 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
         "reply": draft.reply,
         "needs_human_reason": draft.needs_human_reason,
         "error": draft.error,
+        # A failed automatic send: shown beside the reply box at every width, since the lead
+        # may already have this reply.
+        "send_error": draft.send_error,
         **_notes_and_alerts(draft),
         "citations": [_citation(c, k) for c in draft.citations],
         # "none" marks a draft held for a person without calling a model (a photo, say).
@@ -249,8 +252,7 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
 def _notes_and_alerts(draft: Draft) -> dict[str, list[str]]:
     """Why a draft needs the owner, split by severity: `alerts` could make the reply wrong,
     `notes` only explain why a person decides. Each check detail is already a plain sentence."""
-    # A failed automatic send comes first: it may mean the lead already has this reply.
-    alerts: list[str] = [draft.send_error] if draft.send_error else []
+    alerts: list[str] = []
     notes: list[str] = [draft.needs_human_reason] if draft.needs_human_reason else []
     if draft.error:
         alerts.append(f"The assistant couldn't write a reply ({draft.error}).")
