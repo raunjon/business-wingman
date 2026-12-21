@@ -9,7 +9,7 @@ A wake is only a hint. The stream then reads the BW-52 cursor (one query) and te
 claim, a 0-row "mark read") costs one query per open tab and no request.
 
 Wingman is one process on one database file, so an in-process fan-out is enough; a second process
-would need Postgres LISTEN/NOTIFY here instead (see decision 60 in docs/decisions.jsonl).
+would need Postgres LISTEN/NOTIFY here instead (see decision 77 in docs/decisions.jsonl).
 """
 
 import asyncio
