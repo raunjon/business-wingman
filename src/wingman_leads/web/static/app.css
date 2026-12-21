@@ -311,9 +311,7 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 /* Phone first: one pane at a time. "/" shows the list, "/leads/{id}" the conversation. */
 .desk { display: block; }
 .desk.mode-list .pane-chat,
-.desk.mode-list .pane-facts,
 .desk.mode-lead .pane-list { display: none; }
-.desk.mode-lead .pane-facts { display: none; }
 
 .pane-title { font-size: 0.95rem; font-weight: 800; margin: 0 0 0.25rem; display: flex; gap: 0.4rem; }
 .pane-title .muted { font-weight: 600; }
@@ -518,7 +516,70 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .composer-actions .button { width: 100%; }
 .handled { margin: 0.4rem 0 0; text-align: center; }
 
-.pane-facts { padding: 1rem 1.1rem; background: var(--panel); }
+/* The chat info panel (BW-53), behind the header's ⓘ: a full-screen sheet on phones and tablets,
+   a column on laptops. Closed until asked for; desk.js opens and closes it. */
+.iconbtn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
+  font: inherit;
+  font-size: 1.2rem;
+  line-height: 1;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.iconbtn:hover { background: var(--canvas); }
+.info-toggle[aria-expanded="true"] { color: var(--primary); background: var(--primary-soft); }
+.chat-head .info-toggle { margin-left: auto; }
+.chat-head .head-pills + .info-toggle { margin-left: 0; }
+.pane-info { display: none; padding: 0 1.1rem 1.25rem; background: var(--panel); }
+.desk.info-sheet .pane-info {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  overflow-y: auto;
+}
+.info-head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 -1.1rem;
+  padding: 0.4rem 0.6rem 0.4rem 1.1rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.info-head .pane-title { margin: 0; font-size: 1.05rem; }
+.info-head .pane-title:focus { outline: none; }
+.info-head .info-close { margin-left: auto; }
+.info-lead { display: grid; justify-items: center; gap: 0.35rem; padding: 1rem 0 0.5rem; text-align: center; }
+.info-lead .avatar { grid-row: auto; width: 64px; height: 64px; font-size: 1.3rem; }
+.pane-info section { padding: 0.75rem 0 0.25rem; border-top: 1px solid var(--line); }
+.pane-info section + section { margin-top: 0.5rem; }
+.pane-info h3 { margin: 0 0 0.4rem; font-size: 0.85rem; font-weight: 800; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.3rem 0.75rem; margin: 0; font-size: 0.88rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.history { list-style: none; display: grid; gap: 0.55rem; margin: 0; padding: 0; font-size: 0.88rem; }
+.history li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 0.5rem; }
+.history .outcome { font-weight: 700; }
+.history time { color: var(--muted); font-size: 0.8rem; }
+.history-text {
+  flex-basis: 100%;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .fact {
   display: grid;
   gap: 0.1rem;
@@ -530,7 +591,7 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   border-radius: var(--radius);
 }
 .fact strong { color: var(--ink); font-size: 0.92rem; }
-.pane-facts .good, .pane-facts .bad { font-size: 0.88rem; font-weight: 500; margin: 0.25rem 0 0.75rem; }
+.pane-info .good, .pane-info .bad { font-size: 0.88rem; font-weight: 500; margin: 0.25rem 0 0.75rem; }
 
 /* Phones: the navigation is a bottom bar within thumb reach. */
 @media (max-width: 759px) {
@@ -576,13 +637,10 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   .reply-area .handled { position: absolute; right: calc(1.1rem + 1rem); bottom: calc(1.1rem + 0.85rem + 2px); margin: 0; }
 }
 
-/* Laptop: what Wingman used gets its own column. */
+/* Laptop: the info panel is a column beside the conversation, open until the owner closes it. */
 @media (min-width: 1100px) {
-  .desk { grid-template-columns: 300px minmax(0, 1fr) 280px; }
-  .desk.mode-list .pane-facts,
-  .desk.mode-lead .pane-facts { display: block; }
-  .pane-facts { border-left: 1px solid var(--line); overflow-y: auto; }
-  .facts-line { display: none; }
+  .desk.info-open { grid-template-columns: 300px minmax(0, 1fr) 300px; }
+  .desk.info-open .pane-info { display: block; border-left: 1px solid var(--line); overflow-y: auto; min-height: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
