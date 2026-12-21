@@ -8,6 +8,7 @@
   <link rel="preload" href="{{ url_for('static', path='fonts/manrope-latin.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}?v={{ static_version }}">
   <script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
+  <script src="{{ url_for('static', path='desk.js') }}" defer></script>
 </head>
 <body>
   {% if request.session.get("logged_in") %}
@@ -19,7 +20,7 @@
   <header class="topbar">
     <a class="brand" href="/">Wingman</a>
     <nav class="nav" aria-label="Main" hx-boost="true">
-      {% call link("/", "Waiting", path == "/" or path.startswith("/leads/")) %}{% if waiting %} <span class="count">{{ waiting }}</span>{% endif %}{% endcall %}
+      {% call link("/", "Chats", path == "/" or path.startswith("/leads/")) %}{% if waiting %} <span class="count">{{ waiting }}</span>{% endif %}{% endcall %}
       {{ link("/overview", "Overview", path == "/overview") }}
       {{ link("/leads", "Leads", path == "/leads") }}
       {{ link("/knowledge", "Knowledge", path.startswith("/knowledge")) }}
