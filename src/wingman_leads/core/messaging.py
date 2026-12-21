@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -368,9 +368,13 @@ def _answered_already(session: Session, lead: Lead, received_at: datetime) -> bo
     `received_at` and after every message of the lead still unanswered. Only those count: their
     sender saw the lead's messages first, while Wingman's own replies were written without a
     message that hadn't arrived yet."""
+    # A reply reported failed never reached the lead, so it answers nothing.
     replied_at = session.scalar(
         select(func.max(Message.created_at)).where(
-            Message.lead_id == lead.id, Message.direction == "out", Message.sender == "api"
+            Message.lead_id == lead.id,
+            Message.direction == "out",
+            Message.sender == "api",
+            or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
         )
     )
     if replied_at is None or received_at > replied_at:

@@ -431,3 +431,16 @@ def test_only_the_systems_reported_replies_answer_late_messages(core, session, n
 
     lead = session.get(Lead, late.lead_id)
     assert lead.draft_due_at is not None
+
+
+def test_a_reply_reported_failed_answers_no_late_message(core, session, now):
+    receive(core, session, now - timedelta(minutes=5), message_id="m0")
+    reply = record(core, session, now + timedelta(minutes=1))
+    session.get(Message, reply.message_id).delivery_status = "failed"
+    session.flush()
+
+    late = receive(core, session, now, message_id="m-late")
+
+    lead = session.get(Lead, late.lead_id)
+    assert lead.resolved_up_to_message_id != late.message_id
+    assert lead.draft_due_at is not None
