@@ -105,12 +105,30 @@ def whatsapp_status(session: Session, settings: Settings) -> WhatsAppStatus | No
                 Message.channel == webhooks.CHANNEL, Message.direction == "in"
             )
         ),
-        last_report_at=session.scalar(
-            select(func.max(DeliveryReport.received_at)).where(
-                DeliveryReport.channel == webhooks.CHANNEL
-            )
-        ),
+        last_report_at=_last_report_at(session),
     )
+
+
+# Statuses only Meta's webhook sets: a send itself records "sent", and a failed send stores nothing.
+_REPORTED = ("delivered", "read", "failed")
+
+
+def _last_report_at(session: Session) -> datetime | None:
+    """When the latest delivery report from Meta happened, by Meta's clock.
+
+    A report for a stored message only updates that message, so look there; a report that came
+    before its message waits in `DeliveryReport` until the worker applies or drops it."""
+    applied = session.scalar(
+        select(func.max(Message.delivery_status_at)).where(
+            Message.channel == webhooks.CHANNEL,
+            Message.direction == "out",
+            Message.delivery_status.in_(_REPORTED),
+        )
+    )
+    waiting = session.scalar(
+        select(func.max(DeliveryReport.at)).where(DeliveryReport.channel == webhooks.CHANNEL)
+    )
+    return max((t for t in (applied, waiting) if t is not None), default=None)
 
 
 def _render(

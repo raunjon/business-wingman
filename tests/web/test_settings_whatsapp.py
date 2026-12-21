@@ -5,10 +5,10 @@ from datetime import timedelta
 from html import unescape
 
 import pytest
-from world import START, WHATSAPP_PHONE_NUMBER_ID, World
+from test_webhook import deliver, payload, status_payload
+from world import WHATSAPP_PHONE_NUMBER_ID, World, result
 
 from wingman_leads.channels.whatsapp_cloud import CHECK_FAILURES
-from wingman_leads.db.models import DeliveryReport
 
 LEAD = "919812345678"
 
@@ -75,26 +75,51 @@ def test_panel_never_shows_a_secret(world):
     assert "test-verify-token" not in html
 
 
-def test_panel_shows_the_last_message_and_delivery_report(world):
-    receive_whatsapp(world, START)
-    with world.factory() as session:
-        session.add(
-            DeliveryReport(
-                channel="whatsapp_cloud",
-                external_message_id="wamid.out-1",
-                status="delivered",
-                at=START + timedelta(minutes=5),
-                received_at=START + timedelta(minutes=5, seconds=2),
-            )
-        )
-        session.commit()
+@pytest.fixture
+def replied(world):
+    """A lead wrote on WhatsApp and the owner's reply went out as wamid.out-1."""
+    assert deliver(world, payload("text")).status_code == 200
+    [draft_id] = world.draft(result())
+    assert world.client.post(f"/drafts/{draft_id}/send").status_code == 303
+    return draft_id
 
+
+def report_line(html: str) -> str:
+    start = html.index("Last delivery report")
+    return html[start : html.index("</dd>", start)]
+
+
+def test_a_send_alone_is_not_a_delivery_report(world, replied):
     html = panel(world.client.get("/settings").text)
 
     assert "Last lead message" in html
-    assert "16 Dec 10:00:00 UTC" in html
-    assert "Last delivery report" in html
-    assert "16 Dec 10:05:02 UTC" in html
+    assert "UTC" not in report_line(html)
+
+
+def test_a_delivery_report_through_the_webhook_shows_and_stays(world, replied):
+    assert deliver(world, status_payload("wamid.out-1", "delivered", 30)).status_code == 200
+
+    assert "16 Dec 10:00:30 UTC" in report_line(panel(world.client.get("/settings").text))
+
+    # Worker passes apply and clear waiting reports; the panel still knows.
+    world.clock.at += timedelta(days=2)
+    world.worker_pass()
+    assert "16 Dec 10:00:30 UTC" in report_line(panel(world.client.get("/settings").text))
+
+
+def test_the_latest_report_wins(world, replied):
+    for value, seconds in (("sent", 5), ("delivered", 30), ("read", 90)):
+        assert deliver(world, status_payload("wamid.out-1", value, seconds)).status_code == 200
+
+    assert "16 Dec 10:01:30 UTC" in report_line(panel(world.client.get("/settings").text))
+
+
+def test_a_report_still_waiting_for_its_message_counts(world):
+    assert (
+        deliver(world, status_payload("wamid.not-stored-yet", "delivered", 40)).status_code == 200
+    )
+
+    assert "16 Dec 10:00:40 UTC" in report_line(panel(world.client.get("/settings").text))
 
 
 def test_simulator_messages_do_not_count_as_whatsapp(world):
