@@ -71,11 +71,18 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     whatsapp_phone_number_id: str | None = None
     whatsapp_business_account_id: str | None = None
     whatsapp_graph_version: str = DEFAULT_GRAPH_VERSION
+    # The webhook: the Meta app's secret signs every delivery (X-Hub-Signature-256); the verify
+    # token is the owner's own random value, typed into Meta's webhook settings too. A relay
+    # that forwards Meta's payloads signs them with its own secret, set here instead.
+    whatsapp_app_secret: SecretStr | None = None
+    whatsapp_verify_token: SecretStr | None = None
 
     @field_validator(
         "whatsapp_access_token",
         "whatsapp_phone_number_id",
         "whatsapp_business_account_id",
+        "whatsapp_app_secret",
+        "whatsapp_verify_token",
         mode="before",
     )
     @classmethod
@@ -97,27 +104,35 @@ class Settings(DatabaseSettings, KnowledgeSettings):
         given = {
             "WHATSAPP_ACCESS_TOKEN": self.whatsapp_access_token,
             "WHATSAPP_PHONE_NUMBER_ID": self.whatsapp_phone_number_id,
+            "WHATSAPP_APP_SECRET": self.whatsapp_app_secret,
+            "WHATSAPP_VERIFY_TOKEN": self.whatsapp_verify_token,
             "WHATSAPP_BUSINESS_ACCOUNT_ID": self.whatsapp_business_account_id,
         }
         if not any(value is not None for value in given.values()):
             return self
-        missing = [
-            name
-            for name in ("WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID")
-            if given[name] is None
-        ]
+        missing = [name for name in _WHATSAPP_REQUIRED if given[name] is None]
         if missing:
             set_names = ", ".join(name for name, value in given.items() if value is not None)
+            verb = "is" if len(missing) == 1 else "are"
             raise ValueError(
-                f"WhatsApp is half configured: {set_names} is set but {' and '.join(missing)} "
-                "is not. Set both WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID to send "
-                "through WhatsApp, or leave all WHATSAPP_ settings empty to use the simulator only."
+                f"WhatsApp is half configured: {set_names} set but {', '.join(missing)} {verb} "
+                f"not. Set all of {', '.join(_WHATSAPP_REQUIRED)} to send and receive through "
+                "WhatsApp, or leave every WHATSAPP_ setting empty to use the simulator only."
             )
         return self
 
     @property
     def whatsapp_configured(self) -> bool:
-        return self.whatsapp_access_token is not None and self.whatsapp_phone_number_id is not None
+        """Sending and receiving through WhatsApp: every required setting is there."""
+        return all(
+            value is not None
+            for value in (
+                self.whatsapp_access_token,
+                self.whatsapp_phone_number_id,
+                self.whatsapp_app_secret,
+                self.whatsapp_verify_token,
+            )
+        )
 
     @field_validator("wingman_model")
     @classmethod
@@ -128,6 +143,14 @@ class Settings(DatabaseSettings, KnowledgeSettings):
             names = ", ".join(m.id for m in SUPPORTED_MODELS)
             raise ValueError(f"'{value}' is not a supported model; use one of {names}")
         return value
+
+
+_WHATSAPP_REQUIRED = (
+    "WHATSAPP_ACCESS_TOKEN",
+    "WHATSAPP_PHONE_NUMBER_ID",
+    "WHATSAPP_APP_SECRET",
+    "WHATSAPP_VERIFY_TOKEN",
+)
 
 
 def get_settings() -> Settings:
