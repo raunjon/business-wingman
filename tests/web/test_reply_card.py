@@ -192,6 +192,47 @@ def test_failed_own_reply_stays_an_own_reply(world, waiting):
     assert f'action="/drafts/{draft_id}/send" class="composer' not in response.text
 
 
+# ------------------------------------------------- failed checks at every width (BW-39)
+# The chat-info pane is hidden below 1100px, so the reply area must name each failed check itself.
+
+
+def _suggestion(page):
+    """The reply area above the composer: the suggestion and the card, shown at every width."""
+    return page[page.index('id="suggestion"') : page.index('id="reply-area"')]
+
+
+def _info_alerts(page):
+    start = page.index('<aside class="pane-info"')
+    info = page[start : page.index("</aside>", start)]
+    return re.findall(r"<li>([^<]*)</li>", info[info.index('<ul class="alert">') :])
+
+
+def test_each_failed_check_is_named_in_the_reply_area_before_send(world):
+    lead_id = world.inbound("Price for 2 people?")
+    [draft_id] = world.draft(result(reply="Tickets are ₹1200 per person, ₹2400 for two."))
+
+    page = world.client.get(f"/leads/{lead_id}").text
+    area = _suggestion(page)
+    alerts = _info_alerts(page)
+
+    assert len(alerts) == 2
+    send = area.index(f'action="/drafts/{draft_id}/send"')
+    for alert in alerts:
+        assert -1 < area.index(f"<li>{alert}</li>") < send
+    assert "see below" not in page.lower()
+
+
+def test_passed_checks_show_no_alert_in_the_reply_area(world, waiting):
+    lead_id, _ = waiting
+
+    area = _suggestion(world.client.get(f"/leads/{lead_id}").text)
+
+    assert "✓ Checks passed" in area
+    assert "card-fail" not in area
+    assert 'class="alert"' not in area
+    assert "Checks failed" not in area
+
+
 # ---------------------------------------------------------------- knowledge changed since
 
 
