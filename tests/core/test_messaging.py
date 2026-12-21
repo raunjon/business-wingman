@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 
 from wingman_leads.channels.base import Channel
 from wingman_leads.channels.simulator import SimulatorChannel
+from wingman_leads.core.delivery import needs_answer_again
 from wingman_leads.core.messaging import InboundResult, MessagingCore
 from wingman_leads.db.base import Base, make_engine, make_session_factory
 from wingman_leads.db.models import Draft, Lead, Message
@@ -438,6 +439,26 @@ def test_a_reply_reported_failed_answers_no_late_message(core, session, now):
     reply = record(core, session, now + timedelta(minutes=1))
     session.get(Message, reply.message_id).delivery_status = "failed"
     session.flush()
+
+    late = receive(core, session, now, message_id="m-late")
+
+    lead = session.get(Lead, late.lead_id)
+    assert lead.resolved_up_to_message_id != late.message_id
+    assert lead.draft_due_at is not None
+
+
+def test_a_late_message_keeps_the_lead_of_a_failed_reply_waiting(core, session, now):
+    minute = timedelta(minutes=1)
+    receive(core, session, now + minute, message_id="q1")
+    record(core, session, now + 2 * minute, message_id="r1")
+    receive(core, session, now + 3 * minute, message_id="q2")
+    failed = record(core, session, now + 4 * minute, message_id="r2")
+    message = session.get(Message, failed.message_id)
+    message.delivery_status = "failed"
+    held = needs_answer_again(
+        session, message, "Gone.", now=now + 5 * minute, knowledge_version="k"
+    )
+    assert held is not None
 
     late = receive(core, session, now, message_id="m-late")
 

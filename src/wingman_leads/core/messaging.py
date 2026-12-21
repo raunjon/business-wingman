@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -370,6 +370,20 @@ def _answered_already(session: Session, lead: Lead, received_at: datetime) -> bo
     `received_at` and after every message of the lead still unanswered. Only those count: their
     sender saw the lead's messages first, while Wingman's own replies were written without a
     message that hadn't arrived yet."""
+    # A reply that failed put the lead back in the waiting list (`needs_answer_again`) without
+    # moving its watermark, so the messages it answered look answered. They aren't: while that
+    # draft waits, nothing is resolved.
+    failure_waiting = session.scalar(
+        select(
+            exists().where(
+                Draft.lead_id == lead.id,
+                Draft.status == "pending",
+                func.coalesce(Draft.send_error, "") != "",
+            )
+        )
+    )
+    if failure_waiting:
+        return False
     # A reply reported failed never reached the lead, so it answers nothing.
     replied_at = session.scalar(
         select(func.max(Message.created_at)).where(
