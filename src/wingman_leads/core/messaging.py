@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -114,10 +114,10 @@ class MessagingCore:
             lead.last_inbound_at = received_at
             if display_name:
                 lead.display_name = display_name
-        if _answered_already(session, lead, received_at):
-            # Delivered late, after the business's system reported a reply sent after it (and
-            # after every other unanswered message): already answered, so nothing is drafted.
-            session.flush()
+        session.flush()
+        if _answered_already(session, lead, message):
+            # Delivered late, after the business's system reported a reply sent after it, to a
+            # chat with nothing else open: already answered, so nothing is drafted.
             lead.resolved_up_to_message_id = message.id
             lead.draft_due_at = None
         else:
@@ -365,62 +365,45 @@ def _stored(session: Session, channel: str, external_message_id: str) -> Inbound
     return InboundResult(lead_id=row.lead_id, message_id=row.id, duplicate=True)
 
 
-def _answered_already(session: Session, lead: Lead, received_at: datetime) -> bool:
-    """Whether a reply the business's system reported (`record_outbound`) was sent at or after
-    `received_at` and after every message of the lead still unanswered. Only those count: their
-    sender saw the lead's messages first, while Wingman's own replies were written without a
-    message that hadn't arrived yet."""
-    # A failed reply put the lead back in the waiting list (`needs_answer_again`) without moving
-    # its watermark, so what it answered only looks answered. Until a reply sent after it gets
-    # through, or the owner marks the lead handled, nothing late is resolved. Read from the
-    # messages, not the waiting draft: a late message supersedes that draft.
-    failed = session.execute(
-        select(Message.id, Message.created_at)
-        .where(
-            Message.lead_id == lead.id,
-            Message.direction == "out",
-            Message.delivery_status == "failed",
+def _answered_already(session: Session, lead: Lead, message: Message) -> bool:
+    """Whether `message`, delivered late, was already answered: the business's system reported a
+    reply (`record_outbound`) sent at or after it that hasn't failed, and the chat was settled
+    when it arrived. Only the system's replies count: their sender saw the lead's messages first,
+    while Wingman's own were written without a message that hadn't arrived yet.
+
+    Settled is what the Desk shows as not waiting: no draft pending (a failed reply's lead waits
+    on one, `needs_answer_again`), none scheduled, and every earlier message of the lead at or
+    below the watermark. Resolving moves the watermark to this message, which has the highest
+    id, so it marks every message below it answered; in a settled chat they already are."""
+    if lead.draft_due_at is not None:
+        return False
+    if session.scalar(select(exists().where(Draft.lead_id == lead.id, Draft.status == "pending"))):
+        return False
+    if session.scalar(
+        select(
+            exists().where(
+                Message.lead_id == lead.id,
+                Message.direction == "in",
+                Message.id != message.id,
+                Message.id > func.coalesce(lead.resolved_up_to_message_id, 0),
+            )
         )
-        .order_by(Message.created_at.desc(), Message.id.desc())
-        .limit(1)
-    ).first()
-    if failed is not None and not (
-        lead.handled_at is not None and lead.handled_at >= failed.created_at
     ):
-        # Later as `needs_answer_again` counts it: by send time, the id breaking a tie.
-        answered_since = session.scalar(
+        return False
+    # A reply reported failed never reached the lead, so it answers nothing.
+    return bool(
+        session.scalar(
             select(
                 exists().where(
                     Message.lead_id == lead.id,
                     Message.direction == "out",
-                    or_(
-                        Message.created_at > failed.created_at,
-                        and_(Message.created_at == failed.created_at, Message.id > failed.id),
-                    ),
+                    Message.sender == "api",
+                    Message.created_at >= message.created_at,
                     or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
                 )
             )
         )
-        if not answered_since:
-            return False
-    # A reply reported failed never reached the lead, so it answers nothing.
-    replied_at = session.scalar(
-        select(func.max(Message.created_at)).where(
-            Message.lead_id == lead.id,
-            Message.direction == "out",
-            Message.sender == "api",
-            or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
-        )
     )
-    if replied_at is None or received_at > replied_at:
-        return False
-    unanswered = select(func.max(Message.created_at)).where(
-        Message.lead_id == lead.id, Message.direction == "in"
-    )
-    if lead.resolved_up_to_message_id is not None:
-        unanswered = unanswered.where(Message.id > lead.resolved_up_to_message_id)
-    newest = session.scalar(unanswered)
-    return newest is None or newest <= replied_at
 
 
 def _idempotency_key(session: Session, lead_id: int, draft_id: int | None, text: str) -> str:
