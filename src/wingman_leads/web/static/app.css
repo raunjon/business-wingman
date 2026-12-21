@@ -535,3 +535,10 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.25rem;
   color: var(--muted); border-bottom: 1px dashed var(--line);
 }
+
+/* Overview numbers: a compact two-period table. */
+.numbers { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.numbers th, .numbers td { padding: 0.4rem 0.25rem; border-bottom: 1px solid var(--line); }
+.numbers th[scope="row"] { text-align: left; font-weight: 500; color: var(--muted); }
+.numbers thead th { font-size: 0.8rem; color: var(--muted); text-align: right; }
+.numbers td { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }

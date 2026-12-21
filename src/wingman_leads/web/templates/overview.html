@@ -58,5 +58,16 @@
     <p class="muted">No open chats.</p>
     {% endif %}
   </section>
+  <section aria-labelledby="numbers-title" class="overview-section">
+    <h2 id="numbers-title">How it's going</h2>
+    <table class="numbers">
+      <thead><tr><th scope="col"><span class="visually-hidden">Number</span></th>{% for _, label in periods %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in numbers %}
+        <tr><th scope="row">{{ row.label }}</th>{% for cell in row.cells %}<td>{{ cell }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
 </div>
 {% endblock %}
