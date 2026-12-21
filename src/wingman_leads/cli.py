@@ -100,7 +100,13 @@ def serve(
 
     upgrade_to_head(settings.database_url)
     typer.echo(f"Knowledge {holder.current.version}; database migrated. Serving on {host}:{port}")
-    uvicorn.run(create_app(build_deps(settings, holder)), host=host, port=port)
+    # Open event streams (BW-55) would otherwise hold a restart up until they end by themselves.
+    uvicorn.run(
+        create_app(build_deps(settings, holder)),
+        host=host,
+        port=port,
+        timeout_graceful_shutdown=3,
+    )
 
 
 @app.command("copy-db")

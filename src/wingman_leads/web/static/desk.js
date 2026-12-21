@@ -358,3 +358,40 @@
     }
   });
 })();
+
+// Push updates (BW-55): one event stream per tab says the moment something changed, and the
+// poller in _live.html asks /live what. While the stream is up the poller doesn't poll on its own
+// (window.wingmanPushed); when it drops, polling every 5 seconds takes over until it's back.
+(function () {
+  "use strict";
+  var RETRY_CLOSED = 30000; // ms: after the browser gives up on the stream (a 401 after logout)
+  var source = null;
+
+  function changed() {
+    document.dispatchEvent(new CustomEvent("wingman:changed"));
+  }
+
+  function connect() {
+    if (!window.EventSource || source || !document.getElementById("live")) return;
+    source = new EventSource("/events");
+    source.addEventListener("open", function () {
+      window.wingmanPushed = true;
+      // Whatever happened before the stream was up (since the page was made, or while it was
+      // reconnecting) has not been announced: ask once.
+      changed();
+    });
+    source.addEventListener("changed", changed);
+    source.addEventListener("error", function () {
+      window.wingmanPushed = false;
+      // The browser reconnects by itself after the stream's `retry`, unless it gave up.
+      if (source.readyState === EventSource.CLOSED) {
+        source = null;
+        setTimeout(connect, RETRY_CLOSED);
+      }
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", connect);
+  // A boosted link from the login page brings the poller in without a page load.
+  document.addEventListener("htmx:afterSettle", connect);
+})();
