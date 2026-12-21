@@ -479,8 +479,14 @@
   });
 
   document.addEventListener("DOMContentLoaded", connect);
-  // A boosted link from the login page brings the poller in without a page load.
-  document.addEventListener("htmx:afterSettle", connect);
+  document.addEventListener("htmx:afterSettle", function (event) {
+    // A boosted link from the login page brings the poller in without a page load.
+    connect();
+    // Any boosted page comes with the cursor of when the server made it. A change announced
+    // while it was loading was asked for on the page it replaced, and won't be announced again:
+    // ask once more from the new page (a 204 when nothing was missed).
+    if (event.detail.boosted && document.getElementById("live")) changed();
+  });
   document.addEventListener("DOMContentLoaded", askWhenDue);
   document.addEventListener("htmx:load", function (event) {
     if (event.detail.elt && event.detail.elt.id === "live") askWhenDue();

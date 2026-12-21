@@ -308,3 +308,11 @@ def test_a_failed_ask_is_asked_again(world):
     after = re.search(r'"htmx:afterRequest", function \(event\) \{(.*?)\n  \}\);', script, re.S)
     assert "detail.successful" in after.group(1)
     assert "setTimeout(changed, RECHECK)" in after.group(1)
+
+
+def test_the_page_asks_after_a_boosted_navigation(world):
+    """Codex on #65: a write announced while a boosted link's page is loading is asked for on
+    the old page; the new page then arrives with an older cursor, and nothing asks again."""
+    script = world.client.get("/static/desk.js").text
+    handlers = re.findall(r'"htmx:afterSettle", function \(event\) \{(.*?)\n  \}\);', script, re.S)
+    assert any("detail.boosted" in h and "changed()" in h for h in handlers)
