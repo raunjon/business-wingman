@@ -1002,3 +1002,20 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .diff-add { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
 .diff-del { color: var(--alert); background: var(--alert-soft); }
 .diff-hunk { color: var(--muted); }
+
+/* Knowledge forms (BW-60): one fieldset per entry, fields in a grid that is one column on a phone. */
+.knowledge-form .form-row { border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; margin: 0; min-width: 0; }
+.knowledge-form legend { font-weight: 700; padding: 0 0.25rem; }
+.form-grid { display: grid; gap: 0.5rem 0.75rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+.form-field { display: grid; gap: 0.25rem; align-content: start; min-width: 0; }
+.form-field-textarea { grid-column: 1 / -1; }
+.form-field label { font-size: 0.85rem; font-weight: 600; }
+.form-field-checkbox label { font-weight: 400; font-size: 0.95rem; display: flex; gap: 0.5rem; align-items: center; }
+.form-field input:not([type="checkbox"]), .form-field select, .form-field textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 0.4rem 0.5rem; border: 1px solid var(--line); border-radius: 6px; }
+.form-field input[readonly] { background: var(--panel); color: var(--muted, inherit); }
+.form-field.has-error input, .form-field.has-error select, .form-field.has-error textarea { border-color: var(--alert); }
+.form-field input:not(:placeholder-shown):invalid { border-color: var(--alert); }
+.field-error { color: var(--alert); font-size: 0.85rem; margin: 0; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.form-field-checkbox { grid-column: 1 / -1; }
+.form-field-checkbox input[type="checkbox"] { flex: none; width: 1.1rem; height: 1.1rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--primary); }

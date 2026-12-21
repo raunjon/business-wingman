@@ -12,12 +12,13 @@
 
 <nav class="file-tabs" aria-label="Knowledge files">
   {% for name in files %}
-  <a class="nav-link" href="/knowledge/edit?file={{ name }}"{% if name == file %} aria-current="page"{% endif %}>{{ name }}</a>
+  <a class="nav-link" href="/knowledge/{{ 'form' if name in forms else 'edit' }}?file={{ name }}"{% if name == file %} aria-current="page"{% endif %}>{{ name }}</a>
   {% endfor %}
 </nav>
 
 <section class="card panel" aria-labelledby="file-heading">
   <h2 id="file-heading"><code>{{ file }}</code></h2>
+  {% if file in forms %}<p><a href="/knowledge/form?file={{ file }}">Edit as form</a></p>{% endif %}
 
   {% if saved %}
   <p class="success" role="status">Saved. Version {{ saved }} is live.</p>

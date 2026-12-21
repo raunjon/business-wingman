@@ -50,7 +50,9 @@ def test_the_editor_has_a_tab_per_file_and_the_file_as_it_is_on_disk(world, fold
     page = world.client.get("/knowledge/edit?file=faqs.yaml").text
 
     for name in FILES:
-        assert f'href="/knowledge/edit?file={name}"' in page
+        # The YAML files open as forms (BW-60); the text editor is a switch away.
+        page_for = "form" if name.endswith(".yaml") else "edit"
+        assert f'href="/knowledge/{page_for}?file={name}"' in page
     assert _textarea(page) == "# edited on disk, not reloaded <yet>\n"
     assert f'name="opened" value="{file_version((folder / "faqs.yaml").read_bytes())}"' in page
 
@@ -131,7 +133,8 @@ def test_a_draft_after_a_save_records_the_new_version(world, folder):
 
 
 def test_the_knowledge_page_links_to_the_editor(world):
-    assert 'href="/knowledge/edit"' in world.client.get("/knowledge").text
+    # The first file, settings.yaml, opens as a form (BW-60).
+    assert 'href="/knowledge/form?file=settings.yaml"' in world.client.get("/knowledge").text
 
 
 def test_the_editor_needs_login(tmp_path, folder):

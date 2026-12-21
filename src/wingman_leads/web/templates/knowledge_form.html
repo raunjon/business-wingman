@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ spec.title }} · Wingman{% endblock %}
+{% macro input(f, i, row) -%}
+{%- set name = "f-" ~ i ~ "-" ~ f.name -%}
+{%- set id = "f" ~ i ~ "-" ~ f.name -%}
+{%- set value = row.values.get(f.name, "") -%}
+{%- set err = row.errors.get(f.name) -%}
+<div class="form-field form-field-{{ f.kind }}{% if err %} has-error{% endif %}">
+  {% if f.kind == "checkbox" %}
+  <label><input type="checkbox" id="{{ id }}" name="{{ name }}"{% if value %} checked{% endif %}> {{ f.label }}</label>
+  {% else %}
+  <label for="{{ id }}">{{ f.label }}{% if f.required %} <span aria-hidden="true">*</span>{% endif %}</label>
+  {% if f.kind == "textarea" %}
+  <textarea id="{{ id }}" name="{{ name }}" rows="3"{% if f.required %} required{% endif %}{% if err %} aria-invalid="true" aria-describedby="{{ id }}-err"{% endif %}>{{ value }}</textarea>
+  {% elif f.kind == "select" %}
+  <select id="{{ id }}" name="{{ name }}"{% if f.required %} required{% endif %}{% if err %} aria-invalid="true" aria-describedby="{{ id }}-err"{% endif %}>
+    {% for choice in f.choices %}<option value="{{ choice }}"{% if choice == value %} selected{% endif %}>{{ choice }}</option>{% endfor %}
+  </select>
+  {% else %}
+  <input id="{{ id }}" name="{{ name }}" value="{{ value }}"
+    {%- if f.kind == "number" %} type="number" step="any" min="0" inputmode="decimal"
+    {%- elif f.kind == "int" %} type="number" step="1" min="0" inputmode="numeric"
+    {%- elif f.kind == "url" %} type="url" pattern="https://.+" title="A link starting with https://"
+    {%- elif f.kind == "datetime" %} type="datetime-local"
+    {%- else %} type="text"{% endif %}
+    {%- if f.required %} required{% endif %}
+    {%- if f.name == "id" and row.locked_id %} readonly title="Drafts cite this id, so it can't change"{% endif %}
+    {%- if f.hint %} placeholder="{{ f.hint }}"{% endif %}
+    {%- if err %} aria-invalid="true" aria-describedby="{{ id }}-err"{% endif %}>
+  {% endif %}
+  {% endif %}
+  {% if err %}<p class="field-error" id="{{ id }}-err">{{ err }}</p>{% endif %}
+</div>
+{%- endmacro %}
+{% block content %}
+<p><a href="/knowledge" class="back">&larr; Knowledge</a></p>
+<h1>Edit knowledge</h1>
+<p>
+  Live version <code>{{ version }}</code>.
+  <strong>Check &amp; save</strong> runs the same checks as Reload; the change goes live only if
+  every file passes.
+</p>
+
+<nav class="file-tabs" aria-label="Knowledge files">
+  {% for name in files %}
+  <a class="nav-link" href="/knowledge/{{ 'form' if name in forms else 'edit' }}?file={{ name }}"{% if name == file %} aria-current="page"{% endif %}>{{ name }}</a>
+  {% endfor %}
+</nav>
+
+<section class="card panel" aria-labelledby="file-heading">
+  <h2 id="file-heading">{{ spec.title }} <code>{{ file }}</code></h2>
+  <p><a href="/knowledge/edit?file={{ file }}">Edit as text</a></p>
+
+  {% if saved %}
+  <p class="success" role="status">Saved. Version {{ saved }} is live.</p>
+  {% endif %}
+
+  {% if failed %}
+  <div class="error" role="alert">
+    {% if changed %}
+    <p><strong>Not saved.</strong> {{ failed.errors[0] }}
+      <a href="/knowledge/form?file={{ file }}">Open the latest {{ file }}</a>.</p>
+    {% else %}
+    <p><strong>Not saved.</strong> Version {{ failed.version }} is still live. Fix these and save again:</p>
+    <ul>{% for problem in failed.errors %}<li>{{ problem }}</li>{% endfor %}</ul>
+    {% endif %}
+  </div>
+  {% elif rows | selectattr("errors") | list or rows | selectattr("problem") | list %}
+  <p class="error" role="alert"><strong>Not saved.</strong> Fix the fields marked below and save again.</p>
+  {% endif %}
+
+  {% if unavailable %}
+  <p class="error">{{ unavailable }}, so it can't be shown as a form.
+    <a href="/knowledge/edit?file={{ file }}">Edit it as text</a> instead.</p>
+  {% elif from_api %}
+  <p>
+    The offerings come from <code>{{ from_api }}</code> (<code>offerings_url</code> in
+    settings.yaml), so they are changed there, not here.
+  </p>
+  {% else %}
+  <form method="post" action="/knowledge/form?file={{ file }}" class="stack knowledge-form">
+    <input type="hidden" name="opened" value="{{ opened }}">
+    {# Enter in a field saves, rather than pressing the first row's Up or Down. #}
+    <button type="submit" name="action" value="save" class="visually-hidden" tabindex="-1" aria-hidden="true">Save</button>
+    {% for row in rows %}
+    {% set i = loop.index0 %}
+    <fieldset class="form-row">
+      <input type="hidden" name="row" value="{{ '' if row.orig is none else row.orig }}">
+      {% if spec.is_list %}
+      <legend>{{ spec.row_name | capitalize }} {{ loop.index }}{% if row.orig is none %} (new){% endif %}</legend>
+      {% endif %}
+      {% if row.problem %}<p class="field-error">{{ row.problem }}</p>{% endif %}
+      <div class="form-grid">
+        {% for f in spec.fields %}{{ input(f, i, row) }}{% endfor %}
+      </div>
+      {% if spec.is_list %}
+      <div class="row-actions">
+        <button type="submit" name="action" value="up-{{ i }}" class="button button-quiet" formnovalidate{% if loop.first %} disabled{% endif %} aria-label="Move {{ spec.row_name }} {{ loop.index }} up">&uarr; Up</button>
+        <button type="submit" name="action" value="down-{{ i }}" class="button button-quiet" formnovalidate{% if loop.last %} disabled{% endif %} aria-label="Move {{ spec.row_name }} {{ loop.index }} down">&darr; Down</button>
+        <button type="submit" name="action" value="remove-{{ i }}" class="button button-quiet" formnovalidate aria-label="Remove {{ spec.row_name }} {{ loop.index }}">Remove</button>
+      </div>
+      {% endif %}
+    </fieldset>
+    {% endfor %}
+    <div class="row-actions">
+      {% if spec.is_list %}
+      <button type="submit" name="action" value="add" class="button button-quiet" formnovalidate>+ Add {{ spec.row_name }}</button>
+      {% endif %}
+      <button type="submit" name="action" value="save" class="button">Check &amp; save</button>
+    </div>
+    {% if spec.is_list %}<p class="hint">Add, remove and move change the form only; nothing is saved until <strong>Check &amp; save</strong>.</p>{% endif %}
+  </form>
+  {% endif %}
+</section>
+{% endblock %}
