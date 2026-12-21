@@ -1,6 +1,6 @@
 # Chat-style Desk mockups (BW-48)
 
-Three directions for making the Desk work like a messaging app (epic BW-47). Open `index.html` in a browser and use
+Three directions for making the Desk work like a messaging app (epic BW-47). **The owner picked C: Checked facts** (decision 59 in `docs/decisions.jsonl`); A and B stay here for reference. Open `index.html` in a browser and use
 the bar at the top to switch the direction, the screen, phone or laptop width, and light or dark. The notes beside
 each direction cover how it handles a long draft and a long chat, and what's good and risky about it.
 
