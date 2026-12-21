@@ -2,7 +2,53 @@
 {% from "_priority.html" import marker %}
 {% block title %}Leads · Wingman{% endblock %}
 {% block content %}
-<h1>Leads <span class="muted">{{ chats | length }}</span></h1>
+<h1>Leads <span class="muted">{{ total }}</span></h1>
+
+{# Folds into one "Filter" control on phones (closed unless a filter is on); always open on wider
+   screens. Open by default, so without scripts every filter still shows. #}
+<details class="filter-box" id="lead-filters" open>
+  <summary class="button button-quiet">Filter{% if active %} <span class="count">{{ active | length }}</span>{% endif %}</summary>
+  <form method="get" action="/leads" class="filters" role="search">
+    <label class="filter-q">Search
+      <input type="search" name="q" value="{{ chosen.q or '' }}" placeholder="Name, number or message" maxlength="200">
+    </label>
+    {% for name, opts in options.items() %}
+    <label>{{ name | capitalize }}
+      <select name="{{ name }}">
+        <option value="">Any</option>
+        {% for value, label in opts.items() %}
+        <option value="{{ value }}"{% if chosen[name] == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endfor %}
+    <button type="submit" class="button">Apply</button>
+  </form>
+</details>
+<script>
+  (function () {
+    var wide = window.matchMedia("(min-width: 48rem)");
+    // Wide screens hide the toggle, so the form must be open there; phones fold it unless a
+    // filter is on. Follows the screen when it crosses the breakpoint.
+    function fit() {
+      // Looked up each time: htmx swaps the page body on boosted navigation.
+      var box = document.getElementById("lead-filters");
+      if (box) box.open = wide.matches || {{ "true" if active else "false" }};
+    }
+    fit();
+    wide.addEventListener("change", fit);
+  })();
+</script>
+
+{% if active %}
+<ul class="active-filters" aria-label="Filters on">
+  {% for f in active %}
+  <li><a href="{{ f.remove }}" class="chip" aria-label="Remove filter: {{ f.label }}">{{ f.label }} <span aria-hidden="true">×</span></a></li>
+  {% endfor %}
+  <li><a href="{{ clear_url }}" class="button-link">Clear all</a></li>
+</ul>
+{% endif %}
+
 {% if chats %}
 <ul class="leads chats" hx-boost="true">
   {% for c in chats %}
@@ -25,6 +71,17 @@
   </li>
   {% endfor %}
 </ul>
+{% if prev_url or next_url %}
+<nav class="pager" aria-label="Pages">
+  {% if prev_url %}<a href="{{ prev_url }}" rel="prev">‹ Newer</a>{% else %}<span></span>{% endif %}
+  <span class="muted small">Page {{ page }} of {{ last_page }}</span>
+  {% if next_url %}<a href="{{ next_url }}" rel="next">Older ›</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endif %}
+{% elif active %}
+<div class="card empty">
+  <p><strong>No chats match.</strong> <a href="{{ clear_url }}">Clear the filters</a> to see every chat.</p>
+</div>
 {% else %}
 <div class="card empty">
   <p><strong>No chats yet.</strong> Every lead who writes in shows up here.</p>

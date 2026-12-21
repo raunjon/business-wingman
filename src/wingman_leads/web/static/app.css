@@ -495,3 +495,21 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
+
+/* Leads page filters: one "Filter" control on phones, an open row on wider screens. */
+.filter-box { margin: 0 0 0.75rem; }
+.filter-box > summary { list-style: none; cursor: pointer; }
+.filter-box > summary::-webkit-details-marker { display: none; }
+.filters { display: grid; gap: 0.5rem; margin-top: 0.5rem; }
+.filters label { display: grid; gap: 0.2rem; font-size: 0.85rem; font-weight: 600; }
+@media (min-width: 48rem) {
+  .filter-box > summary { display: none; }
+  .filters { grid-template-columns: 2fr repeat(4, 1fr) auto; align-items: end; margin-top: 0; }
+}
+.active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.5rem; list-style: none; padding: 0; margin: 0 0 0.75rem; }
+.chip {
+  display: inline-flex; gap: 0.3rem; align-items: center; padding: 0.15rem 0.6rem;
+  font-size: 0.82rem; font-weight: 600; color: var(--ink); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 999px; text-decoration: none;
+}
+.pager { display: flex; justify-content: space-between; align-items: center; margin: 1rem 0; }
