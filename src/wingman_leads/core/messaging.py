@@ -370,20 +370,30 @@ def _answered_already(session: Session, lead: Lead, received_at: datetime) -> bo
     `received_at` and after every message of the lead still unanswered. Only those count: their
     sender saw the lead's messages first, while Wingman's own replies were written without a
     message that hadn't arrived yet."""
-    # A reply that failed put the lead back in the waiting list (`needs_answer_again`) without
-    # moving its watermark, so the messages it answered look answered. They aren't: while that
-    # draft waits, nothing is resolved.
-    failure_waiting = session.scalar(
-        select(
-            exists().where(
-                Draft.lead_id == lead.id,
-                Draft.status == "pending",
-                func.coalesce(Draft.send_error, "") != "",
-            )
+    # A failed reply put the lead back in the waiting list (`needs_answer_again`) without moving
+    # its watermark, so what it answered only looks answered. Until a reply sent after it gets
+    # through, or the owner marks the lead handled, nothing late is resolved. Read from the
+    # messages, not the waiting draft: a late message supersedes that draft.
+    failed_at = session.scalar(
+        select(func.max(Message.created_at)).where(
+            Message.lead_id == lead.id,
+            Message.direction == "out",
+            Message.delivery_status == "failed",
         )
     )
-    if failure_waiting:
-        return False
+    if failed_at is not None and not (lead.handled_at is not None and lead.handled_at >= failed_at):
+        answered_since = session.scalar(
+            select(
+                exists().where(
+                    Message.lead_id == lead.id,
+                    Message.direction == "out",
+                    Message.created_at > failed_at,
+                    or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
+                )
+            )
+        )
+        if not answered_since:
+            return False
     # A reply reported failed never reached the lead, so it answers nothing.
     replied_at = session.scalar(
         select(func.max(Message.created_at)).where(

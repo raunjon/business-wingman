@@ -447,7 +447,8 @@ def test_a_reply_reported_failed_answers_no_late_message(core, session, now):
     assert lead.draft_due_at is not None
 
 
-def test_a_late_message_keeps_the_lead_of_a_failed_reply_waiting(core, session, now):
+def failed_reply_after_an_answered_one(core, session, now):
+    """A question at 10:01 answered at 10:02; a question at 10:03 whose 10:04 reply failed."""
     minute = timedelta(minutes=1)
     receive(core, session, now + minute, message_id="q1")
     record(core, session, now + 2 * minute, message_id="r1")
@@ -455,16 +456,41 @@ def test_a_late_message_keeps_the_lead_of_a_failed_reply_waiting(core, session, 
     failed = record(core, session, now + 4 * minute, message_id="r2")
     message = session.get(Message, failed.message_id)
     message.delivery_status = "failed"
-    held = needs_answer_again(
+    assert needs_answer_again(
         session, message, "Gone.", now=now + 5 * minute, knowledge_version="k"
     )
-    assert held is not None
+
+
+def test_a_late_message_keeps_the_lead_of_a_failed_reply_waiting(core, session, now):
+    failed_reply_after_an_answered_one(core, session, now)
 
     late = receive(core, session, now, message_id="m-late")
 
     lead = session.get(Lead, late.lead_id)
     assert lead.resolved_up_to_message_id != late.message_id
     assert lead.draft_due_at is not None
+
+
+def test_late_messages_in_a_row_keep_the_lead_of_a_failed_reply_waiting(core, session, now):
+    failed_reply_after_an_answered_one(core, session, now)
+
+    receive(core, session, now, message_id="m-late-1")
+    late = receive(core, session, now + timedelta(seconds=30), message_id="m-late-2")
+
+    lead = session.get(Lead, late.lead_id)
+    assert lead.resolved_up_to_message_id != late.message_id
+    assert lead.draft_due_at is not None
+
+
+def test_a_failed_reply_answered_again_since_lets_late_messages_resolve(core, session, now):
+    failed_reply_after_an_answered_one(core, session, now)
+    record(core, session, now + timedelta(minutes=6), message_id="r3")
+
+    late = receive(core, session, now, message_id="m-late")
+
+    lead = session.get(Lead, late.lead_id)
+    assert lead.resolved_up_to_message_id == late.message_id
+    assert lead.draft_due_at is None
 
 
 def test_a_new_reply_closes_the_not_delivered_draft_of_a_lead_who_never_wrote(core, session, now):
