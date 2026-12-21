@@ -67,26 +67,39 @@
   {% set draft = lead.draft %}
   <header class="chat-head">
     <a href="/" class="back" hx-boost="true" aria-label="Back to your chats">‹</a>
-    <h2>{{ lead.name }}</h2>
-    {% if draft %}{% for c in draft.categories %}<span class="pill">{{ c }}</span>{% endfor %}{% endif %}
+    <span class="avatar avatar-{{ lead.colour }}" aria-hidden="true">{{ lead.initials }}</span>
+    <div class="who">
+      <h2>{{ lead.name }}</h2>
+      <span class="contact">{{ lead.contact }} · <span class="window window-{{ lead.window.state }}">{{ lead.window.text }}</span></span>
+    </div>
+    {% if draft %}<span class="head-pills">{% for c in draft.categories %}<span class="pill">{{ c }}</span>{% endfor %}</span>{% endif %}
   </header>
 
   {% if error %}<p class="banner banner-error" role="alert">{{ error }}</p>{% endif %}
 
-  <ol class="conversation">
-    {% for m in lead.messages %}
-    <li class="bubble bubble-{{ m.direction }}">
-      <span class="bubble-meta">{{ m.who }} · {{ m.at }}
-        {%- if m.delivery_label %}
-        <span class="delivery delivery-{{ m.delivery }}" role="img" aria-label="{{ m.delivery_label }}" title="{{ m.delivery_label }}">
-          {%- if m.delivery == "sent" %}✓{% elif m.delivery == "failed" %}!{% else %}✓✓{% endif -%}
+  <ol class="thread" id="thread" aria-label="Messages with {{ lead.name }}">
+    {% for item in lead.thread %}
+    {% if item.type == "earlier" %}
+    <li class="earlier"><a href="{{ item.href }}" hx-boost="true">Show {{ item.count }} earlier messages</a></li>
+    {% elif item.type == "day" %}
+    <li class="day" role="separator">{{ item.label }}</li>
+    {% elif item.type == "system" %}
+    <li class="system">{{ item.text }}</li>
+    {% else %}
+    <li class="msg msg-{{ item.direction }}{% if item.tail %} tail{% endif %}{% if item.media %} media{% endif %}">
+      {%- if item.by_wingman %}<span class="by" aria-hidden="true">Sent by Wingman</span>{% endif -%}
+      <span class="body"><span class="visually-hidden">{{ item.who }}, {{ item.time }}: </span>{{ item.body }}</span>
+      <span class="meta"><span aria-hidden="true">{{ item.time }}</span>
+        {%- if item.delivery_label %}
+        <span class="delivery delivery-{{ item.delivery }}" role="img" aria-label="{{ item.delivery_label }}" title="{{ item.delivery_label }}">
+          {%- if item.delivery == "sent" %}✓{% elif item.delivery == "failed" %}!{% else %}✓✓{% endif -%}
         </span>
         {%- endif %}</span>
-      <span class="body">{{ m.body }}</span>
-      {% if m.delivery_error %}
-      <span class="delivery-error">Not delivered. {{ m.delivery_error }}</span>
-      {% endif %}
+      {%- if item.delivery_error %}
+      <span class="delivery-error">Not delivered. {{ item.delivery_error }}</span>
+      {%- endif %}
     </li>
+    {% endif %}
     {% endfor %}
   </ol>
 

@@ -32,13 +32,15 @@ from wingman_leads.db.models import Draft, Lead, Message
 @dataclass(frozen=True)
 class LeadView:
     lead: Lead
-    # The whole conversation, both directions, in the order it happened.
+    # The conversation, both directions, in the order it happened: the newest `limit` of it.
     messages: list[Message]
     # Every draft for the lead, oldest first, whatever became of it.
     drafts: list[Draft]
     pending_draft: Draft | None
     # Whether free text can still be sent (the lead wrote within the last 24 hours).
     window_open: bool
+    # How many older messages `messages` leaves out.
+    earlier: int = 0
 
 
 @dataclass(frozen=True)
@@ -420,14 +422,19 @@ def pending_queue(session: Session) -> list[Draft]:
     )
 
 
-def lead_view(session: Session, lead_id: int, *, now: datetime) -> LeadView:
-    """One lead's conversation with its drafts. Raises `LookupError` for an unknown lead."""
+def lead_view(
+    session: Session, lead_id: int, *, now: datetime, limit: int | None = None
+) -> LeadView:
+    """One lead's conversation with its drafts: every message, or the newest `limit`.
+    Raises `LookupError` for an unknown lead."""
     lead = session.get(Lead, lead_id)
     if lead is None:
         raise LookupError(f"no lead with id {lead_id}")
-    messages = list(
-        session.scalars(select(Message).where(Message.lead_id == lead_id).order_by(Message.id))
-    )
+    newest_first = select(Message).where(Message.lead_id == lead_id).order_by(Message.id.desc())
+    if limit is not None:
+        newest_first = newest_first.limit(limit)
+    messages = list(reversed(session.scalars(newest_first).all()))
+    total = session.scalar(select(func.count()).where(Message.lead_id == lead_id)) or 0
     drafts = list(session.scalars(select(Draft).where(Draft.lead_id == lead_id).order_by(Draft.id)))
     # A new message supersedes the pending draft, so there is at most one; the newest wins.
     pending = next((d for d in reversed(drafts) if d.status == "pending"), None)
@@ -437,4 +444,5 @@ def lead_view(session: Session, lead_id: int, *, now: datetime) -> LeadView:
         drafts=drafts,
         pending_draft=pending,
         window_open=MessagingCore.window_open(lead, now),
+        earlier=total - len(messages),
     )
