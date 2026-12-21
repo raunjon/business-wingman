@@ -3,24 +3,50 @@
 {% block title %}{% if lead %}{{ lead.name }} · {% endif %}Wingman{% endblock %}
 {% block main_class %}desk mode-{{ mode }}{% endblock %}
 {% block content %}
-<aside class="pane-list" aria-label="Waiting for you" hx-boost="true">
-  <h1 class="pane-title">Waiting <span class="muted">{{ items | length }}</span></h1>
-  {% if items %}
-  <ul class="leads">
-    {% for it in items %}
+{% macro chat_row(c) -%}
     <li>
-      <a href="/leads/{{ it.lead_id }}" class="lead-item"{% if it.selected %} aria-current="true"{% endif %}>
-        <span class="lead-row"><strong>{{ it.name }}</strong><span class="age-text">{{ it.waiting }}</span></span>
-        <span class="lead-preview">{{ it.preview }}</span>
-        {{ marker(it.priority) }}
-        <span class="age-bar" aria-hidden="true"><i style="width: {{ it.bar_pct }}%"></i></span>
+      <a href="/leads/{{ c.lead_id }}" class="chat-row"{% if c.selected %} aria-current="true"{% endif %}>
+        <span class="avatar avatar-{{ c.colour }}" aria-hidden="true">{{ c.initials }}</span>
+        <span class="chat-name">{{ c.name }}</span>
+        <span class="chat-when">{{ c.when }}</span>
+        <span class="chat-preview">
+          {%- if c.out %}You: {% if c.delivery_label %}<span class="delivery delivery-{{ c.delivery }}" role="img" aria-label="{{ c.delivery_label }}">{% if c.delivery == "sent" %}✓{% elif c.delivery == "failed" %}!{% else %}✓✓{% endif %}</span> {% endif %}{% endif -%}
+          {{ c.preview }}</span>
+        <span class="chat-marks">{% if c.waited %}<span class="waited" title="Waiting for you">{{ c.waited }}</span>{% endif %}</span>
+        {%- if c.priority and c.priority.level == "high" %}
+        <span class="chat-priority">{{ marker(c.priority) }}</span>
+        {%- endif %}
       </a>
     </li>
-    {% endfor %}
+{%- endmacro %}
+<aside class="pane-list" aria-label="Chats" hx-boost="true" id="chat-list">
+  {% if has_chats %}
+  <h1 class="pane-title">Chats</h1>
+  {% if urgent_chats %}
+  <h2 class="group-label group-urgent">Urgent <span class="muted">{{ urgent_chats | length }}</span></h2>
+  <ul class="chats">
+    {% for c in urgent_chats %}{{ chat_row(c) }}{% endfor %}
   </ul>
+  {% endif %}
+  {% if waiting_chats or not urgent_chats %}
+  <h2 class="group-label">Waiting for you <span class="muted">{{ waiting_chats | length }}</span></h2>
+  {% endif %}
+  {% if waiting_chats %}
+  <ul class="chats">
+    {% for c in waiting_chats %}{{ chat_row(c) }}{% endfor %}
+  </ul>
+  {% elif not urgent_chats %}
+  <p class="group-empty muted">Nothing waiting. New messages land here.</p>
+  {% endif %}
+  {% if recent_chats %}
+  <h2 class="group-label">Recent <span class="muted">{{ recent_chats | length }}</span></h2>
+  <ul class="chats">
+    {% for c in recent_chats %}{{ chat_row(c) }}{% endfor %}
+  </ul>
+  {% endif %}
   {% else %}
   <div class="empty">
-    <p><strong>Nothing waiting.</strong> New messages land here.</p>
+    <p><strong>No chats yet.</strong> When a lead writes to your number, the chat appears here and Wingman drafts a reply.</p>
     {% if request.app.state.deps.settings.simulator_enabled %}
     <p class="muted">Try it: <a href="/simulator">write as a lead in the simulator</a>.</p>
     {% endif %}
@@ -32,7 +58,7 @@
   {% if lead %}
   {% set draft = lead.draft %}
   <header class="chat-head">
-    <a href="/" class="back" hx-boost="true" aria-label="Back to the waiting list">‹</a>
+    <a href="/" class="back" hx-boost="true" aria-label="Back to your chats">‹</a>
     <h2>{{ lead.name }}</h2>
     {% if draft %}{% for c in draft.categories %}<span class="pill">{{ c }}</span>{% endfor %}{% endif %}
   </header>
@@ -94,8 +120,8 @@
     </form>
     {% endif %}
   </div>
-  {% elif items %}
-  <p class="empty muted">Pick someone from the list.</p>
+  {% elif has_chats %}
+  <p class="empty muted">Pick a chat from the list.</p>
   {% endif %}
 </section>
 
