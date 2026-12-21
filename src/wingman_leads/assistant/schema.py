@@ -3,13 +3,38 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+SignalType = Literal[
+    "interested",
+    "ready_to_book",
+    "objection",
+    "not_interested",
+    "asked_for_a_person",
+    "wants_a_call",
+]
+SignalStrength = Literal["weak", "clear"]
+ObjectionKind = Literal["price", "timing", "safety", "other"]
+
+
+class Signal(BaseModel):
+    """Something the model noticed about the lead, with the lead's own words as evidence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: SignalType
+    strength: SignalStrength
+    # What the objection is about; null for every other type.
+    objection: ObjectionKind | None
+    # The lead's words, copied exactly from one of their messages.
+    quote: str
 
 
 class DraftResult(BaseModel):
     """One drafted reply, as the model returns it (structured output) and the checks read it.
 
-    Every field is required and no others are allowed, so the JSON schema is closed.
+    No other fields are allowed, so the JSON schema is closed; every field is required in the
+    schema sent to the model (`request_schema`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -25,6 +50,16 @@ class DraftResult(BaseModel):
     # Why a person should answer; empty when ``needs_human`` is false.
     needs_human_reason: str
     language: Literal["en", "other"]
+    # What the model noticed about the lead (BW-37). Defaults to none so older stored results
+    # and tests still parse; the request's schema still requires it (see `request_schema`).
+    signals: list[Signal] = Field(default_factory=list)
+
+    @classmethod
+    def request_schema(cls) -> dict:
+        """The JSON schema sent for structured output: closed, every property required."""
+        schema = cls.model_json_schema()
+        schema["required"] = list(schema["properties"])
+        return schema
 
 
 class HistoryItem(BaseModel):

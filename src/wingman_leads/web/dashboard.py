@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
-from wingman_leads.core import actions
+from wingman_leads.core import actions, signals
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.core.views import lead_view, pending_queue
 from wingman_leads.db.models import Draft, Lead, Message
@@ -119,6 +119,7 @@ def _desk(
                 ],
                 "draft": card,
                 "facts": [_fact(c, k) for c in draft.citations] if draft else [],
+                "signals": [_signal(sig) for sig in signals.current(session, view.lead.id)],
                 "window_open": view.window_open,
                 "composer_text": composer_text,
             }
@@ -358,3 +359,25 @@ def _waiting(age: timedelta) -> str:
     if hours < 24:
         return f"{hours} h {minutes} min" if minutes else f"{hours} h"
     return f"{hours // 24} d {hours % 24} h"
+
+
+_SIGNAL_LABELS = {
+    "interested": "Interested",
+    "ready_to_book": "Ready to book",
+    "objection": "Objection",
+    "not_interested": "Not interested",
+    "asked_for_a_person": "Asked for a person",
+    "wants_a_call": "Wants a call",
+}
+
+
+def _signal(signal) -> dict:
+    label = _SIGNAL_LABELS.get(signal.type, signal.type)
+    if signal.objection:
+        label += f": {signal.objection}"
+    return {
+        "type": signal.type,
+        "label": label,
+        "strength": signal.strength,
+        "quote": signal.quote,
+    }

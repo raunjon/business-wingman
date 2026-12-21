@@ -32,6 +32,7 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
+from wingman_leads.core import signals
 from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
@@ -313,6 +314,10 @@ def _publish(
     lost_claim = lead.draft_claimed_at != work.claimed_at
     new_inbound = latest_inbound > covers
     owner_dealt = resolved is not None and resolved >= covers
+    if not lost_claim and outcome is not None and outcome.result is not None:
+        # What the lead said stays true even if this draft is never sent.
+        session.flush()
+        signals.record(session, lead.id, covers, outcome.result.signals, draft.id, now)
     if lost_claim or new_inbound or owner_dealt:
         # Kept for its token cost, but never sent or queued.
         draft.status = "superseded"

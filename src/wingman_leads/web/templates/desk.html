@@ -98,9 +98,20 @@
 </section>
 
 <aside class="pane-facts" aria-label="What Wingman used">
-  {% if lead and lead.draft %}
+  {% if lead and (lead.draft or lead.signals) %}
   {% set draft = lead.draft %}
   <h2 class="pane-title">What Wingman used</h2>
+  {% if lead.signals %}
+  <section class="signals" aria-labelledby="signals-heading">
+    <h3 id="signals-heading" class="small muted">What the lead said</h3>
+    <ul class="signal-list">
+      {% for s in lead.signals %}
+      <li class="signal small"><strong>{{ s.label }}</strong> <span class="muted">({{ s.strength }})</span> <q>{{ s.quote }}</q></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+  {% if draft %}
   {% for f in lead.facts %}
   <div class="fact">
     <strong>{{ f.title }}</strong>
@@ -117,6 +128,7 @@
   {% endif %}
   {% if draft.model %}
   <p class="muted small" id="draft-model">Written by {{ draft.model_label }} <code>{{ draft.model }}</code></p>
+  {% endif %}
   {% endif %}
   {% endif %}
 </aside>

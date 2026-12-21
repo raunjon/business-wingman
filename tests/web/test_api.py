@@ -650,6 +650,7 @@ def test_openapi_describes_the_event_webhooks(world):
         "message.status_changed",
         "draft.needs_approval",
         "draft.decided",
+        "lead.insight",
     }
     headers = {p["name"] for p in document["webhooks"]["message.sent"]["post"]["parameters"]}
     assert "X-Wingman-Signature-256" in headers

@@ -12,6 +12,7 @@ What becomes an event:
   the business's system);
 - a new draft that ends the transaction waiting for the owner → `draft.needs_approval`;
 - a draft that stops waiting, or one sent automatically → `draft.decided` with its status;
+- a new or changed signal about a lead (core/signals.py) → `lead.insight`;
 - a delivery status that moves forward → `message.status_changed` (written by
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
 
@@ -26,11 +27,11 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import event as sa_event
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
-from wingman_leads.db.models import Draft, Event, Lead, Message
+from wingman_leads.db.models import Draft, Event, Lead, LeadSignal, Message
 
 EVENT_TYPES = (
     "lead.created",
@@ -44,7 +45,7 @@ EVENT_TYPES = (
 _ENABLED = "events"
 _SEEN = "_events_seen"
 # Within one commit: leads before their messages, messages before the drafts they decide.
-_RANK = {Lead: 0, Message: 1, Draft: 2}
+_RANK = {Lead: 0, Message: 1, LeadSignal: 2, Draft: 3}
 
 
 def watch(factory: sessionmaker) -> None:
@@ -132,6 +133,8 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
     if isinstance(obj, Message):
         kind = "message.received" if obj.direction == "in" else "message.sent"
         return _event(kind, lead, {"message": message_data(obj)}, obj.created_at)
+    if isinstance(obj, LeadSignal):
+        return _event("lead.insight", lead, _insight(session, obj), obj.created_at)
     status = obj.status
     if before == "new":
         if status == "pending":
@@ -146,6 +149,33 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
     elif before != "pending" or status == "pending":
         return None
     return _event("draft.decided", lead, {"draft": _draft_decided(obj)}, obj.decided_at or utcnow())
+
+
+def _insight(session: Session, signal: LeadSignal) -> dict[str, Any]:
+    before = session.scalar(
+        select(LeadSignal)
+        .where(
+            LeadSignal.lead_id == signal.lead_id,
+            LeadSignal.type == signal.type,
+            LeadSignal.id < signal.id,
+        )
+        .order_by(LeadSignal.id.desc())
+        .limit(1)
+    )
+    return {
+        "signal": {
+            "type": signal.type,
+            "strength": signal.strength,
+            "objection": signal.objection,
+            "quote": signal.quote,
+            "message_id": signal.message_id,
+            "draft_id": signal.draft_id,
+            "noticed_at": _iso(signal.created_at),
+        },
+        "previous": (
+            {"strength": before.strength, "objection": before.objection} if before else None
+        ),
+    }
 
 
 def _draft_waiting(draft: Draft) -> dict[str, Any]:
