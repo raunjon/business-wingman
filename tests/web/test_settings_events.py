@@ -61,4 +61,3 @@ def test_failing_and_dead_events_show(world):
     text = panel(world)
     assert "Dead" in text
     assert "lead.created" in text
-

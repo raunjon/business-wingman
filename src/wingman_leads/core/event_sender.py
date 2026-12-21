@@ -19,7 +19,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.channels.relay import sign
@@ -53,40 +53,48 @@ class EventSender:
         self._clock = clock
 
     def deliver_due(self, factory: sessionmaker[Session], *, now: datetime) -> int:
-        """Try every event that is due, oldest first, one commit each. Returns how many were
-        delivered."""
-        delivered = 0
-        held: set[int | None] = set()  # leads with an earlier event still undelivered
+        """Try what is due, one commit per event, at most `_BATCH` attempts. Returns how many
+        were delivered.
+
+        Only each lead's earliest undelivered event can go, so the pass starts from those that
+        are due (oldest first), never from a window of the oldest events: a lead whose events
+        wait for a retry must not keep every other lead's events out of the batch. After a
+        lead's event is delivered, its next event follows in the same pass if it is due."""
+        delivered = attempts = 0
         with factory() as session:
-            pending = session.scalars(
-                select(Event).where(Event.status == "pending").order_by(Event.id).limit(_BATCH)
-            ).all()
-            for event in pending:
-                if event.lead_id in held:
-                    continue
-                if event.next_attempt_at is not None and event.next_attempt_at > now:
-                    held.add(event.lead_id)
-                    continue
-                error = self._post(event)
-                event.attempts += 1
-                event.last_attempt_at = now
-                if event.first_attempt_at is None:
-                    event.first_attempt_at = now
-                if error is None:
-                    event.status = "delivered"
-                    event.delivered_at = now
-                    event.last_error = None
+            for head in session.scalars(_due_heads(now)).all():
+                event: Event | None = head
+                while event is not None and attempts < _BATCH:
+                    attempts += 1
+                    if not self._attempt(event, now):
+                        break
                     delivered += 1
-                else:
-                    event.last_error = error
-                    if now - event.first_attempt_at >= GIVE_UP_AFTER:
-                        event.status = "dead"
-                        log.warning("event %s (%s) is dead: %s", event.id, event.type, error)
-                    else:
-                        event.next_attempt_at = now + retry_delay(event.attempts)
-                        held.add(event.lead_id)
+                    session.commit()
+                    event = session.scalar(_next_due(event, now))
                 session.commit()
+                if attempts >= _BATCH:
+                    break
         return delivered
+
+    def _attempt(self, event: Event, now: datetime) -> bool:
+        """Post one event and record the outcome on it (the caller commits)."""
+        error = self._post(event)
+        event.attempts += 1
+        event.last_attempt_at = now
+        if event.first_attempt_at is None:
+            event.first_attempt_at = now
+        if error is None:
+            event.status = "delivered"
+            event.delivered_at = now
+            event.last_error = None
+            return True
+        event.last_error = error
+        if now - event.first_attempt_at >= GIVE_UP_AFTER:
+            event.status = "dead"
+            log.warning("event %s (%s) is dead: %s", event.id, event.type, error)
+        else:
+            event.next_attempt_at = now + retry_delay(event.attempts)
+        return False
 
     def _post(self, event: Event) -> str | None:
         """None when delivered; otherwise why not (a status code or an error type)."""
@@ -130,3 +138,31 @@ class EventThread(threading.Thread):
         self._stopping.set()
         if self.is_alive():
             self.join(timeout)
+
+
+def _is_due(now: datetime):
+    return or_(Event.next_attempt_at.is_(None), Event.next_attempt_at <= now)
+
+
+def _due_heads(now: datetime):
+    """Each lead's earliest undelivered event, where that one is due, oldest first."""
+    heads = (
+        select(func.min(Event.id)).where(Event.status == "pending").group_by(Event.lead_id)
+    ).scalar_subquery()
+    return select(Event).where(Event.id.in_(heads), _is_due(now)).order_by(Event.id).limit(_BATCH)
+
+
+def _next_due(event: Event, now: datetime):
+    """The same lead's next undelivered event, if it is due."""
+    nxt = (
+        select(func.min(Event.id))
+        .where(
+            Event.status == "pending",
+            Event.lead_id.is_(event.lead_id)
+            if event.lead_id is None
+            else Event.lead_id == event.lead_id,
+            Event.id > event.id,
+        )
+        .scalar_subquery()
+    )
+    return select(Event).where(Event.id == nxt, _is_due(now))

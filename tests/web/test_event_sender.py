@@ -120,6 +120,39 @@ def test_one_leads_failure_doesnt_hold_up_another(world, receiver):
     assert by_lead[("b", "message.received")] == "delivered"
 
 
+def test_a_long_backlog_waiting_for_a_retry_doesnt_hold_up_another_lead(world, receiver):
+    lead_a = world.inbound(lead="a")
+    receiver.down_for = {"a"}
+    deliver(world, receiver)  # a's first event fails and waits for its retry
+    with world.factory() as session:
+        first = session.scalars(select(Event).where(Event.lead_id == lead_a)).first()
+        for n in range(150):  # far more than one batch, all behind a's failing event
+            payload = dict(first.payload, id=f"backlog-{n}")
+            session.add(
+                Event(
+                    event_id=f"backlog-{n}",
+                    type="message.received",
+                    lead_id=lead_a,
+                    payload=payload,
+                )
+            )
+        session.commit()
+    world.inbound(lead="b")
+
+    deliver(world, receiver)
+
+    statuses = {e.status for e in stored(world) if e.payload["lead"]["external_id"] == "b"}
+    assert statuses == {"delivered"}
+
+
+def test_a_lead_s_events_after_a_delivered_one_follow_in_the_same_pass(world, receiver):
+    world.inbound()
+    world.inbound("Also parking?", n=2)
+
+    assert deliver(world, receiver) == 3
+    assert receiver.types() == ["lead.created", "message.received", "message.received"]
+
+
 def test_a_connection_error_is_retried(world):
     world.inbound()
 
