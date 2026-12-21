@@ -22,6 +22,13 @@
 <aside class="pane-list" aria-label="Chats" hx-boost="true" id="chat-list">
   {% if has_chats %}
   <h1 class="pane-title">Chats</h1>
+  <form class="chat-search" role="search" action="/" method="get">
+    <label class="visually-hidden" for="chat-q">Search chats</label>
+    <input id="chat-q" type="search" name="q" value="{{ q or '' }}" placeholder="Search names, numbers, messages" autocomplete="off">
+  </form>
+  {% if no_match %}
+  <p class="group-empty muted">No chats match “{{ q }}”. <a href="/">Show every chat</a></p>
+  {% else %}
   {% if urgent_chats %}
   <h2 class="group-label group-urgent">Urgent <span class="muted">{{ urgent_chats | length }}</span></h2>
   <ul class="chats">
@@ -36,13 +43,14 @@
     {% for c in waiting_chats %}{{ chat_row(c) }}{% endfor %}
   </ul>
   {% elif not urgent_chats %}
-  <p class="group-empty muted">Nothing waiting. New messages land here.</p>
+  <p class="group-empty muted">{% if q %}Nothing waiting matches.{% else %}Nothing waiting. New messages land here.{% endif %}</p>
   {% endif %}
   {% if recent_chats %}
   <h2 class="group-label">Recent <span class="muted">{{ recent_chats | length }}</span></h2>
   <ul class="chats">
     {% for c in recent_chats %}{{ chat_row(c) }}{% endfor %}
   </ul>
+  {% endif %}
   {% endif %}
   {% else %}
   <div class="empty">
