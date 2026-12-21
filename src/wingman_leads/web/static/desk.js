@@ -457,6 +457,14 @@
     return !!params && window.wingmanPushed && params.get("read") === "0" && wingmanViewing();
   }
 
+  // Back after a boosted link brings the page back from htmx's history cache, poller and cursor
+  // as they were when it was left. What changed since was announced while it was away, and
+  // while the stream is up nothing polls: ask now, and set the deadline timer for it again.
+  document.addEventListener("htmx:historyRestore", function () {
+    askWhenDue();
+    changed();
+  });
+
   // Widening the window (or turning a tablet) can bring a chat on screen that the list hid,
   // with no visibility change to ask on.
   var settled = null;

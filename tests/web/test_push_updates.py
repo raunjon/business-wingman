@@ -287,3 +287,15 @@ def test_the_page_asks_when_a_resize_shows_an_unread_chat(world):
     assert "unreadOnScreen()" in resized.group(1)
     check = re.search(r"function unreadOnScreen\(\) \{(.*?)\n  \}", script, re.S).group(1)
     assert 'get("read") === "0"' in check and "wingmanViewing()" in check
+
+
+def test_the_page_asks_when_back_restores_a_cached_page(world):
+    """Codex on #65: Back after a boosted link restores the page from htmx's history cache,
+    with its old poller and cursor. The stream has already announced what changed since, and
+    while it is up nothing polls: ask once the restored poller is in place."""
+    script = world.client.get("/static/desk.js").text
+    restored = re.search(
+        r'addEventListener\("htmx:historyRestore", function \(\) \{(.*?)\n  \}\);', script, re.S
+    )
+    assert restored, "no historyRestore listener"
+    assert "changed()" in restored.group(1)
