@@ -5,6 +5,7 @@ high-priority chats, the newest chats and open chats by category. Refreshes itse
 while open. Loads in a fixed number of queries, however many leads. Needs a logged-in session.
 """
 
+from datetime import timedelta
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
@@ -13,6 +14,7 @@ from fastapi.responses import Response
 from wingman_leads.core import priority
 from wingman_leads.core.categories import tag
 from wingman_leads.core.priority import chat_priority, duration
+from wingman_leads.core.stats import PERIODS, Numbers, overview_numbers
 from wingman_leads.core.views import ChatFilter, all_chats, count_chats, open_by_category
 from wingman_leads.web.auth import require_login
 from wingman_leads.web.leads_page import chat_row, start_of_day
@@ -78,6 +80,7 @@ def overview(request: Request) -> Response:
                     else _leads_url({"status": "open", "category": category_id}),
                 }
             )
+        numbers = overview_numbers(session, now=now, zone=k.settings.zone)
     high_total = tiles[3]["count"]
     context = {
         "tiles": tiles,
@@ -86,9 +89,36 @@ def overview(request: Request) -> Response:
         "high_total": high_total,
         "recent": recent,
         "categories": categories,
+        "periods": [("today", "Today"), ("week", "Last 7 days")],
+        "numbers": _number_rows(numbers),
         "updated": now.astimezone(k.settings.zone).strftime("%H:%M"),
     }
     return request.app.state.templates.TemplateResponse(request, "overview.html", context)
+
+
+def _number_rows(numbers: dict[str, Numbers]) -> list[dict]:
+    """The "How it's going" table: one row per number, a cell per period."""
+    rows = [
+        ("New leads", lambda n: n.new_leads),
+        ("Messages in", lambda n: n.messages_in),
+        ("Messages out", lambda n: n.messages_out),
+        ("Median time to first reply", lambda n: _span(n.median_first_reply)),
+        ("Sent as drafted", lambda n: n.replies["as_drafted"]),
+        ("Edited, then sent", lambda n: n.replies["edited"]),
+        ("Written by you", lambda n: n.replies["by_owner"]),
+        ("Sent automatically", lambda n: n.replies["automatic"]),
+        ("Reply window closed with no reply", lambda n: n.windows_missed),
+    ]
+    return [{"label": label, "cells": [get(numbers[p]) for p in PERIODS]} for label, get in rows]
+
+
+def _span(span: timedelta | None) -> str:
+    """A wait as the owner would say it; "—" when there is none to measure."""
+    if span is None:
+        return "—"
+    if span < timedelta(minutes=1):
+        return f"{int(span.total_seconds())} s"
+    return duration(span)
 
 
 def _leads_url(params: dict[str, str]) -> str:

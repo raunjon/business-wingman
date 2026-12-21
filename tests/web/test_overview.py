@@ -137,6 +137,35 @@ def test_new_today_follows_the_business_time_zone(world):
     assert tiles(world.client.get("/overview").text)["New leads today"][0] == 1
 
 
+def numbers_table(page: str) -> dict[str, list[str]]:
+    section = page[page.index('id="numbers-title"') :]
+    rows = re.findall(
+        r'<tr><th scope="row">([^<]+)</th><td>([^<]+)</td><td>([^<]+)</td></tr>', section
+    )
+    return {label.replace("&#39;", "'"): [today, week] for label, today, week in rows}
+
+
+def test_numbers_with_no_data_show_a_dash_for_reply_time(world):
+    table = numbers_table(world.client.get("/overview").text)
+
+    assert table["Median time to first reply"] == ["—", "—"]
+    assert table["New leads"] == ["0", "0"]
+
+
+def test_numbers_after_a_reply(world):
+    world.inbound()
+    world.clock.at += timedelta(minutes=4)
+    [draft_id] = world.draft(result())
+    world.client.post(f"/drafts/{draft_id}/send")
+
+    table = numbers_table(world.client.get("/overview").text)
+
+    assert table["Messages in"] == ["1", "1"]
+    assert table["Messages out"] == ["1", "1"]
+    assert table["Sent as drafted"] == ["1", "1"]
+    assert table["Median time to first reply"] == ["4 min", "4 min"]
+
+
 def test_refreshes_itself_every_30_seconds(world):
     page = world.client.get("/overview").text
     assert 'hx-get="/overview" hx-trigger="every 30s" hx-select="#overview"' in page
