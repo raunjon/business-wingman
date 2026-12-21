@@ -1,21 +1,29 @@
 # The kinds of questions leads ask. Sensitive categories always go to a person,
 # however reliable the assistant becomes.
 - id: date_venue
+  name: "Date and venue"
   description: When and where the event is.
 - id: price
+  name: "Price"
   description: What it costs and what the ticket includes.
 - id: what_is_it
+  name: "What it is"
   description: What happens at the event and who it is for in general.
 - id: logistics
+  name: "Logistics"
   description: Dress code, parking, timings, bringing a friend.
 - id: booking
+  name: "Booking"
   description: How to book or pay, refunds and changing a booking.
 - id: safety
+  name: "Safety"
   description: Feeling safe, who else attends, privacy, conduct.
   sensitive: true
 - id: is_this_for_me
+  name: "Is this for me?"
   description: Personal doubts, such as age, shyness, past experiences or whether they will fit in.
   sensitive: true
 - id: complaint
+  name: "Complaint"
   description: Anything that is unhappy with us, an event or a guest.
   sensitive: true

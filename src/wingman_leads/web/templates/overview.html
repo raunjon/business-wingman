@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_chat_row.html" import chat_row %}
+{% block title %}Overview · Wingman{% endblock %}
+{% block content %}
+{# Swapped for a fresh copy every 30 s while the page is open, without a full reload. The links
+   inside must not inherit the polling's hx-select/hx-swap, or following one swaps in nothing. #}
+<div id="overview" hx-get="/overview" hx-trigger="every 30s" hx-select="#overview" hx-swap="outerHTML" hx-disinherit="*">
+  <h1>Overview <span class="muted small">Updated {{ updated }}</span></h1>
+
+  <ul class="tiles" hx-boost="true">
+    {% for t in tiles %}
+    <li><a href="{{ t.url }}" class="tile"><span class="tile-count">{{ t.count }}</span><span class="tile-label">{{ t.label }}</span></a></li>
+    {% endfor %}
+  </ul>
+
+  <section aria-labelledby="high-title" class="overview-section">
+    <h2 id="high-title">High priority{% if high_total %} <span class="muted">{{ high_total }}</span>{% endif %}</h2>
+    {% if high %}
+    <ul class="leads" hx-boost="true">
+      {% for h in high %}
+      <li>
+        <a href="/leads/{{ h.lead_id }}" class="lead-item">
+          <span class="lead-row"><strong>{{ h.name }}</strong>{% if h.waiting %}<span class="age-text">{{ h.waiting }}</span>{% endif %}</span>
+          <span class="priority priority-high"><span class="priority-label"><span aria-hidden="true">! </span>High priority</span><span class="priority-reason">: {{ h.reasons | join("; ") }}</span></span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if more_high_url %}<p><a href="{{ more_high_url }}" hx-boost="true">See all {{ high_total }}</a></p>{% endif %}
+    {% else %}
+    <p class="muted">Nothing urgent.</p>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="recent-title" class="overview-section">
+    <h2 id="recent-title">Recent</h2>
+    {% if recent %}
+    <ul class="leads chats" hx-boost="true">
+      {% for c in recent %}{{ chat_row(c) }}{% endfor %}
+    </ul>
+    <p><a href="/leads" hx-boost="true">All leads</a></p>
+    {% else %}
+    <p class="muted">No chats yet. Every lead who writes in shows up here.</p>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="categories-title" class="overview-section">
+    <h2 id="categories-title">Open by category</h2>
+    {% if categories %}
+    <ul class="category-counts" hx-boost="true">
+      {% for c in categories %}
+      {% set inner %}<span>{% if c.sensitive %}<span aria-hidden="true">⚑ </span>{% endif %}{{ c.label }}{% if c.sensitive %}<span class="visually-hidden"> (sensitive)</span>{% endif %}</span><span class="count">{{ c.count }}</span>{% endset %}
+      {# A category no longer in the knowledge files can't be filtered on, so it isn't a link. #}
+      <li>{% if c.url %}<a href="{{ c.url }}">{{ inner }}</a>{% else %}<span class="category-row">{{ inner }}</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">No open chats.</p>
+    {% endif %}
+  </section>
+  <section aria-labelledby="numbers-title" class="overview-section">
+    <h2 id="numbers-title">How it's going</h2>
+    <table class="numbers">
+      <thead><tr><th scope="col"><span class="visually-hidden">Number</span></th>{% for _, label in periods %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in numbers %}
+        <tr><th scope="row">{{ row.label }}</th>{% for cell in row.cells %}<td>{{ cell }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+{% endblock %}

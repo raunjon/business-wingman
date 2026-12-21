@@ -157,3 +157,50 @@ def test_all_chats_goes_by_message_time_not_arrival_order(session, now):
     assert [c.lead.external_id for c in chats] == ["late", "other"]
     assert chats[0].last_message.body == "Newest"
     assert chats[0].message_count == 2
+
+
+def test_all_chats_carries_what_priority_needs(session, now):
+    lead = make_lead(session, "a", now)
+    first = make_message(session, lead, "in", "Hi", now, "lead")
+    reply = make_message(session, lead, "out", "Hello!", now + timedelta(minutes=1), "owner")
+    reply.delivery_status = "failed"
+    lead.resolved_up_to_message_id = first.id
+    make_message(session, lead, "in", "Price?", now + timedelta(minutes=2), "lead")
+    make_message(session, lead, "in", "And parking?", now + timedelta(minutes=3), "lead")
+    old = make_draft(session, lead, now, status="superseded")
+    current = make_draft(session, lead, now + timedelta(minutes=4))
+    answered = make_lead(session, "b", now)
+    q = make_message(session, answered, "in", "Hi", now, "lead")
+    answered.resolved_up_to_message_id = q.id
+    session.commit()
+
+    by_id = {c.lead.external_id: c for c in all_chats(session)}
+
+    chat = by_id["a"]
+    assert chat.pending_draft.id == current.id != old.id
+    assert chat.last_reply.id == reply.id
+    assert chat.waiting_since == now + timedelta(minutes=2)
+    assert by_id["b"].waiting_since is None
+    assert by_id["b"].last_reply is None
+
+
+def test_all_chats_for_some_leads_only(session, now):
+    a = make_lead(session, "a", now)
+    make_lead(session, "b", now)
+    make_draft(session, a, now)
+    session.commit()
+
+    assert [c.lead.external_id for c in all_chats(session, lead_ids=[a.id])] == ["a"]
+
+
+def test_lead_view_keeps_the_newest_messages_and_counts_the_rest(session, now):
+    lead = make_lead(session, "long", now)
+    for i in range(5):
+        make_message(session, lead, "in", f"m{i}", now + timedelta(minutes=i), "lead")
+    session.commit()
+
+    view = lead_view(session, lead.id, now=now, limit=3)
+
+    assert [m.body for m in view.messages] == ["m2", "m3", "m4"]
+    assert view.earlier == 2
+    assert lead_view(session, lead.id, now=now).earlier == 0

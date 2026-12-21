@@ -11,7 +11,7 @@ drafts and people approve in Wingman's Desk, approved replies go back to the sys
 and Wingman reports what it learns about each lead. Everything stays generic and open source:
 no business's names or rules in Wingman.
 
-## Decisions (owner, 2026-12-21; ledger 59 to 64)
+## Decisions (owner, 2026-12-21; ledger 60 to 65)
 
 - The business's system owns the conversion path. Wingman converses and reports insights; it
   sends no templates or payment links for such a business.

@@ -49,7 +49,7 @@ Tests: `tests/web/test_api.py`, `tests/core/test_messaging.py`, `tests/test_sett
   draft; outbound supersedes a waiting draft and shows in the conversation; invalid bodies → 422
   with the field named; dashboard still needs a login; key checked before the body is read.
 - [x] Implement; `uv run pytest -q && uv run ruff check . && uv run ruff format --check .`.
-- [x] README "Use Wingman from your own system", `.env.example`, ledger 59 to 66.
+- [x] README "Use Wingman from your own system", `.env.example`, ledger 60 to 67.
 
 ### Task 2 (BW-35): Relay channel
 
@@ -61,7 +61,7 @@ README (request, signature, verification example), ledger.
   the same idempotency key recognisable; error/timeout/missing id → `ChannelError`, nothing
   stored; a Cloud API lead never hits the relay and the reverse; statuses forward-only, failure
   alerts the owner; window still enforced.
-- [x] Implement; green; docs (ledger 67 to 69).
+- [x] Implement; green; docs (ledger 68 to 70).
 
 ### Task 3 (BW-36): Event webhooks
 

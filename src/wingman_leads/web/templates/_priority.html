@@ -1,0 +1,6 @@
+{# A chat's priority as a small marker plus its reasons. Text and a symbol, never colour alone; normal shows nothing. #}
+{% macro marker(p) -%}
+{% if p and p.level != "normal" -%}
+<span class="priority priority-{{ p.level }}"><span class="priority-label">{% if p.level == "high" %}<span aria-hidden="true">! </span>High priority{% else %}Low priority{% endif %}</span>{% if p.reasons %}<span class="priority-reason">: {{ p.reasons | join("; ") }}</span>{% endif %}</span>
+{%- endif %}
+{%- endmacro %}

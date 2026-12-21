@@ -1,5 +1,6 @@
-"""Dashboard pages: the Desk, with the waiting list, one lead's conversation and reply box, and the
-knowledge its draft used.
+"""Dashboard pages: the Desk, with the list of every chat (those waiting for the owner first), one
+lead's conversation and reply box, and the chat info panel behind the header's ⓘ button: the lead,
+the knowledge the pending draft used, what the chat is about and its past drafts.
 
 Every route here needs a logged-in session. Actions answer with a redirect (post/redirect/get),
 so a phone's back button or a reload never repeats a send. When an action is refused, the
@@ -8,6 +9,7 @@ redirect goes to the lead's page with an `error` code that the page turns into p
 
 from datetime import datetime, timedelta
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
@@ -18,9 +20,12 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.core import actions, signals
-from wingman_leads.core.messaging import WindowClosed
-from wingman_leads.core.views import lead_view, pending_queue
+from wingman_leads.core.categories import OTHER_LABEL
+from wingman_leads.core.messaging import REPLY_WINDOW, WindowClosed
+from wingman_leads.core.priority import ROUTING_CODES, Priority, chat_priority
+from wingman_leads.core.views import ChatFilter, ChatSummary, LeadView, all_chats, lead_view
 from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.knowledge.check import RESERVED_CATEGORY
 from wingman_leads.knowledge.models import Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
 
@@ -44,31 +49,53 @@ ERRORS = {
     **{f"send_{reason}": sentence for reason, sentence in SEND_FAILURES.items()},
 }
 
-_NOT_TEXT = "(not text: a photo, voice note or file)"
+_NOT_TEXT_SHORT = "Photo, voice note or file"
+_MEDIA = "📎 Photo, voice note or file. Open WhatsApp to see it."
+_CHANNELS = {"simulator": "Simulator", "whatsapp_cloud": "WhatsApp"}
+# The header turns amber when the reply window has this little left.
+_CLOSING_SOON = timedelta(hours=2)
 
-BAR_FULL_MINUTES = 60
+# A long chat opens with this many of its newest messages; "Show earlier messages" adds as many.
+PAGE_OF_MESSAGES = 100
 
-# Check failures that only route a draft to a person; the rest mean the draft may state
-# something wrong, so they are shown as alerts.
-ROUTING_CODES = {"unknown_category", "sensitive_category"}
+# How many avatar colours app.css defines (.avatar-0 to .avatar-6); a lead keeps its colour by id.
+AVATAR_COLOURS = 7
+
+# The cookie that keeps the info panel open between chats on laptops (desk.js sets it).
+INFO_COOKIE = "chat_info"
+
+# What became of a draft, newest first in the info panel's "Past drafts".
+_OUTCOMES = {
+    "sent": "Sent as drafted",
+    "sent_edited": "Edited, then sent",
+    "auto_sent": "Sent by Wingman",
+    "replied_by_owner": "You replied yourself",
+    "handled_outside": "Handled outside the chat",
+    "superseded": "Replaced: the lead wrote again",
+    "expired": "Expired: the reply window closed",
+}
+# How many past drafts the panel lists.
+PAST_DRAFTS = 10
+
+_SOURCES = {"live": "Live", "simulator": "Simulator", "import": "Import"}
 
 # Quiet ticks on the owner's side of the conversation: label for screen readers and hover.
 _DELIVERY = {"sent": "Sent", "delivered": "Delivered", "read": "Read", "failed": "Not delivered"}
 
 
 @router.get("/")
-def queue(request: Request) -> Response:
-    """The waiting list, with the oldest waiting lead open beside it on wide screens."""
-    deps = request.app.state.deps
-    with deps.session_factory() as session:
-        oldest = next(iter(pending_queue(session)), None)
-        selected = oldest.lead_id if oldest else None
-    return _desk(request, selected, mode="list")
+def queue(request: Request, q: str | None = None) -> Response:
+    """The chat list, with the most urgent waiting lead open beside it on wide screens. `q`
+    narrows the list to chats whose name, number or messages contain it (BW-45's search)."""
+    return _desk(request, None, mode="list", open_first=True, q=(q or "").strip() or None)
 
 
 @router.get("/leads/{lead_id}")
-def lead_page(request: Request, lead_id: int, error: str | None = None) -> Response:
-    return _desk(request, lead_id, mode="lead", error=error)
+def lead_page(
+    request: Request, lead_id: int, error: str | None = None, messages: int = PAGE_OF_MESSAGES
+) -> Response:
+    """One lead's chat. `messages` is how many of the newest to show ("Show earlier messages")."""
+    return _desk(request, lead_id, mode="lead", error=error, show=messages)
 
 
 def _desk(
@@ -79,55 +106,68 @@ def _desk(
     error: str | None = None,
     composer_text: str | None = None,
     status_code: int = 200,
+    open_first: bool = False,
+    q: str | None = None,
+    show: int = 0,
 ) -> Response:
-    """The Desk: the waiting list, one lead's conversation with its reply box, and the
-    knowledge its draft used. `mode` says which pane a phone shows ("list" or "lead").
-    `composer_text` puts the owner's own words back in the box after a refused send."""
+    """The Desk: the chat list, one lead's conversation with its reply box, and the knowledge
+    its draft used. `mode` says which pane a phone shows ("list" or "lead"). `composer_text`
+    puts the owner's own words back in the box after a refused send. With `open_first`, the
+    first waiting chat in the list is opened (on wide screens; a phone shows the list)."""
     deps = request.app.state.deps
     now = deps.clock()
     k = deps.holder.current
     zone = k.settings.zone
     with deps.session_factory() as session:
-        pending = pending_queue(session)
+        chats = all_chats(session, filters=ChatFilter(q=q) if q else None)
+        # Waiting chats by priority (BW-42): high is direction C's "Urgent" group. Within a
+        # group, the lead who has waited longest first; everyone else newest activity first.
+        waiting = sorted(
+            ((c, chat_priority(c, k=k, now=now)) for c in chats if c.waiting),
+            key=lambda pair: (pair[0].waiting_since or pair[0].lead.created_at, pair[0].lead.id),
+        )
+        urgent = [(c, p) for c, p in waiting if p.level == "high"]
+        waiting = [(c, p) for c, p in waiting if p.level != "high"]
+        recent = [c for c in chats if not c.waiting]
+        if open_first and (urgent or waiting):
+            selected_id = (urgent or waiting)[0][0].lead.id
         lead = None
         if selected_id is not None:
             try:
-                view = lead_view(session, selected_id, now=now)
+                show = max(show, PAGE_OF_MESSAGES)
+                view = lead_view(session, selected_id, now=now, limit=show)
             except LookupError:
                 raise HTTPException(404, "No such lead") from None
             draft = view.pending_draft
             card = _card(draft, k, now) if draft else None
+            [chat] = all_chats(session, lead_ids=[view.lead.id])
             lead = {
                 "lead_id": view.lead.id,
                 "name": _name(view.lead),
-                "messages": [
-                    {
-                        "direction": m.direction,
-                        "who": _who(m.sender),
-                        "body": m.body if m.kind == "text" else _NOT_TEXT,
-                        "template": m.template,
-                        "at": m.created_at.astimezone(zone).strftime("%d %b, %H:%M"),
-                        "delivery": m.delivery_status,
-                        "delivery_label": _DELIVERY.get(m.delivery_status or ""),
-                        "delivery_error": (
-                            delivery_failure(m.delivery_error_code)
-                            if m.delivery_status == "failed"
-                            else None
-                        ),
-                    }
-                    for m in view.messages
-                ],
+                "initials": avatar_initials(view.lead.display_name or view.lead.external_id),
+                "colour": view.lead.id % AVATAR_COLOURS,
+                "contact": _contact(view.lead),
+                "window": _window(view.lead, now),
+                "thread": _thread(view, now, zone, show),
                 "draft": card,
                 "facts": [_fact(c, k) for c in draft.citations] if draft else [],
                 "signals": [_signal(sig) for sig in signals.current(session, view.lead.id)],
                 "window_open": view.window_open,
                 "composer_text": composer_text,
+                "info": _info(view, chat, k, now, zone),
             }
         context = {
             "mode": mode,
-            "items": [_list_item(session, d, now, selected_id) for d in pending],
+            "has_chats": bool(chats) or q is not None,
+            "q": q,
+            "no_match": q is not None and not chats,
+            "urgent_chats": [_chat_row(c, now, zone, selected_id, p) for c, p in urgent],
+            "waiting_chats": [_chat_row(c, now, zone, selected_id, p) for c, p in waiting],
+            "recent_chats": [_chat_row(c, now, zone, selected_id) for c in recent],
             "lead": lead,
             "error": ERRORS.get(error or ""),
+            # Laptops keep the panel open between chats until it is closed; phones ignore this.
+            "info_open": lead is not None and request.cookies.get(INFO_COOKIE) == "open",
         }
     return request.app.state.templates.TemplateResponse(
         request, "desk.html", context, status_code=status_code
@@ -262,6 +302,45 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
     }
 
 
+def _info(view: LeadView, chat: ChatSummary, k: Knowledge, now: datetime, zone: ZoneInfo) -> dict:
+    """The chat info panel, less what the pending draft's card already holds: the lead's
+    details, what the chat is about and how urgent it is, and what became of its past drafts."""
+    lead = view.lead
+    first = lead.created_at.astimezone(zone)
+    rows = []
+    if lead.channel == "whatsapp_cloud":
+        rows.append(("Phone", f"+{lead.external_id}"))
+    rows += [
+        ("Channel", _CHANNELS.get(lead.channel, lead.channel.capitalize())),
+        ("First contact", f"{day_label(lead.created_at, now, zone)}, {first:%H:%M}"),
+        ("Messages", str(view.earlier + len(view.messages))),
+        ("Source", _SOURCES.get(lead.source, lead.source.capitalize())),
+    ]
+    labels = {**{c.id: c.label for c in k.categories}, RESERVED_CATEGORY: OTHER_LABEL}
+    categories = view.pending_draft.categories if view.pending_draft else chat.categories
+    past = [d for d in reversed(view.drafts) if d.status != "pending"][:PAST_DRAFTS]
+    return {
+        "rows": rows,
+        "categories": [labels.get(c, c) for c in categories or []],
+        # Only an open chat has a priority worth reading; an answered one is low by definition.
+        "priority": chat_priority(chat, k=k, now=now) if chat.open else None,
+        "past": [_past_draft(d, now, zone) for d in past],
+        "any_drafts": bool(view.drafts),
+    }
+
+
+def _past_draft(draft: Draft, now: datetime, zone: ZoneInfo) -> dict:
+    """One line of "Past drafts": what became of it and when (when it was decided, else made)."""
+    at = draft.decided_at or draft.created_at
+    return {
+        "outcome": _OUTCOMES.get(draft.status, draft.status),
+        "status": draft.status,
+        "when": f"{day_label(at, now, zone)}, {at.astimezone(zone):%H:%M}",
+        "iso": at.isoformat(),
+        "text": (draft.final_text or draft.reply or "").strip(),
+    }
+
+
 def _notes_and_alerts(draft: Draft) -> dict[str, list[str]]:
     """Why a draft needs the owner, split by severity: `alerts` could make the reply wrong,
     `notes` only explain why a person decides. Each check detail is already a plain sentence."""
@@ -275,30 +354,69 @@ def _notes_and_alerts(draft: Draft) -> dict[str, list[str]]:
     return {"alerts": alerts, "notes": notes}
 
 
-def _list_item(session: Session, draft: Draft, now: datetime, selected_id: int | None) -> dict:
-    """One row of the waiting list: who, what they last said, how long they've waited."""
-    last = session.scalar(
-        select(Message)
-        .where(Message.lead_id == draft.lead_id, Message.direction == "in")
-        .order_by(Message.id.desc())
-        .limit(1)
-    )
+def _chat_row(
+    chat: ChatSummary,
+    now: datetime,
+    zone: ZoneInfo,
+    selected_id: int | None,
+    priority: Priority | None = None,
+) -> dict:
+    """One row of the chat list: who, their last message, when, how long they've waited and,
+    for a waiting chat, its priority."""
+    lead, last = chat.lead, chat.last_message
     if last is None:
-        preview = ""
-    elif last.kind == "text":
-        preview = (last.body or "").strip().splitlines()[0] if (last.body or "").strip() else ""
+        preview, at = "", lead.created_at
     else:
-        preview = "Photo, voice note or file"
-    minutes = max(0, (now - draft.created_at).total_seconds() / 60)
+        at = last.created_at
+        text = (last.body or "").strip() if last.kind == "text" else _NOT_TEXT_SHORT
+        preview = text.splitlines()[0] if text else ""
+    out = last is not None and last.direction == "out"
+    name = _name(lead)
     return {
-        "lead_id": draft.lead_id,
-        "name": _name(draft.lead),
+        "lead_id": lead.id,
+        "name": name,
+        "initials": avatar_initials(lead.display_name or lead.external_id),
+        "colour": lead.id % AVATAR_COLOURS,
         "preview": preview,
-        "waiting": _waiting(now - draft.created_at),
-        # The bar fills over an hour: past that, everything waiting is simply late.
-        "bar_pct": min(100, max(4, round(minutes / BAR_FULL_MINUTES * 100))),
-        "selected": draft.lead_id == selected_id,
+        "when": chat_time(at, now, zone),
+        "out": out,
+        "delivery": last.delivery_status if out else None,
+        "delivery_label": _DELIVERY.get(last.delivery_status or "") if out else None,
+        # Only for a draft waiting on the owner; an unanswered chat with no draft yet is
+        # still Wingman's turn.
+        "waited": (
+            _waiting(now - chat.waiting_since) if chat.waiting and chat.waiting_since else None
+        ),
+        "selected": lead.id == selected_id,
+        "priority": priority,
     }
+
+
+def chat_time(at: datetime, now: datetime, zone: ZoneInfo) -> str:
+    """When a chat last moved, as a messenger says it: 10:42, Yesterday, Mon, 12 Dec, 12 Dec 2025.
+    Days are the business's days, not UTC's."""
+    local, today = at.astimezone(zone), now.astimezone(zone).date()
+    days = (today - local.date()).days
+    if days <= 0:
+        return local.strftime("%H:%M")
+    if days == 1:
+        return "Yesterday"
+    if days < 7:
+        return local.strftime("%a")
+    if local.year == today.year:
+        return f"{local.day} {local.strftime('%b')}"
+    return f"{local.day} {local.strftime('%b %Y')}"
+
+
+def avatar_initials(name: str) -> str:
+    """Up to two letters for a lead's avatar: first and last word of the name. A number with no
+    name gives its last two digits."""
+    words = [w for w in name.split() if w[:1].isalpha()]
+    if words:
+        picked = words if len(words) == 1 else [words[0], words[-1]]
+        return "".join(w[0] for w in picked).upper()
+    digits = [c for c in name if c.isdigit()]
+    return "".join(digits[-2:]) or "?"
 
 
 def _fact(entry_id: str, k: Knowledge) -> dict:
@@ -328,12 +446,105 @@ def _when(at: datetime) -> str:
     return f"{at.strftime('%a %d %b')}, {hour}{minutes} {at.strftime('%p')}"
 
 
+def _thread(view, now: datetime, zone: ZoneInfo, show: int) -> list[dict]:
+    """The conversation as a messenger draws it: a link to earlier messages, day separators,
+    a line where the reply window closed, and bubbles grouped by side, the tail on the last."""
+    items: list[dict] = []
+    if view.earlier:
+        href = f"/leads/{view.lead.id}?messages={show + PAGE_OF_MESSAGES}"
+        items.append({"type": "earlier", "count": view.earlier, "href": href})
+    day = None
+    last_in = None
+    for m in view.messages:
+        closes = last_in + REPLY_WINDOW if last_in else None
+        if closes and m.created_at > closes:
+            items.append(_window_closed(closes, zone))
+            last_in = None
+        local_day = m.created_at.astimezone(zone).date()
+        if local_day != day:
+            day = local_day
+            items.append({"type": "day", "label": day_label(m.created_at, now, zone)})
+        items.append(_bubble(m, view.lead, zone))
+        if m.direction == "in":
+            # Messages come in ID order, and an older one can be delivered late:
+            # the window runs from the latest inbound seen so far.
+            last_in = max(last_in, m.created_at) if last_in else m.created_at
+    if last_in and now > last_in + REPLY_WINDOW:
+        items.append(_window_closed(last_in + REPLY_WINDOW, zone))
+    for item, following in zip(items, [*items[1:], None], strict=True):
+        if item["type"] == "message":
+            item["tail"] = not (
+                following
+                and following["type"] == "message"
+                and following["direction"] == item["direction"]
+            )
+    return items
+
+
+def _bubble(m: Message, lead: Lead, zone: ZoneInfo) -> dict:
+    out = m.direction == "out"
+    return {
+        "type": "message",
+        "direction": m.direction,
+        # Who wrote it, as a screen reader says it.
+        "who": _who(m.sender) if out else _name(lead),
+        "by_wingman": out and m.sender == "assistant",
+        "media": m.kind != "text",
+        "body": m.body if m.kind == "text" else _MEDIA,
+        "template": m.template,
+        "time": m.created_at.astimezone(zone).strftime("%H:%M"),
+        "delivery": m.delivery_status,
+        "delivery_label": _DELIVERY.get(m.delivery_status or ""),
+        "delivery_error": (
+            delivery_failure(m.delivery_error_code) if m.delivery_status == "failed" else None
+        ),
+    }
+
+
+def _window_closed(at: datetime, zone: ZoneInfo) -> dict:
+    local = at.astimezone(zone)
+    return {"type": "system", "text": f"Reply window closed {local.day} {local:%b, %H:%M}"}
+
+
+def day_label(at: datetime, now: datetime, zone: ZoneInfo) -> str:
+    """A day separator: Today, Yesterday, the weekday within the week, else the date. Days are
+    the business's days."""
+    local, today = at.astimezone(zone), now.astimezone(zone).date()
+    days = (today - local.date()).days
+    if days <= 0:
+        return "Today"
+    if days == 1:
+        return "Yesterday"
+    if days < 7:
+        return local.strftime("%A")
+    if local.year == today.year:
+        return f"{local:%a} {local.day} {local:%b}"
+    return f"{local:%a} {local.day} {local:%b %Y}"
+
+
+def _contact(lead: Lead) -> str:
+    """The header's second line: the lead's number when the channel has one, and the channel."""
+    if lead.channel == "whatsapp_cloud":
+        return f"+{lead.external_id} · WhatsApp"
+    return _CHANNELS.get(lead.channel, lead.channel.capitalize())
+
+
+def _window(lead: Lead, now: datetime) -> dict:
+    """How long free text can still be sent, for the header."""
+    if lead.last_inbound_at is None or now - lead.last_inbound_at > REPLY_WINDOW:
+        return {"state": "closed", "text": "Window closed"}
+    left = lead.last_inbound_at + REPLY_WINDOW - now
+    hours = int(left.total_seconds() // 3600)
+    text = f"Window closes in {hours} h" if hours else f"Window closes in {_waiting(left)}"
+    return {"state": "closing" if left <= _CLOSING_SOON else "open", "text": text}
+
+
 def _name(lead: Lead) -> str:
     return lead.display_name or lead.external_id
 
 
 def _who(sender: str) -> str:
-    names = {"lead": "Lead", "assistant": "Assistant", "owner": "You", "api": "Your system"}
+    names = {"lead": "Lead", "assistant": "Wingman", "owner": "You", "api": "Your system"}
     return names.get(sender, sender)
 
 

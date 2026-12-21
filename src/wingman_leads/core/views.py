@@ -1,26 +1,46 @@
 """Read-only views the dashboard is built on: the approval queue, every lead's chat and one lead's
 conversation."""
 
+import json
+from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Literal
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import (
+    Integer,
+    Select,
+    Text,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    type_coerce,
+)
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql.functions import FunctionElement
 
-from wingman_leads.core.messaging import MessagingCore
+from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore
+from wingman_leads.db.base import UTCDateTime
 from wingman_leads.db.models import Draft, Lead, Message
 
 
 @dataclass(frozen=True)
 class LeadView:
     lead: Lead
-    # The whole conversation, both directions, in the order it happened.
+    # The conversation, both directions, in the order it happened: the newest `limit` of it.
     messages: list[Message]
     # Every draft for the lead, oldest first, whatever became of it.
     drafts: list[Draft]
     pending_draft: Draft | None
     # Whether free text can still be sent (the lead wrote within the last 24 hours).
     window_open: bool
+    # How many older messages `messages` leaves out.
+    earlier: int = 0
 
 
 @dataclass(frozen=True)
@@ -35,62 +55,362 @@ class ChatSummary:
     waiting: bool
     # The lead wrote after the last reply or "handled", and no draft waits yet.
     unanswered: bool
+    # The draft waiting for the owner (the newest, if somehow there are several).
+    pending_draft: Draft | None = None
+    # Our newest message to the lead, for whether it was delivered.
+    last_reply: Message | None = None
+    # When the lead's oldest unanswered message was sent, for an open chat.
+    waiting_since: datetime | None = None
+    # The categories of the lead's newest draft, whatever became of it; None before any draft.
+    categories: list[str] | None = None
+
+    @property
+    def open(self) -> bool:
+        return self.waiting or self.unanswered
 
 
-def all_chats(session: Session) -> list[ChatSummary]:
-    """Every lead's chat, the most recent activity first (a lead without messages by when it was
-    created)."""
-    counts = (
+# Rows per page on the Leads page.
+PER_PAGE = 50
+
+ChatStatus = Literal["open", "waiting", "unanswered", "answered"]
+PriorityLevel = Literal["high", "normal", "low"]
+
+
+@dataclass(frozen=True)
+class ChatFilter:
+    """What the Leads page narrows chats down to. None means any."""
+
+    status: ChatStatus | None = None
+    priority: PriorityLevel | None = None
+    category: str | None = None
+    channel: str | None = None
+    # Part of the name, phone number or any message, ignoring case.
+    q: str | None = None
+    # Only leads first seen at or after this time.
+    created_since: datetime | None = None
+
+
+@dataclass(frozen=True)
+class PriorityRules:
+    """What working out priority in SQL needs: the time and the business's rules (see
+    `core/priority.py`, which this must agree with)."""
+
+    now: datetime
+    window_warning_hours: float
+    slow_minutes: int
+    # Category ids the knowledge marks sensitive.
+    sensitive: frozenset[str]
+    # Check-failure codes that mean the draft may state something wrong.
+    alert_codes: frozenset[str]
+
+
+def all_chats(
+    session: Session,
+    *,
+    lead_ids: Collection[int] | None = None,
+    filters: ChatFilter | None = None,
+    rules: PriorityRules | None = None,
+    page: int | None = None,
+    per_page: int = PER_PAGE,
+    order: Literal["activity", "urgent"] = "activity",
+) -> list[ChatSummary]:
+    """Every lead's chat (or only `lead_ids`', or those matching `filters`), the most recent
+    activity first (a lead without messages by when it was created). With `page` (from 1), only
+    that page of `per_page` rows. Filtering and paging happen in the database, in one query.
+
+    `order="urgent"` puts the chat whose reply window closes soonest first, then the one that
+    has waited longest. A `priority` filter needs `rules`."""
+    parts = _ChatParts()
+    query = parts.where(
         select(
-            Message.lead_id,
-            func.count().label("n"),
-            # Resolution goes by id (see `Lead.resolved_up_to_message_id`), so this does too.
-            func.max(Message.id).filter(Message.direction == "in").label("last_in_id"),
+            Lead,
+            parts.last,
+            parts.counts.c.n,
+            parts.counts.c.last_in_id,
+            parts.counts.c.waiting_since,
+            parts.pending,
+            parts.reply,
+            parts.newest_draft.c.categories,
+        ),
+        lead_ids,
+        filters,
+        rules,
+    )
+    if order == "urgent":
+        query = query.order_by(
+            Lead.last_inbound_at.is_(None),
+            Lead.last_inbound_at,
+            parts.counts.c.waiting_since.is_(None),
+            parts.counts.c.waiting_since,
+            Lead.id,
         )
+    else:
+        query = query.order_by(
+            func.coalesce(parts.last.created_at, Lead.created_at).desc(),
+            Lead.id.desc(),
+        )
+    if page is not None:
+        query = query.limit(per_page).offset((max(page, 1) - 1) * per_page)
+    chats = []
+    for lead, last, n, last_in_id, since, draft, reply, categories in session.execute(query):
+        unanswered = (
+            draft is None
+            and last_in_id is not None
+            and last_in_id > (lead.resolved_up_to_message_id or 0)
+        )
+        chats.append(
+            ChatSummary(
+                lead=lead,
+                last_message=last,
+                message_count=n or 0,
+                waiting=draft is not None,
+                unanswered=unanswered,
+                pending_draft=draft,
+                last_reply=reply,
+                waiting_since=since if draft is not None or unanswered else None,
+                categories=categories,
+            )
+        )
+    return chats
+
+
+def count_chats(
+    session: Session,
+    *,
+    filters: ChatFilter | None = None,
+    rules: PriorityRules | None = None,
+) -> int:
+    """How many chats `all_chats` would list with these filters, over every page. One query."""
+    parts = _ChatParts()
+    inner = parts.where(select(Lead.id), None, filters, rules).subquery()
+    return session.scalar(select(func.count()).select_from(inner)) or 0
+
+
+class _ChatParts:
+    """The joins every chat query shares: per-lead counts, the newest message, the pending
+    draft, our newest reply and the newest draft's categories."""
+
+    def __init__(self) -> None:
+        # Resolution goes by id (see `Lead.resolved_up_to_message_id`), so this does too.
+        unresolved_in = (Message.direction == "in") & (
+            Message.id > func.coalesce(Lead.resolved_up_to_message_id, 0)
+        )
+        self.counts = (
+            select(
+                Message.lead_id,
+                func.count().label("n"),
+                func.max(Message.id).filter(Message.direction == "in").label("last_in_id"),
+                func.max(Message.id).filter(Message.direction == "out").label("last_out_id"),
+                # Typed, so SQLite's text comes back as an aware datetime.
+                type_coerce(func.min(case((unresolved_in, Message.created_at))), UTCDateTime).label(
+                    "waiting_since"
+                ),
+            )
+            .join(Lead, Lead.id == Message.lead_id)
+            .group_by(Message.lead_id)
+            .subquery()
+        )
+        # The newest message by its own time: a late-delivered older message gets a higher id.
+        ranked = select(
+            Message.id,
+            Message.lead_id,
+            func.row_number()
+            .over(
+                partition_by=Message.lead_id,
+                order_by=(Message.created_at.desc(), Message.id.desc()),
+            )
+            .label("rank"),
+        ).subquery()
+        self.newest = select(ranked.c.id, ranked.c.lead_id).where(ranked.c.rank == 1).subquery()
+        # A new message supersedes the pending draft, so there is at most one; the newest wins.
+        pending_ranked = (
+            select(
+                Draft.id,
+                Draft.lead_id,
+                func.row_number()
+                .over(partition_by=Draft.lead_id, order_by=Draft.id.desc())
+                .label("rank"),
+            )
+            .where(Draft.status == "pending")
+            .subquery()
+        )
+        self.pending_id = (
+            select(pending_ranked.c.id, pending_ranked.c.lead_id)
+            .where(pending_ranked.c.rank == 1)
+            .subquery()
+        )
+        self.newest_draft = _newest_drafts()
+        self.last = aliased(Message, name="last_message")
+        self.reply = aliased(Message, name="last_reply")
+        self.pending = aliased(Draft, name="pending_draft")
+
+    def where(
+        self,
+        query: Select,
+        lead_ids: Collection[int] | None,
+        filters: ChatFilter | None,
+        rules: PriorityRules | None,
+    ) -> Select:
+        """`query` over leads with every part joined and the filters applied."""
+        c = self.counts.c
+        query = (
+            query.select_from(Lead)
+            .outerjoin(self.counts, c.lead_id == Lead.id)
+            .outerjoin(self.newest, self.newest.c.lead_id == Lead.id)
+            .outerjoin(self.last, self.last.id == self.newest.c.id)
+            .outerjoin(self.pending_id, self.pending_id.c.lead_id == Lead.id)
+            .outerjoin(self.pending, self.pending.id == self.pending_id.c.id)
+            .outerjoin(self.reply, self.reply.id == c.last_out_id)
+            .outerjoin(self.newest_draft, self.newest_draft.c.lead_id == Lead.id)
+        )
+        if lead_ids is not None:
+            query = query.where(Lead.id.in_(lead_ids))
+        if filters is None:
+            return query
+
+        waiting = self.pending.id.is_not(None)
+        unresolved = func.coalesce(c.last_in_id, 0) > func.coalesce(
+            Lead.resolved_up_to_message_id, 0
+        )
+        is_open = or_(waiting, unresolved)
+        statuses = {
+            "open": is_open,
+            "waiting": waiting,
+            "unanswered": and_(~waiting, unresolved),
+            "answered": ~is_open,
+        }
+        if filters.status is not None:
+            query = query.where(statuses[filters.status])
+        if filters.priority is not None:
+            if rules is None:
+                raise ValueError("a priority filter needs the priority rules")
+            query = query.where(self._priority(filters.priority, is_open, rules))
+        if filters.category is not None:
+            query = query.where(_holds(self.newest_draft.c.categories, filters.category))
+        if filters.channel is not None:
+            query = query.where(Lead.channel == filters.channel)
+        if filters.created_since is not None:
+            query = query.where(Lead.created_at >= filters.created_since)
+        if filters.q:
+            q = filters.q.strip()
+            in_messages = select(Message.lead_id).where(_finds(Message.body, q))
+            query = query.where(
+                or_(
+                    _finds(Lead.display_name, q),
+                    _finds(Lead.external_id, q),
+                    Lead.id.in_(in_messages),
+                )
+            )
+        return query
+
+    def _priority(self, level: str, is_open, rules: PriorityRules):
+        """The SQL form of `core.priority.chat_priority`'s level."""
+        now = rules.now
+        window_open = and_(
+            Lead.last_inbound_at.is_not(None), Lead.last_inbound_at >= now - REPLY_WINDOW
+        )
+        reasons = [
+            Lead.last_inbound_at
+            <= now - REPLY_WINDOW + timedelta(hours=rules.window_warning_hours),
+            *(_holds(self.pending.check_failures, code) for code in rules.alert_codes),
+            *(_holds(self.pending.categories, c) for c in rules.sensitive),
+            self.pending.needs_human.is_(True),
+            self.reply.delivery_status == "failed",
+            func.coalesce(self.pending.send_error, "") != "",
+            self.counts.c.waiting_since < now - timedelta(minutes=rules.slow_minutes),
+        ]
+        # CASE, so a NULL (no draft, no reply) counts as "no" rather than unknown.
+        urgent = case((or_(*reasons), True), else_=False)
+        if level == "low":
+            return or_(~is_open, ~window_open)
+        if level == "high":
+            return and_(is_open, window_open, urgent.is_(True))
+        return and_(is_open, window_open, urgent.is_(False))
+
+
+def _holds(column, value: str):
+    """Whether a stored JSON column holds `value` as a whole string (`"price"`, quotes
+    included), compared exactly: case matters and nothing is a wildcard. Plain text search on
+    the stored JSON, so it works the same on SQLite and Postgres."""
+    return _Position(cast(column, Text), json.dumps(value)) > 0
+
+
+def _finds(column, text: str):
+    """Whether `column` contains `text`, ignoring case in any script ("JOSÉ" finds "José").
+    Nothing in `text` is a wildcard."""
+    return _Position(_Fold(column), _Fold(literal(text, Text))) > 0
+
+
+class _Fold(FunctionElement):
+    """Text with its case folded: Python's casefold on SQLite (whose lower() knows only ASCII,
+    registered in `make_engine`), lower() on Postgres, which knows Unicode."""
+
+    type = Text()
+    inherit_cache = True
+
+
+@compiles(_Fold)
+def _fold_default(element, compiler, **kw):
+    return f"lower({compiler.process(element.clauses, **kw)})"
+
+
+@compiles(_Fold, "sqlite")
+def _fold_sqlite(element, compiler, **kw):
+    return f"wingman_casefold({compiler.process(element.clauses, **kw)})"
+
+
+class _Position(FunctionElement):
+    """Where `needle` starts in `text` (1-based; 0 when absent), case-sensitively."""
+
+    type = Integer()
+    inherit_cache = True
+
+
+@compiles(_Position)
+def _position_default(element, compiler, **kw):
+    return f"instr({compiler.process(element.clauses, **kw)})"
+
+
+@compiles(_Position, "postgresql")
+def _position_postgres(element, compiler, **kw):
+    return f"strpos({compiler.process(element.clauses, **kw)})"
+
+
+def _newest_drafts():
+    """Each lead's newest draft: its lead and categories."""
+    ranked = select(
+        Draft.lead_id,
+        Draft.categories,
+        func.row_number().over(partition_by=Draft.lead_id, order_by=Draft.id.desc()).label("rank"),
+    ).subquery()
+    return select(ranked.c.lead_id, ranked.c.categories).where(ranked.c.rank == 1).subquery()
+
+
+def open_by_category(session: Session) -> dict[str, int]:
+    """How many open chats are about each category (by its newest draft), largest first. One
+    query, however many leads; a chat in several categories counts in each."""
+    newest = _newest_drafts()
+    last_in = (
+        select(Message.lead_id, func.max(Message.id).label("last_in_id"))
+        .where(Message.direction == "in")
         .group_by(Message.lead_id)
         .subquery()
     )
-    # The newest message by its own time: a late-delivered older message gets a higher id.
-    ranked = select(
-        Message.id,
-        Message.lead_id,
-        func.row_number()
-        .over(
-            partition_by=Message.lead_id,
-            order_by=(Message.created_at.desc(), Message.id.desc()),
-        )
-        .label("rank"),
-    ).subquery()
-    newest = select(ranked.c.id, ranked.c.lead_id).where(ranked.c.rank == 1).subquery()
+    pending = select(Draft.lead_id).where(Draft.status == "pending")
     rows = session.execute(
-        select(Lead, Message, counts.c.n, counts.c.last_in_id)
-        .outerjoin(counts, counts.c.lead_id == Lead.id)
-        .outerjoin(newest, newest.c.lead_id == Lead.id)
-        .outerjoin(Message, Message.id == newest.c.id)
-    ).all()
-    waiting = set(session.scalars(select(Draft.lead_id).where(Draft.status == "pending")))
-    chats = [
-        ChatSummary(
-            lead=lead,
-            last_message=last,
-            message_count=n or 0,
-            waiting=lead.id in waiting,
-            unanswered=(
-                lead.id not in waiting
-                and last_in_id is not None
-                and last_in_id > (lead.resolved_up_to_message_id or 0)
-            ),
+        select(newest.c.categories)
+        .join(Lead, Lead.id == newest.c.lead_id)
+        .outerjoin(last_in, last_in.c.lead_id == Lead.id)
+        .where(
+            Lead.id.in_(pending)
+            | (last_in.c.last_in_id > func.coalesce(Lead.resolved_up_to_message_id, 0))
         )
-        for lead, last, n, last_in_id in rows
-    ]
-    chats.sort(
-        key=lambda c: (
-            c.last_message.created_at if c.last_message else c.lead.created_at,
-            c.lead.id,
-        ),
-        reverse=True,
-    )
-    return chats
+    ).scalars()
+    counts: dict[str, int] = {}
+    for categories in rows:
+        for category_id in dict.fromkeys(categories or []):
+            counts[category_id] = counts.get(category_id, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
 def pending_queue(session: Session) -> list[Draft]:
@@ -102,14 +422,19 @@ def pending_queue(session: Session) -> list[Draft]:
     )
 
 
-def lead_view(session: Session, lead_id: int, *, now: datetime) -> LeadView:
-    """One lead's conversation with its drafts. Raises `LookupError` for an unknown lead."""
+def lead_view(
+    session: Session, lead_id: int, *, now: datetime, limit: int | None = None
+) -> LeadView:
+    """One lead's conversation with its drafts: every message, or the newest `limit`.
+    Raises `LookupError` for an unknown lead."""
     lead = session.get(Lead, lead_id)
     if lead is None:
         raise LookupError(f"no lead with id {lead_id}")
-    messages = list(
-        session.scalars(select(Message).where(Message.lead_id == lead_id).order_by(Message.id))
-    )
+    newest_first = select(Message).where(Message.lead_id == lead_id).order_by(Message.id.desc())
+    if limit is not None:
+        newest_first = newest_first.limit(limit)
+    messages = list(reversed(session.scalars(newest_first).all()))
+    total = session.scalar(select(func.count()).where(Message.lead_id == lead_id)) or 0
     drafts = list(session.scalars(select(Draft).where(Draft.lead_id == lead_id).order_by(Draft.id)))
     # A new message supersedes the pending draft, so there is at most one; the newest wins.
     pending = next((d for d in reversed(drafts) if d.status == "pending"), None)
@@ -119,4 +444,5 @@ def lead_view(session: Session, lead_id: int, *, now: datetime) -> LeadView:
         drafts=drafts,
         pending_draft=pending,
         window_open=MessagingCore.window_open(lead, now),
+        earlier=total - len(messages),
     )

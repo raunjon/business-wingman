@@ -130,7 +130,7 @@ def test_the_desk_shows_the_lead_s_signals_and_words(world):
     )
 
     page = unescape(world.client.get(f"/leads/{lead_id}").text)
-    panel = page[page.index('aria-label="What Wingman used"') :]
+    panel = page[page.index('id="chat-info"') :]
     assert "What the lead said" in panel
     assert "Ready to book" in panel
     assert "how do I pay" in panel
