@@ -30,6 +30,18 @@ START = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
 REPLY = "The Saturday Mixer is ₹1500, one drink included."
 
 
+# A WhatsApp configuration for webhook tests; the payloads in `payloads/` use this phone number.
+WHATSAPP_PHONE_NUMBER_ID = "106540352242922"
+WHATSAPP_APP_SECRET = "test-app-secret"
+WHATSAPP_VERIFY_TOKEN = "test-verify-token"
+WHATSAPP_SETTINGS = {
+    "whatsapp_access_token": "EAAG-test-token",
+    "whatsapp_phone_number_id": WHATSAPP_PHONE_NUMBER_ID,
+    "whatsapp_app_secret": WHATSAPP_APP_SECRET,
+    "whatsapp_verify_token": WHATSAPP_VERIFY_TOKEN,
+}
+
+
 class RecordingChannel(SimulatorChannel):
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
@@ -74,13 +86,18 @@ class World:
         *,
         simulator_enabled: bool = True,
         holder: KnowledgeHolder | None = None,
+        whatsapp: bool = False,
     ):
         engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
         Base.metadata.create_all(engine)
         self.engine = engine
         self.factory = make_session_factory(engine)
         self.channel = RecordingChannel()
-        self.core = MessagingCore({"simulator": self.channel}, lambda: DEBOUNCE)
+        channels = {"simulator": self.channel}
+        if whatsapp:
+            # Replies to WhatsApp leads are recorded on the same channel.
+            channels["whatsapp_cloud"] = self.channel
+        self.core = MessagingCore(channels, lambda: DEBOUNCE)
         self.holder = holder if holder is not None else KnowledgeHolder(EVENTCO)
         self.clock = Clock(START)
         # The app's drafter: tests queue results on it with `queue_drafts`.
@@ -90,6 +107,7 @@ class World:
             session_secret="test",
             simulator_enabled=simulator_enabled,
             _env_file=None,
+            **(WHATSAPP_SETTINGS if whatsapp else {}),
         )
         deps = AppDeps(
             settings=settings,

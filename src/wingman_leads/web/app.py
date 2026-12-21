@@ -1,8 +1,8 @@
 """The dashboard web app: login, a phone-friendly layout and a health check.
 
 Pages are server-rendered with Jinja; htmx (vendored in ``static/``) adds partial
-updates where a page needs them. Every route except ``/healthz``, ``/login`` and
-``/static`` needs a logged-in session.
+updates where a page needs them. Every route except ``/healthz``, ``/login``,
+``/static`` and Meta's ``/webhooks/whatsapp`` needs a logged-in session.
 """
 
 import hashlib
@@ -37,7 +37,14 @@ from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
 from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import Settings
-from wingman_leads.web import auth, dashboard, knowledge_page, settings_page, simulator
+from wingman_leads.web import (
+    auth,
+    dashboard,
+    knowledge_page,
+    settings_page,
+    simulator,
+    webhooks,
+)
 
 WEB_DIR = Path(__file__).parent
 SESSION_COOKIE = "wingman_session"
@@ -171,6 +178,9 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(dashboard.router)
     app.include_router(settings_page.router)
     app.include_router(knowledge_page.router)
+    # Meta's webhook: public (Meta has no session), and only there when WhatsApp is set up.
+    if deps.settings.whatsapp_configured:
+        app.include_router(webhooks.router)
     # Switched off, the simulator's routes don't exist at all (404), not just hidden.
     if deps.settings.simulator_enabled:
         app.include_router(simulator.router)

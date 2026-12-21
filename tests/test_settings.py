@@ -24,6 +24,8 @@ def isolated_env(monkeypatch, tmp_path):
         "WHATSAPP_PHONE_NUMBER_ID",
         "WHATSAPP_BUSINESS_ACCOUNT_ID",
         "WHATSAPP_GRAPH_VERSION",
+        "WHATSAPP_APP_SECRET",
+        "WHATSAPP_VERIFY_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -134,7 +136,13 @@ def test_whatsapp_unset_means_simulator_only(required):
 
 
 def test_whatsapp_blank_values_count_as_unset(required, monkeypatch):
-    for name in ("ACCESS_TOKEN", "PHONE_NUMBER_ID", "BUSINESS_ACCOUNT_ID"):
+    for name in (
+        "ACCESS_TOKEN",
+        "PHONE_NUMBER_ID",
+        "BUSINESS_ACCOUNT_ID",
+        "APP_SECRET",
+        "VERIFY_TOKEN",
+    ):
         monkeypatch.setenv(f"WHATSAPP_{name}", "  ")
 
     settings = get_settings()
@@ -143,17 +151,28 @@ def test_whatsapp_blank_values_count_as_unset(required, monkeypatch):
     assert settings.whatsapp_phone_number_id is None
 
 
+WHATSAPP = {
+    "WHATSAPP_ACCESS_TOKEN": "EAAG-secret",
+    "WHATSAPP_PHONE_NUMBER_ID": "1065",
+    "WHATSAPP_APP_SECRET": "app-secret-value",
+    "WHATSAPP_VERIFY_TOKEN": "verify-token-value",
+}
+
+
 def test_whatsapp_configured(required, monkeypatch):
-    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret")
-    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "1065")
+    for name, value in WHATSAPP.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv("WHATSAPP_GRAPH_VERSION", "v24.0")
 
     settings = get_settings()
 
     assert settings.whatsapp_configured
     assert settings.whatsapp_access_token.get_secret_value() == "EAAG-secret"
+    assert settings.whatsapp_app_secret.get_secret_value() == "app-secret-value"
+    assert settings.whatsapp_verify_token.get_secret_value() == "verify-token-value"
     assert settings.whatsapp_graph_version == "v24.0"
-    assert "EAAG-secret" not in repr(settings)
+    for secret in ("EAAG-secret", "app-secret-value", "verify-token-value"):
+        assert secret not in repr(settings)
 
 
 @pytest.mark.parametrize(
@@ -162,6 +181,16 @@ def test_whatsapp_configured(required, monkeypatch):
         ({"WHATSAPP_ACCESS_TOKEN": "EAAG-secret"}, "WHATSAPP_PHONE_NUMBER_ID"),
         ({"WHATSAPP_PHONE_NUMBER_ID": "1065"}, "WHATSAPP_ACCESS_TOKEN"),
         ({"WHATSAPP_BUSINESS_ACCOUNT_ID": "2001"}, "WHATSAPP_ACCESS_TOKEN"),
+        ({"WHATSAPP_VERIFY_TOKEN": "v"}, "WHATSAPP_APP_SECRET"),
+        # Sending set up without the webhook: messages would never arrive.
+        (
+            {"WHATSAPP_ACCESS_TOKEN": "EAAG-secret", "WHATSAPP_PHONE_NUMBER_ID": "1065"},
+            "WHATSAPP_APP_SECRET",
+        ),
+        (
+            {k: v for k, v in WHATSAPP.items() if k != "WHATSAPP_VERIFY_TOKEN"},
+            "WHATSAPP_VERIFY_TOKEN",
+        ),
     ],
 )
 def test_half_a_whatsapp_configuration_is_refused(required, monkeypatch, present, missing):
@@ -172,7 +201,8 @@ def test_half_a_whatsapp_configuration_is_refused(required, monkeypatch, present
         get_settings()
 
     assert missing in str(raised.value)
-    assert "EAAG-secret" not in str(raised.value)
+    for secret in ("EAAG-secret", "app-secret-value"):
+        assert secret not in str(raised.value)
 
 
 @pytest.mark.parametrize("version", ["23.0", "v23", "latest", "v23.0/x"])

@@ -104,7 +104,14 @@ def serve_env(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
     monkeypatch.setenv("SESSION_SECRET", "secret")
     monkeypatch.setenv("DRAFTER", "fake")
-    for name in ("ACCESS_TOKEN", "PHONE_NUMBER_ID", "BUSINESS_ACCOUNT_ID", "GRAPH_VERSION"):
+    for name in (
+        "ACCESS_TOKEN",
+        "PHONE_NUMBER_ID",
+        "BUSINESS_ACCOUNT_ID",
+        "GRAPH_VERSION",
+        "APP_SECRET",
+        "VERIFY_TOKEN",
+    ):
         monkeypatch.delenv(f"WHATSAPP_{name}", raising=False)
     calls = []
     monkeypatch.setattr(
@@ -177,6 +184,8 @@ def test_serve_with_whatsapp_settings_registers_the_cloud_channel(serve_env, mon
     _, calls = serve_env
     monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret")
     monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "1065")
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", "app-secret-value")
+    monkeypatch.setenv("WHATSAPP_VERIFY_TOKEN", "verify-token-value")
 
     result = CliRunner().invoke(app, ["serve"])
 

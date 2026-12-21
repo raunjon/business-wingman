@@ -77,8 +77,7 @@ token, the request body or the lead's text.
 With all unset, Wingman runs simulator only, as today. Setting any of them requires the token
 and the phone number ID; half a configuration fails settings validation, and `wingman serve`
 prints the sentence and exits 1. The business account ID isn't needed to send; it is read now
-for setup checks and templates later. BW-30 adds `WHATSAPP_APP_SECRET` and
-`WHATSAPP_VERIFY_TOKEN` to the same group.
+for setup checks and templates later. BW-30 adds `WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN` and makes all four (token, phone number ID, app secret, verify token) required together, so a number can't be set up to send with no way to receive.
 
 `build_deps` registers `whatsapp_cloud` next to `simulator` when configured.
 
