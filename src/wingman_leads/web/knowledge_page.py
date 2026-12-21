@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 
 from wingman_leads.knowledge import forms
@@ -143,7 +144,9 @@ async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
 
     if not forms.check(spec, rows, doc):
         return _render_form(request, spec, rows, opened, status_code=422)
-    result = holder.save(file, forms.write(spec, rows, doc, holder.current.settings.zone), opened)
+    content = forms.write(spec, rows, doc, holder.current.settings.zone)
+    # The save may fetch the offerings (offerings_url) under a lock: keep it off the event loop.
+    result = await run_in_threadpool(holder.save, file, content, opened)
     if result.ok:
         return RedirectResponse(
             f"/knowledge/form?file={file}&saved={result.version}", status_code=303

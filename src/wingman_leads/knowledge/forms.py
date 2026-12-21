@@ -17,10 +17,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from typing import Any, Literal
 
+import yaml
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.error import YAMLError
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from wingman_leads.knowledge.models import BusinessSettings, Category, Faq, Offering
 
@@ -348,4 +350,18 @@ def _update(spec: FormSpec, entry: CommentedMap, row: Row, zone: tzinfo | None) 
             continue
         if _as_text(f, old, zone) == _as_text(f, new, zone) and f.name in entry:
             continue  # unchanged: keep the original scalar, its quoting and comment
-        entry[f.name] = new
+        entry[f.name] = _as_loaded(f, new)
+
+
+def _as_loaded(f: Field, value: Any) -> Any:
+    """Quote text the loader (PyYAML, YAML 1.1) would otherwise read as something else: `Yes` and
+    `No` are booleans there, `1500` a number. Dates stay plain, since the model reads either."""
+    if not isinstance(value, str) or f.kind == "datetime":
+        return value
+    try:
+        loaded = yaml.safe_load(value)
+    except yaml.YAMLError:
+        loaded = None
+    if loaded == value and "\n" not in value:
+        return value
+    return DoubleQuotedScalarString(value)

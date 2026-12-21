@@ -294,3 +294,21 @@ def test_the_offerings_url_field_allows_http_for_localhost_like_the_model(world)
     offerings = world.client.get("/knowledge/form?file=offerings.yaml").text
     link = re.search(r'<input id="f0-payment_link"[^>]*>', offerings).group(0)
     assert 'pattern="https://.+"' in link
+
+
+@pytest.mark.parametrize("answer", ["Yes", "No", "1500", "null", "on"])
+def test_an_answer_yaml_would_read_as_another_type_is_saved_as_text(world, folder, answer):
+    fields = _form(world.client.get("/knowledge/form?file=faqs.yaml").text)
+    fields = _form(_post(world, "faqs.yaml", fields, action="add").text)
+    fields = _set(fields, "f-8-question", "Is it on?")
+    fields = _set(fields, "f-8-answer", answer)
+
+    assert _post(world, "faqs.yaml", fields).status_code == 303
+    assert world.holder.current.faqs[-1].answer == answer
+
+
+def test_a_multi_line_answer_round_trips(world):
+    fields = _form(world.client.get("/knowledge/form?file=faqs.yaml").text)
+    text = "First line.\nSecond: with a colon."
+    assert _post(world, "faqs.yaml", _set(fields, "f-0-answer", text)).status_code == 303
+    assert world.holder.current.faqs[0].answer == text
