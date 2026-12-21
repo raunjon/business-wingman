@@ -13,7 +13,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.prompt import PROMPT_VERSION
@@ -212,12 +212,17 @@ def needs_answer_again(
         .execution_options(synchronize_session=False)
     )
     session.refresh(lead)
+    # Later by send time, not by id: the business's system may record an older reply after
+    # this one (`record_outbound`). The id only breaks a tie between equal times.
     answered_since = session.scalar(
         select(
             exists().where(
                 Message.lead_id == lead.id,
                 Message.direction == "out",
-                Message.id > message.id,
+                or_(
+                    Message.created_at > message.created_at,
+                    and_(Message.created_at == message.created_at, Message.id > message.id),
+                ),
                 or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
             )
         )
