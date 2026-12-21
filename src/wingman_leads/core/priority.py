@@ -10,16 +10,29 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 
+from wingman_leads.checks.run import (
+    DATE_MISMATCH,
+    PRICE_MISMATCH,
+    SENSITIVE_CATEGORY,
+    TIME_MISMATCH,
+    UNKNOWN_CATEGORY,
+    UNKNOWN_CITATION,
+    UNKNOWN_PHONE,
+    UNKNOWN_URL,
+)
 from wingman_leads.core.messaging import REPLY_WINDOW
-from wingman_leads.core.views import ChatSummary
+from wingman_leads.core.views import ChatSummary, PriorityRules
 from wingman_leads.knowledge.models import Knowledge
 
 Level = Literal["high", "normal", "low"]
 _RANK: dict[str, int] = {"high": 0, "normal": 1, "low": 2}
 
-# Check failures that only send a draft to a person; any other failure means the draft may state
-# something wrong.
-ROUTING_CODES = frozenset({"unknown_category", "sensitive_category"})
+# Check failures that only send a draft to a person.
+ROUTING_CODES = frozenset({UNKNOWN_CATEGORY, SENSITIVE_CATEGORY})
+# Check failures that mean the draft may state something wrong: every other code the checks give.
+ALERT_CODES = frozenset(
+    {UNKNOWN_CITATION, PRICE_MISMATCH, DATE_MISMATCH, TIME_MISMATCH, UNKNOWN_URL, UNKNOWN_PHONE}
+)
 
 
 @dataclass(frozen=True)
@@ -51,7 +64,7 @@ def chat_priority(chat: ChatSummary, *, k: Knowledge, now: datetime) -> Priority
 
     draft = chat.pending_draft
     if draft is not None:
-        if any(f.get("code") not in ROUTING_CODES for f in draft.check_failures):
+        if any(f.get("code") in ALERT_CODES for f in draft.check_failures):
             reasons.append("The draft failed a fact check")
         if any(_sensitive(k, c) for c in draft.categories):
             reasons.append("It's about a sensitive topic")
@@ -68,6 +81,17 @@ def chat_priority(chat: ChatSummary, *, k: Knowledge, now: datetime) -> Priority
             reasons.append(f"Waiting {duration(waited)}")
 
     return Priority("high" if reasons else "normal", reasons)
+
+
+def rules(k: Knowledge, now: datetime) -> PriorityRules:
+    """The same rules, for filtering by priority in the database (`all_chats`)."""
+    return PriorityRules(
+        now=now,
+        window_warning_hours=k.settings.priority.window_warning_hours,
+        slow_minutes=k.settings.priority.slow_minutes,
+        sensitive=frozenset(c.id for c in k.categories if c.sensitive),
+        alert_codes=ALERT_CODES,
+    )
 
 
 def _sensitive(k: Knowledge, category_id: str) -> bool:
