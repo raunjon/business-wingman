@@ -12,11 +12,12 @@ from sqlalchemy import select
 
 from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.assistant.schema import DraftResult
+from wingman_leads.channels.base import ChannelError
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import process_due
 from wingman_leads.db.base import Base, make_engine, make_session_factory
-from wingman_leads.db.models import Draft, Message
+from wingman_leads.db.models import CategorySetting, Draft, Message
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.notify.base import NullNotifier
 from wingman_leads.settings import Settings
@@ -32,8 +33,12 @@ REPLY = "The Saturday Mixer is ₹1500, one drink included."
 class RecordingChannel(SimulatorChannel):
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
+        # Set to a `ChannelError` reason to make every send fail with it.
+        self.fail_with: str | None = None
 
     def send_text(self, to: str, text: str) -> str:
+        if self.fail_with is not None:
+            raise ChannelError(self.fail_with)
         self.sent.append((to, text))
         return super().send_text(to, text)
 
@@ -114,6 +119,13 @@ class World:
             )
             session.commit()
             return r.lead_id
+
+    def set_auto(self, *category_ids: str) -> None:
+        """Let the worker send drafts in these categories without the owner."""
+        with self.factory() as session:
+            for category_id in category_ids:
+                session.add(CategorySetting(category_id=category_id, mode="auto"))
+            session.commit()
 
     def queue_drafts(self, *results) -> None:
         """What the app's drafter returns next, in order."""

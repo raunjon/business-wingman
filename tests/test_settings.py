@@ -20,6 +20,10 @@ def isolated_env(monkeypatch, tmp_path):
         "KNOWLEDGE_DIR",
         "AUTO_READY_MIN_DECIDED",
         "AUTO_READY_MIN_UNEDITED_RATE",
+        "WHATSAPP_ACCESS_TOKEN",
+        "WHATSAPP_PHONE_NUMBER_ID",
+        "WHATSAPP_BUSINESS_ACCOUNT_ID",
+        "WHATSAPP_GRAPH_VERSION",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -113,3 +117,67 @@ def test_anthropic_key_from_dot_env_reaches_the_claude_client(tmp_path, monkeypa
     deps = build_deps(get_settings())
 
     assert deps.drafter._client.api_key == "sk-from-dotenv"
+
+
+@pytest.fixture
+def required(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
+    monkeypatch.setenv("SESSION_SECRET", "s")
+
+
+def test_whatsapp_unset_means_simulator_only(required):
+    settings = get_settings()
+
+    assert not settings.whatsapp_configured
+    assert settings.whatsapp_access_token is None
+    assert settings.whatsapp_graph_version == "v23.0"
+
+
+def test_whatsapp_blank_values_count_as_unset(required, monkeypatch):
+    for name in ("ACCESS_TOKEN", "PHONE_NUMBER_ID", "BUSINESS_ACCOUNT_ID"):
+        monkeypatch.setenv(f"WHATSAPP_{name}", "  ")
+
+    settings = get_settings()
+
+    assert not settings.whatsapp_configured
+    assert settings.whatsapp_phone_number_id is None
+
+
+def test_whatsapp_configured(required, monkeypatch):
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret")
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "1065")
+    monkeypatch.setenv("WHATSAPP_GRAPH_VERSION", "v24.0")
+
+    settings = get_settings()
+
+    assert settings.whatsapp_configured
+    assert settings.whatsapp_access_token.get_secret_value() == "EAAG-secret"
+    assert settings.whatsapp_graph_version == "v24.0"
+    assert "EAAG-secret" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("present", "missing"),
+    [
+        ({"WHATSAPP_ACCESS_TOKEN": "EAAG-secret"}, "WHATSAPP_PHONE_NUMBER_ID"),
+        ({"WHATSAPP_PHONE_NUMBER_ID": "1065"}, "WHATSAPP_ACCESS_TOKEN"),
+        ({"WHATSAPP_BUSINESS_ACCOUNT_ID": "2001"}, "WHATSAPP_ACCESS_TOKEN"),
+    ],
+)
+def test_half_a_whatsapp_configuration_is_refused(required, monkeypatch, present, missing):
+    for name, value in present.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError) as raised:
+        get_settings()
+
+    assert missing in str(raised.value)
+    assert "EAAG-secret" not in str(raised.value)
+
+
+@pytest.mark.parametrize("version", ["23.0", "v23", "latest", "v23.0/x"])
+def test_whatsapp_graph_version_must_look_like_one(required, monkeypatch, version):
+    monkeypatch.setenv("WHATSAPP_GRAPH_VERSION", version)
+
+    with pytest.raises(ValidationError):
+        get_settings()

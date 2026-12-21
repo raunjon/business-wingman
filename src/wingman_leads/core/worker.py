@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.assistant.drafter import Drafter
 from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
+from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
@@ -49,6 +50,13 @@ HISTORY_MESSAGES = 20
 NON_TEXT = "non-text message"
 DRAFTING_FAILED = "drafting failed"
 SENDING_FAILED = "sending failed"
+SENDING_UNCLEAR = "sending failed; it may have reached the lead"
+AUTO_SEND_FAILED = "Wingman tried to send this reply automatically."
+# Not a channel's own refusal, so it may have failed after the message left (say, while storing it).
+_SEND_BROKE = (
+    "Sending failed for a reason Wingman doesn't recognise, so it can't tell whether the message "
+    "was sent. The details are in the server log; check with the lead before sending it again."
+)
 NOTIFY_TITLE = "Wingman: a reply needs you"
 
 
@@ -330,9 +338,13 @@ def _publish(
                     now=now,
                     draft_id=draft.id,
                 )
-        except Exception:
+        except Exception as error:
             log.exception("automatic send failed for draft %d; queued for the owner", draft.id)
-            route = Route(auto=False, reasons=[SENDING_FAILED])
+            unknown = isinstance(error, ChannelError) and error.reason in UNKNOWN_OUTCOMES
+            route = Route(auto=False, reasons=[SENDING_UNCLEAR if unknown else SENDING_FAILED])
+            # Saved so the lead page says it, above all that the reply may have arrived anyway.
+            detail = str(error) if isinstance(error, ChannelError) else _SEND_BROKE
+            draft.send_error = f"{AUTO_SEND_FAILED} {detail}"
         else:
             draft.status = "auto_sent"
             draft.decided_at = now

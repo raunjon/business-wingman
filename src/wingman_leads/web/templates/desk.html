@@ -48,6 +48,7 @@
 
   <div class="reply-area">
     {% if draft %}
+    {% if draft.send_error %}<p class="banner banner-error" role="alert">{{ draft.send_error }}</p>{% endif %}
     {% if draft.notes %}
     <ul class="note">{% for n in draft.notes %}<li><strong>Needs you:</strong> {{ n }}</li>{% endfor %}</ul>
     {% endif %}

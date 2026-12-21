@@ -368,6 +368,7 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .banner-error { color: var(--alert); background: var(--alert-soft); border-color: transparent; }
 
 .reply-area { padding: 0 1.1rem 1.1rem; }
+.reply-area .banner { margin: 0 0 0.5rem; }
 .note {
   list-style: none;
   margin: 0 0 0.5rem;

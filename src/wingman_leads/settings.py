@@ -1,14 +1,19 @@
 """Runtime settings, read from the environment and an optional `.env` file."""
 
+import re
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from wingman_leads.assistant.models import SUPPORTED_MODELS, Effort, supported_model
+from wingman_leads.channels.whatsapp_cloud import DEFAULT_GRAPH_VERSION
 
-_ENV = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+# Errors never repeat the values given: they can be secrets (a token next to a missing setting).
+_ENV = SettingsConfigDict(
+    env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+)
 
 
 class DatabaseSettings(BaseSettings):
@@ -59,6 +64,60 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     # the owner, and at least this share of them sent unedited.
     auto_ready_min_decided: int = Field(default=20, ge=1)
     auto_ready_min_unedited_rate: float = Field(default=0.9, ge=0, le=1)
+
+    # WhatsApp Cloud API. All unset: simulator only. The token is a permanent system-user token;
+    # the business account id isn't needed to send, but belongs to the same configuration.
+    whatsapp_access_token: SecretStr | None = None
+    whatsapp_phone_number_id: str | None = None
+    whatsapp_business_account_id: str | None = None
+    whatsapp_graph_version: str = DEFAULT_GRAPH_VERSION
+
+    @field_validator(
+        "whatsapp_access_token",
+        "whatsapp_phone_number_id",
+        "whatsapp_business_account_id",
+        mode="before",
+    )
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
+    @field_validator("whatsapp_graph_version")
+    @classmethod
+    def _graph_version(cls, value: str) -> str:
+        if not re.fullmatch(r"v\d+\.\d+", value):
+            raise ValueError(f"'{value}' is not a Graph API version; use one like v23.0")
+        return value
+
+    @model_validator(mode="after")
+    def _whole_whatsapp_configuration(self) -> Self:
+        given = {
+            "WHATSAPP_ACCESS_TOKEN": self.whatsapp_access_token,
+            "WHATSAPP_PHONE_NUMBER_ID": self.whatsapp_phone_number_id,
+            "WHATSAPP_BUSINESS_ACCOUNT_ID": self.whatsapp_business_account_id,
+        }
+        if not any(value is not None for value in given.values()):
+            return self
+        missing = [
+            name
+            for name in ("WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID")
+            if given[name] is None
+        ]
+        if missing:
+            set_names = ", ".join(name for name, value in given.items() if value is not None)
+            raise ValueError(
+                f"WhatsApp is half configured: {set_names} is set but {' and '.join(missing)} "
+                "is not. Set both WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID to send "
+                "through WhatsApp, or leave all WHATSAPP_ settings empty to use the simulator only."
+            )
+        return self
+
+    @property
+    def whatsapp_configured(self) -> bool:
+        return self.whatsapp_access_token is not None and self.whatsapp_phone_number_id is not None
 
     @field_validator("wingman_model")
     @classmethod

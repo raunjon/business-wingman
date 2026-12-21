@@ -9,6 +9,7 @@ from sqlalchemy.exc import OperationalError
 from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftResult
+from wingman_leads.channels.base import ChannelError
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core import worker
 from wingman_leads.core.actions import handled_outside, reply_myself
@@ -540,6 +541,46 @@ def test_failed_automatic_send_queues_for_owner(session, k, notifier, now):
     lead = session.get(Lead, first.lead_id)
     assert lead.resolved_up_to_message_id is None
     assert lead.draft_due_at is None and lead.draft_claimed_at is None
+
+
+@pytest.mark.parametrize("reason", ["cannot_receive", "timeout", "unclear", "token"])
+def test_automatic_send_refused_by_whatsapp_queues_for_owner(session, k, notifier, now, reason):
+    class RefusingChannel(SimulatorChannel):
+        def send_text(self, to: str, text: str) -> str:
+            raise ChannelError(reason)
+
+    core = MessagingCore({"simulator": RefusingChannel()}, lambda: DEBOUNCE)
+    inbound(core, session, now)
+    set_auto(session, "price")
+
+    run(session, k, FakeDrafter([clean()]), core, notifier, due(now))
+
+    [draft] = drafts(session)
+    assert draft.status == "pending"
+    assert outbound(session) == []
+    # The owner sees why on the lead page, including whether it may have arrived anyway.
+    assert draft.send_error.startswith("Wingman tried to send this reply automatically.")
+    assert ChannelError(reason).args[0] in draft.send_error
+    unknown = reason in ("timeout", "unclear")
+    assert notifier.sent[0][1] == (
+        "sending failed; it may have reached the lead" if unknown else "sending failed"
+    )
+
+
+def test_failed_automatic_send_for_another_reason_is_saved_on_the_draft(session, k, notifier, now):
+    class BrokenChannel(SimulatorChannel):
+        def send_text(self, to: str, text: str) -> str:
+            raise RuntimeError("bug")
+
+    core = MessagingCore({"simulator": BrokenChannel()}, lambda: DEBOUNCE)
+    inbound(core, session, now)
+    set_auto(session, "price")
+
+    run(session, k, FakeDrafter([clean()]), core, notifier, due(now))
+
+    [draft] = drafts(session)
+    assert draft.send_error.startswith("Wingman tried to send this reply automatically.")
+    assert "bug" not in draft.send_error
 
 
 def test_late_older_inbound_during_drafting_is_still_answered(session, k, core, notifier, now):

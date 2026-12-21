@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.models import model_label
+from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.core.views import lead_view, pending_queue
@@ -38,6 +39,8 @@ ERRORS = {
         "day old). Only an approved template can reach them now."
     ),
     "empty": "Nothing was sent: the reply is empty. Write something first.",
+    # A channel (WhatsApp) refused or failed the send: `send_<reason>`.
+    **{f"send_{reason}": sentence for reason, sentence in SEND_FAILURES.items()},
 }
 
 _NOT_TEXT = "(not text: a photo, voice note or file)"
@@ -158,6 +161,9 @@ def send_draft(
             return _refused(lead_id, code)
         except WindowClosed:
             return _refused(lead_id, "window_closed")
+        except ChannelError as failed:
+            # The draft stays pending; the page comes back with what the owner meant to send.
+            return _send_failed(request, lead_id, failed, final_text)
         except ValueError:
             return _refused(lead_id, "empty")
     return RedirectResponse("/", status_code=303)
@@ -175,6 +181,8 @@ def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> 
             actions.reply_myself(session, lead_id, text.strip(), core=deps.core, now=deps.clock())
         except WindowClosed:
             return _refused(lead_id, "window_closed")
+        except ChannelError as failed:
+            return _send_failed(request, lead_id, failed, text)
     return RedirectResponse("/", status_code=303)
 
 
@@ -190,6 +198,21 @@ def handled(request: Request, lead_id: int) -> Response:
 def _require_lead(session: Session, lead_id: int) -> None:
     if session.get(Lead, lead_id) is None:
         raise HTTPException(404, "No such lead")
+
+
+def _send_failed(
+    request: Request, lead_id: int, failed: ChannelError, text: str | None
+) -> Response:
+    """The lead page again, with why the channel didn't send and the owner's words kept in the
+    box (`None` keeps the draft's own text). Not a redirect, which would lose those words."""
+    return _desk(
+        request,
+        lead_id,
+        mode="lead",
+        error=f"send_{failed.reason}",
+        composer_text=text,
+        status_code=502,
+    )
 
 
 def _refused(lead_id: int, code: str) -> Response:
@@ -215,6 +238,9 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
         "reply": draft.reply,
         "needs_human_reason": draft.needs_human_reason,
         "error": draft.error,
+        # A failed automatic send: shown beside the reply box at every width, since the lead
+        # may already have this reply.
+        "send_error": draft.send_error,
         **_notes_and_alerts(draft),
         "citations": [_citation(c, k) for c in draft.citations],
         # "none" marks a draft held for a person without calling a model (a photo, say).
