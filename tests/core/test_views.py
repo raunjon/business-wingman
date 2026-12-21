@@ -141,3 +141,19 @@ def test_all_chats_newest_activity_first_with_counts_and_status(session, now):
     assert by_id["quiet"].last_message is None
     assert by_id["quiet"].message_count == 0
     assert by_id["quiet"].unanswered is False
+
+
+def test_all_chats_goes_by_message_time_not_arrival_order(session, now):
+    # WhatsApp can deliver an older message late: it gets a higher id but keeps its own time.
+    late = make_lead(session, "late", now)
+    make_message(session, late, "in", "Newest", now + timedelta(minutes=10), "lead")
+    make_message(session, late, "in", "Delivered late", now + timedelta(minutes=1), "lead")
+    other = make_lead(session, "other", now)
+    make_message(session, other, "in", "Hello", now + timedelta(minutes=5), "lead")
+    session.commit()
+
+    chats = all_chats(session)
+
+    assert [c.lead.external_id for c in chats] == ["late", "other"]
+    assert chats[0].last_message.body == "Newest"
+    assert chats[0].message_count == 2

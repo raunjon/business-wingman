@@ -43,17 +43,30 @@ def all_chats(session: Session) -> list[ChatSummary]:
     counts = (
         select(
             Message.lead_id,
-            func.max(Message.id).label("last_id"),
             func.count().label("n"),
+            # Resolution goes by id (see `Lead.resolved_up_to_message_id`), so this does too.
             func.max(Message.id).filter(Message.direction == "in").label("last_in_id"),
         )
         .group_by(Message.lead_id)
         .subquery()
     )
+    # The newest message by its own time: a late-delivered older message gets a higher id.
+    ranked = select(
+        Message.id,
+        Message.lead_id,
+        func.row_number()
+        .over(
+            partition_by=Message.lead_id,
+            order_by=(Message.created_at.desc(), Message.id.desc()),
+        )
+        .label("rank"),
+    ).subquery()
+    newest = select(ranked.c.id, ranked.c.lead_id).where(ranked.c.rank == 1).subquery()
     rows = session.execute(
         select(Lead, Message, counts.c.n, counts.c.last_in_id)
         .outerjoin(counts, counts.c.lead_id == Lead.id)
-        .outerjoin(Message, Message.id == counts.c.last_id)
+        .outerjoin(newest, newest.c.lead_id == Lead.id)
+        .outerjoin(Message, Message.id == newest.c.id)
     ).all()
     waiting = set(session.scalars(select(Draft.lead_id).where(Draft.status == "pending")))
     chats = [
