@@ -36,6 +36,7 @@ from pydantic import (
     field_validator,
 )
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -285,6 +286,23 @@ def _store(
     except ApiError:
         session.rollback()
         raise
+    except IntegrityError:
+        session.rollback()
+        # A concurrent request for another lead stored this id first (each held its own lead's
+        # lock, so both passed the checks): the unique (channel, external_id) refused this one.
+        stored = session.execute(
+            select(Message.direction, Lead.external_id)
+            .join(Lead, Lead.id == Message.lead_id)
+            .where(Message.channel == CHANNEL, Message.external_id == external_message_id)
+        ).first()
+        if stored is not None and (
+            stored.direction != direction or stored.external_id != external_lead_id
+        ):
+            raise _conflict() from None
+        log.error("API: storing failed (IntegrityError)")
+        raise ApiError(
+            500, "storage_failed", "Wingman couldn't store this message. Try again."
+        ) from None
     except Exception as error:
         session.rollback()
         # Only the type: a database error's text can carry the message being stored.

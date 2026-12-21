@@ -368,3 +368,28 @@ def test_record_outbound_never_resolves_a_later_message_that_arrived_first(core,
     # Nothing can be marked answered without also covering the unanswered 10:02 message.
     assert lead.resolved_up_to_message_id is None
     assert lead.draft_due_at == due
+
+
+def test_record_outbound_answers_a_late_message_once_the_later_one_is_answered(core, session, now):
+    # The 10:02 message arrived first and is already answered; the 10:00 one arrives late.
+    later = receive(core, session, now + timedelta(minutes=2), message_id="m-later")
+    lead = session.get(Lead, later.lead_id)
+    lead.resolved_up_to_message_id = later.message_id
+    earlier = receive(core, session, now, message_id="m-earlier")
+    draft = Draft(
+        lead_id=lead.id,
+        status="pending",
+        reply="Yes",
+        model="claude-opus-5-5",
+        prompt_version="p1",
+        knowledge_version="k1",
+        covers_up_to_message_id=earlier.message_id,
+    )
+    session.add(draft)
+    session.flush()
+
+    record(core, session, now + timedelta(minutes=1))
+
+    assert lead.resolved_up_to_message_id == earlier.message_id
+    assert draft.status == "replied_by_owner"
+    assert lead.draft_due_at is None

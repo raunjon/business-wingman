@@ -177,12 +177,15 @@ class MessagingCore:
 
         # The watermark goes by message id ("every inbound id up to here is answered"), but ids
         # follow arrival, not sending: a message sent after this one can have arrived first, with
-        # a lower id. So stop just below the first message the lead sent after this one.
+        # a lower id. So stop just below the first unanswered message the lead sent after this
+        # one (one already answered, below the watermark, needs nothing and blocks nothing).
+        watermark = lead.resolved_up_to_message_id
         first_after = session.scalar(
             select(func.min(Message.id)).where(
                 Message.lead_id == lead.id,
                 Message.direction == "in",
                 Message.created_at > sent_at,
+                *([Message.id > watermark] if watermark is not None else []),
             )
         )
         answered = session.scalar(

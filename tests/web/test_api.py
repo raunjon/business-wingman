@@ -313,6 +313,35 @@ def test_a_conflict_stored_concurrently_is_still_refused(world):
     assert count(world, Message) == 0
 
 
+def test_an_id_taken_concurrently_by_another_lead_is_a_conflict_not_a_failure(world):
+    """Two requests for different leads pass every check; the database's unique id refuses
+    the second."""
+    from sqlalchemy.exc import IntegrityError
+
+    from wingman_leads.web.api import ApiError, _store
+
+    with world.factory() as other:
+        world.core.receive_inbound(
+            other,
+            channel="relay",
+            external_lead_id="someone-else",
+            external_message_id="wamid.race",
+            kind="text",
+            body="Hi",
+            received_at=START,
+        )
+        other.commit()
+
+    def refused_store():
+        raise IntegrityError("INSERT INTO messages", {}, Exception("unique"))
+
+    with world.factory() as session, pytest.raises(ApiError) as caught:
+        _store(session, "in", PHONE, "wamid.race", refused_store)
+
+    assert caught.value.status == 409
+    assert caught.value.code == "message_id_conflict"
+
+
 # ---------------------------------------------------------------- outbound
 
 
