@@ -84,6 +84,8 @@ class ChatFilter:
     channel: str | None = None
     # Part of the name, phone number or any message, ignoring case.
     q: str | None = None
+    # Only leads first seen at or after this time.
+    created_since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -108,12 +110,14 @@ def all_chats(
     rules: PriorityRules | None = None,
     page: int | None = None,
     per_page: int = PER_PAGE,
+    order: Literal["activity", "urgent"] = "activity",
 ) -> list[ChatSummary]:
     """Every lead's chat (or only `lead_ids`', or those matching `filters`), the most recent
     activity first (a lead without messages by when it was created). With `page` (from 1), only
     that page of `per_page` rows. Filtering and paging happen in the database, in one query.
 
-    A `priority` filter needs `rules`."""
+    `order="urgent"` puts the chat whose reply window closes soonest first, then the one that
+    has waited longest. A `priority` filter needs `rules`."""
     parts = _ChatParts()
     query = parts.where(
         select(
@@ -129,10 +133,20 @@ def all_chats(
         lead_ids,
         filters,
         rules,
-    ).order_by(
-        func.coalesce(parts.last.created_at, Lead.created_at).desc(),
-        Lead.id.desc(),
     )
+    if order == "urgent":
+        query = query.order_by(
+            Lead.last_inbound_at.is_(None),
+            Lead.last_inbound_at,
+            parts.counts.c.waiting_since.is_(None),
+            parts.counts.c.waiting_since,
+            Lead.id,
+        )
+    else:
+        query = query.order_by(
+            func.coalesce(parts.last.created_at, Lead.created_at).desc(),
+            Lead.id.desc(),
+        )
     if page is not None:
         query = query.limit(per_page).offset((max(page, 1) - 1) * per_page)
     chats = []
@@ -273,6 +287,8 @@ class _ChatParts:
             query = query.where(_holds(self.newest_draft.c.categories, filters.category))
         if filters.channel is not None:
             query = query.where(Lead.channel == filters.channel)
+        if filters.created_since is not None:
+            query = query.where(Lead.created_at >= filters.created_since)
         if filters.q:
             q = filters.q.strip()
             in_messages = select(Message.lead_id).where(_finds(Message.body, q))

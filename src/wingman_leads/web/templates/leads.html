@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_priority.html" import marker %}
+{% from "_chat_row.html" import chat_row %}
 {% block title %}Leads · Wingman{% endblock %}
 {% block content %}
 <h1>Leads <span class="muted">{{ total }}</span></h1>
@@ -52,23 +52,7 @@
 {% if chats %}
 <ul class="leads chats" hx-boost="true">
   {% for c in chats %}
-  <li>
-    <a href="/leads/{{ c.lead_id }}" class="lead-item">
-      <span class="lead-row"><strong>{{ c.name }}</strong><span class="muted small">{{ c.at }}</span></span>
-      <span class="lead-preview">{{ c.preview }}</span>
-      <span class="lead-row small">
-        <span class="chat-status chat-{{ c.status }}">{{ c.status_label }}</span>
-        <span class="muted">{{ c.channel }} · {{ c.messages }} message{{ "" if c.messages == 1 else "s" }}</span>
-      </span>
-      <span class="lead-tags">
-        {%- for t in c.categories %}
-        <span class="pill{% if t.sensitive %} pill-sensitive{% endif %}{% if t.removed %} pill-removed{% endif %}">{% if t.sensitive %}<span aria-hidden="true">⚑ </span>{% endif %}{{ t.label }}{% if t.sensitive %}<span class="visually-hidden"> (sensitive)</span>{% endif %}</span>
-        {%- endfor %}
-        {%- if c.not_sorted %}<span class="muted small">{{ c.not_sorted }}</span>{% endif %}
-      </span>
-      {{ marker(c.priority) }}
-    </a>
-  </li>
+  {{ chat_row(c) }}
   {% endfor %}
 </ul>
 {% if prev_url or next_url %}

@@ -513,3 +513,25 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   border: 1px solid var(--line); border-radius: 999px; text-decoration: none;
 }
 .pager { display: flex; justify-content: space-between; align-items: center; margin: 1rem 0; }
+
+/* Overview: counts as tiles, then short lists. Two tiles a row on phones. */
+.tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem; list-style: none; padding: 0; margin: 0 0 1.25rem; }
+@media (min-width: 48rem) { .tiles { grid-template-columns: repeat(5, 1fr); } }
+.tile {
+  display: grid; gap: 0.15rem; padding: 0.75rem; text-decoration: none; color: var(--ink);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+}
+.tile:hover { border-color: var(--primary); }
+.tile-count { font-size: 1.6rem; font-weight: 800; line-height: 1.1; }
+.tile-label { font-size: 0.85rem; color: var(--muted); }
+.overview-section { margin: 0 0 1.5rem; }
+.overview-section h2 { font-size: 1.05rem; margin: 0 0 0.5rem; }
+.category-counts { list-style: none; padding: 0; margin: 0; }
+.category-counts a {
+  display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.25rem;
+  color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line);
+}
+.category-counts .category-row {
+  display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.25rem;
+  color: var(--muted); border-bottom: 1px dashed var(--line);
+}
