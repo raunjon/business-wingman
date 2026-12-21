@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import Select, Text, and_, case, cast, func, or_, select, type_coerce
+from sqlalchemy import Integer, Select, Text, and_, case, cast, func, or_, select, type_coerce
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql.functions import FunctionElement
 
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore
 from wingman_leads.db.base import UTCDateTime
@@ -256,11 +258,7 @@ class _ChatParts:
                 raise ValueError("a priority filter needs the priority rules")
             query = query.where(self._priority(filters.priority, is_open, rules))
         if filters.category is not None:
-            query = query.where(
-                cast(self.newest_draft.c.categories, Text).contains(
-                    _json_string(filters.category), autoescape=True
-                )
-            )
+            query = query.where(_holds(self.newest_draft.c.categories, filters.category))
         if filters.channel is not None:
             query = query.where(Lead.channel == filters.channel)
         if filters.q:
@@ -281,16 +279,11 @@ class _ChatParts:
         window_open = and_(
             Lead.last_inbound_at.is_not(None), Lead.last_inbound_at >= now - REPLY_WINDOW
         )
-        draft_text = cast(self.pending.check_failures, Text)
-        categories_text = cast(self.pending.categories, Text)
         reasons = [
             Lead.last_inbound_at
             <= now - REPLY_WINDOW + timedelta(hours=rules.window_warning_hours),
-            *(
-                draft_text.contains(_json_string(code), autoescape=True)
-                for code in rules.alert_codes
-            ),
-            *(categories_text.contains(_json_string(c), autoescape=True) for c in rules.sensitive),
+            *(_holds(self.pending.check_failures, code) for code in rules.alert_codes),
+            *(_holds(self.pending.categories, c) for c in rules.sensitive),
             self.pending.needs_human.is_(True),
             self.reply.delivery_status == "failed",
             func.coalesce(self.pending.send_error, "") != "",
@@ -305,9 +298,28 @@ class _ChatParts:
         return and_(is_open, window_open, urgent.is_(False))
 
 
-def _json_string(value: str) -> str:
-    """`value` as it appears in a stored JSON list: a quoted string, matched whole."""
-    return json.dumps(value)
+def _holds(column, value: str):
+    """Whether a stored JSON column holds `value` as a whole string (`"price"`, quotes
+    included), compared exactly: case matters and nothing is a wildcard. Plain text search on
+    the stored JSON, so it works the same on SQLite and Postgres."""
+    return _Position(cast(column, Text), json.dumps(value)) > 0
+
+
+class _Position(FunctionElement):
+    """Where `needle` starts in `text` (1-based; 0 when absent), case-sensitively."""
+
+    type = Integer()
+    inherit_cache = True
+
+
+@compiles(_Position)
+def _position_sqlite(element, compiler, **kw):
+    return f"instr({compiler.process(element.clauses, **kw)})"
+
+
+@compiles(_Position, "postgresql")
+def _position_postgres(element, compiler, **kw):
+    return f"strpos({compiler.process(element.clauses, **kw)})"
 
 
 def _newest_drafts():

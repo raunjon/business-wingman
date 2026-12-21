@@ -85,6 +85,19 @@ def test_category_matches_whole_ids_only(session, chats):
     assert all_chats(session, filters=ChatFilter(category="date%")) == []
 
 
+def test_category_ids_keep_their_case(session, chats, now):
+    # Ids differ only in case: "Safety" is not the sensitive "safety".
+    lead = make_lead(session, "+91-g", now - timedelta(minutes=5))
+    lead.display_name = "g"
+    q = make_message(session, lead, "in", "?", now - timedelta(minutes=5), "lead")
+    make_draft(session, lead, q.created_at, covers=q.id).categories = ["Safety"]
+    session.commit()
+
+    assert names(all_chats(session, filters=ChatFilter(category="safety"))) == ["c"]
+    high = all_chats(session, filters=ChatFilter(priority="high"), rules=priority.rules(K, now))
+    assert "g" not in names(high)
+
+
 def test_channel(session, chats):
     assert names(all_chats(session, filters=ChatFilter(channel="whatsapp_cloud"))) == ["Farah"]
 
