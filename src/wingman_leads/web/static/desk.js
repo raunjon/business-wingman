@@ -368,6 +368,7 @@
   var RECHECK = 5000; // ms: asking again while the server says the window is still open
   var source = null;
   var asking = false; // a /live request is out
+  var request = null; // ... and which one
   var askAgain = false; // something changed while it was out
 
   // A change announced while /live is out may be newer than what that answer read, and htmx
@@ -386,12 +387,16 @@
   }
 
   document.addEventListener("htmx:beforeRequest", function (event) {
-    if (isPoller(event)) asking = true;
-  });
-  // After the swap (or a 204), when the new poller is in place.
-  document.addEventListener("htmx:afterRequest", function (event) {
     if (!isPoller(event)) return;
+    asking = true;
+    request = event.detail.xhr;
+  });
+  // After the swap (or a 204), when the new poller is in place. Matched by the request, not the
+  // element: when the answer replaced the poller, htmx sends this from an ancestor instead.
+  document.addEventListener("htmx:afterRequest", function (event) {
+    if (!asking || event.detail.xhr !== request) return;
     asking = false;
+    request = null;
     if (askAgain) {
       askAgain = false;
       setTimeout(changed, 0);
@@ -402,10 +407,9 @@
     if (!window.EventSource || source || !document.getElementById("live")) return;
     source = new EventSource("/events");
     source.addEventListener("open", function () {
+      // What happened before the stream was up is asked for on the stream's first event, sent
+      // once the server has read the cursor it compares against (events.py).
       window.wingmanPushed = true;
-      // Whatever happened before the stream was up (since the page was made, or while it was
-      // reconnecting) has not been announced: ask once.
-      changed();
     });
     source.addEventListener("changed", changed);
     source.addEventListener("error", function () {
@@ -445,8 +449,21 @@
       };
       deadline = setTimeout(due, Math.max(wait, 0));
     }
-    if (window.wingmanPushed && params.get("read") === "0" && wingmanViewing()) changed();
+    if (unreadOnScreen()) changed();
   }
+
+  function unreadOnScreen() {
+    var params = poller();
+    return !!params && window.wingmanPushed && params.get("read") === "0" && wingmanViewing();
+  }
+
+  // Widening the window (or turning a tablet) can bring a chat on screen that the list hid,
+  // with no visibility change to ask on.
+  var settled = null;
+  window.addEventListener("resize", function () {
+    clearTimeout(settled);
+    settled = setTimeout(function () { if (unreadOnScreen()) changed(); }, 250);
+  });
 
   document.addEventListener("DOMContentLoaded", connect);
   // A boosted link from the login page brings the poller in without a page load.

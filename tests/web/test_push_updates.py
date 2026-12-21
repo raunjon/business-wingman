@@ -129,7 +129,8 @@ A, B = Cursor(message_id=1), Cursor(message_id=2)
 def test_the_stream_opens_with_a_retry_and_ends_after_its_lifetime():
     out = _run(ChangeFeed(), [A] * 10, StreamTiming(heartbeat=10, lifetime=0.05, retry_ms=1234))
     assert out[0].startswith("retry: 1234\n")
-    assert not any("changed" in chunk for chunk in out)
+    # Only the opening catch-up: nothing moved after it.
+    assert sum("changed" in chunk for chunk in out) == 1
 
 
 def test_a_change_is_announced_at_once():
@@ -140,7 +141,7 @@ def test_a_change_is_announced_at_once():
         feed.publish()
 
     out = _run(feed, [A, B, B, B], StreamTiming(heartbeat=10, lifetime=0.2), during=change)
-    assert out.count("event: changed\ndata: \n\n") == 1
+    assert out[1:].count("event: changed\ndata: \n\n") == 1
 
 
 def test_a_wake_that_moved_nothing_sends_nothing():
@@ -151,7 +152,7 @@ def test_a_wake_that_moved_nothing_sends_nothing():
         feed.publish()
 
     out = _run(feed, [A] * 10, StreamTiming(heartbeat=10, lifetime=0.2), during=touch)
-    assert out == ["retry: 2000\n: hello\n\n"]
+    assert out == ["retry: 2000\nevent: changed\ndata: \n\n"]
 
 
 def test_a_quiet_stream_sends_heartbeats():
@@ -162,12 +163,37 @@ def test_a_quiet_stream_sends_heartbeats():
 def test_a_change_made_elsewhere_shows_on_the_next_heartbeat():
     # No publish at all: another process wrote to the database.
     out = _run(ChangeFeed(), [A, B] + [B] * 50, StreamTiming(heartbeat=0.02, lifetime=0.1))
-    assert out.count("event: changed\ndata: \n\n") == 1
+    assert out[1:].count("event: changed\ndata: \n\n") == 1
+
+
+def test_the_stream_opens_by_announcing_a_change_after_reading_its_cursor():
+    """Codex on #65: the browser's `open` comes with the headers, before the stream has read
+    the cursor it compares against. A /live asked then could read an older cursor than the
+    stream's, and a write in between would never be announced. So the stream itself says
+    "changed" first, once its cursor is read: the page's ask reads at least that cursor."""
+    reads = []
+
+    def read():
+        reads.append(A)
+        return A
+
+    async def main():
+        chunks = stream(ChangeFeed(), read, StreamTiming(heartbeat=10, lifetime=0.05), _never)
+        first = await anext(chunks)
+        assert reads == [A]  # read before anything is sent
+        await chunks.aclose()
+        return first
+
+    assert asyncio.run(main()) == "retry: 2000\nevent: changed\ndata: \n\n"
+
+
+async def _never():
+    return False
 
 
 def test_the_stream_stops_when_the_tab_has_gone():
     out = _run(ChangeFeed(), [A] * 50, StreamTiming(heartbeat=0.01, lifetime=5), gone=lambda: True)
-    assert out == ["retry: 2000\n: hello\n\n"]
+    assert out == ["retry: 2000\nevent: changed\ndata: \n\n"]
 
 
 def test_the_events_route_streams_to_a_logged_in_owner(world):
@@ -204,7 +230,9 @@ def test_the_page_script_reconnects_and_catches_up(world):
     assert 'new EventSource("/events")' in script
     # On every (re)connect the page asks once for whatever it missed while the stream was down.
     opened = re.search(r'addEventListener\("open", function \(\) \{(.*?)\}\);', script, re.S)
-    assert "wingmanPushed = true" in opened.group(1) and "changed()" in opened.group(1)
+    # The stream's own first event asks for what was missed (once its cursor is read); asking
+    # on `open` too could read an older cursor than the stream's.
+    assert "wingmanPushed = true" in opened.group(1) and "changed()" not in opened.group(1)
     error = r'addEventListener\("error", function \(\) \{(.*?)\n    \}\);'
     errored = re.search(error, script, re.S)
     assert "wingmanPushed = false" in errored.group(1)
@@ -216,7 +244,9 @@ def test_the_page_asks_when_the_reply_window_closes_and_for_an_unread_chat_on_sc
     script = world.client.get("/static/desk.js").text
     due = re.search(r"function askWhenDue\(\) \{(.*?)\n  \}", script, re.S).group(1)
     assert 'params.get("closes")' in due and "deadline = setTimeout(due" in due
-    assert 'params.get("read") === "0"' in due and "wingmanViewing()" in due
+    assert "unreadOnScreen()" in due
+    check = re.search(r"function unreadOnScreen\(\) \{(.*?)\n  \}", script, re.S).group(1)
+    assert 'get("read") === "0"' in check and "wingmanViewing()" in check
     assert 'elt.id === "live") askWhenDue()' in script
 
     # The poller the page gets carries both.
@@ -234,6 +264,10 @@ def test_a_change_announced_while_an_ask_is_out_is_asked_again_after_it(world):
     assert re.search(r'"htmx:beforeRequest".*?asking = true', script, re.S)
     after = re.search(r'"htmx:afterRequest", function \(event\) \{(.*?)\n  \}\);', script, re.S)
     assert "asking = false" in after.group(1) and "setTimeout(changed, 0)" in after.group(1)
+    # When the answer replaces the poller, htmx 2.0.4 sends afterRequest from an ancestor, with
+    # `elt` no longer the poller: matched by id, the ask would never end and every later change
+    # would be held. The request itself is the same object in both events.
+    assert "detail.xhr" in after.group(1) and "isPoller" not in after.group(1)
 
 
 def test_the_deadline_ask_repeats_until_the_server_agrees_the_window_closed(world):
@@ -242,3 +276,14 @@ def test_the_deadline_ask_repeats_until_the_server_agrees_the_window_closed(worl
     due = re.search(r"var due = function \(\) \{(.*?)\};", script, re.S).group(1)
     assert "changed()" in due and "setTimeout(due, RECHECK)" in due
     assert "clearTimeout(deadline)" in script
+
+
+def test_the_page_asks_when_a_resize_shows_an_unread_chat(world):
+    """Codex on #65: `/` below the breakpoint shows the list; widening the window (or turning
+    a tablet) shows the chat, with no visibility change and, while pushed, no poll."""
+    script = world.client.get("/static/desk.js").text
+    resized = re.search(r'addEventListener\("resize", function \(\) \{(.*?)\n  \}\);', script, re.S)
+    assert resized, "no resize listener"
+    assert "unreadOnScreen()" in resized.group(1)
+    check = re.search(r"function unreadOnScreen\(\) \{(.*?)\n  \}", script, re.S).group(1)
+    assert 'get("read") === "0"' in check and "wingmanViewing()" in check

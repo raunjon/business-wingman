@@ -7,8 +7,9 @@ swapped in and what is left alone (the owner's words in the reply box) is decide
 Between changes it sends a comment every `heartbeat` seconds, which keeps the Cloudflare tunnel
 (it drops a response idle for 100 s) and Traefik from closing it, and lets the server notice a tab
 that went away. After `lifetime` it ends, and the browser reconnects `retry` ms later: that bounds
-how long a stream can hold up a restart, and each new stream starts from the cursor of that
-moment; the page asks `/live` when it reconnects, so nothing is missed in between.
+how long a stream can hold up a restart. Each stream opens with `changed`, sent once it has read
+the cursor it compares against, so the page's ask reads at least that cursor: nothing written
+while the stream was down, or before that read, goes unannounced.
 """
 
 from collections.abc import AsyncIterator
@@ -57,7 +58,9 @@ async def stream(feed: ChangeFeed, read_cursor, timing: StreamTiming, gone) -> A
     """The event stream: `changed` whenever the cursor moves, a heartbeat comment otherwise."""
     version = feed.version
     seen = await anyio.to_thread.run_sync(read_cursor)
-    yield f"retry: {timing.retry_ms}\n: hello\n\n"
+    # Not on the browser's `open`, which comes with the headers, before this read: an ask then
+    # could see an older cursor than `seen`, and a write in between would never be announced.
+    yield f"retry: {timing.retry_ms}\nevent: changed\ndata: \n\n"
     ends = monotonic() + timing.lifetime
     sent = monotonic()
     while (left := ends - monotonic()) > 0:
