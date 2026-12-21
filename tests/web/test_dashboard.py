@@ -267,8 +267,10 @@ def test_send_from_dashboard(world, waiting):
 
     response = world.client.post(f"/drafts/{draft_id}/send")
 
+    # Sending keeps the owner in the chat, where the reply now shows (BW-62).
     assert response.status_code == 303
-    assert response.headers["location"] == "/"
+    assert response.headers["location"] == f"/leads/{lead_id}"
+    assert REPLY in world.client.get(response.headers["location"]).text
     assert world.draft_row(draft_id).status == "sent"
     assert [m.body for m in world.outbound()] == [REPLY]
     assert world.channel.sent == [("lead-1", REPLY)]
@@ -279,13 +281,14 @@ def test_send_from_dashboard(world, waiting):
 
 
 def test_edit_from_dashboard(world, waiting):
-    _, draft_id = waiting
+    lead_id, draft_id = waiting
 
     response = world.client.post(
         f"/drafts/{draft_id}/send", data={"final_text": "₹1500, see you Saturday!"}
     )
 
     assert response.status_code == 303
+    assert response.headers["location"] == f"/leads/{lead_id}"
     draft = world.draft_row(draft_id)
     assert draft.status == "sent_edited"
     assert draft.final_text == "₹1500, see you Saturday!"
@@ -298,7 +301,8 @@ def test_reply_myself_from_dashboard(world, waiting):
     response = world.client.post(f"/leads/{lead_id}/reply", data={"text": "Call me?"})
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/"
+    assert response.headers["location"] == f"/leads/{lead_id}"
+    assert "Call me?" in world.client.get(response.headers["location"]).text
     assert world.draft_row(draft_id).status == "replied_by_owner"
     assert world.channel.sent == [("lead-1", "Call me?")]
 
