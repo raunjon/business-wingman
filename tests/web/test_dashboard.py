@@ -468,6 +468,19 @@ def test_every_send_failure_reads_as_a_sentence(world, waiting, reason):
     assert escape(SEND_FAILURES[reason]) in response.text
 
 
+def test_automatic_send_that_failed_warns_on_the_lead_page(world):
+    world.channel.fail_with = "timeout"
+    world.set_auto("price")
+    lead_id = world.inbound()
+    [draft_id] = world.draft(result())
+
+    assert world.draft_row(draft_id).status == "pending"
+    page = world.client.get(f"/leads/{lead_id}").text
+    assert "Wingman tried to send this reply automatically." in page
+    assert "can&#39;t tell whether the message was sent" in page
+    assert 'class="alert"' in page
+
+
 # ---------------------------------------------------------------- desk (BW-27)
 
 

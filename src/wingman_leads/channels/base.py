@@ -45,6 +45,9 @@ SEND_FAILURES = {
     ),
 }
 
+# Reasons where the message may have reached the lead anyway: sending it again could send it twice.
+UNKNOWN_OUTCOMES = frozenset({"timeout", "unclear"})
+
 
 class ChannelError(Exception):
     """A channel couldn't send (or can't tell whether it did). Nothing is stored for it.

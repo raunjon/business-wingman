@@ -64,7 +64,7 @@
 
 ### Task 3 (BW-31): Delivery status
 
-**Files:** Alembic migration `0002_delivery_status`; modify `db/models.py`, `core/messaging.py` (simulator → `delivered`, others → `sent`), `web/webhooks.py` (statuses), `core/views.py` / `web/dashboard.py` / `desk.html` (ticks and failure sentence), `core/worker.py` or a new `core/delivery.py` (notify + waiting again); decision-ledger entry.
+**Files:** Alembic migration `0004_delivery_status` (0003 is BW-29's `drafts.send_error`); modify `db/models.py`, `core/messaging.py` (simulator → `delivered`, others → `sent`), `web/webhooks.py` (statuses), `core/views.py` / `web/dashboard.py` / `desk.html` (ticks and failure sentence), `core/worker.py` or a new `core/delivery.py` (notify + waiting again); decision-ledger entry.
 
 - [ ] Tests per BW-31's "Done when", plus migration up/down on SQLite (Postgres in CI if available).
 - [ ] Implement forward-only status order (`sent < delivered < read`, `failed` wins); unknown `wamid` ignored.

@@ -106,6 +106,9 @@ class Draft(Base):
     # Each failure is {"code": ..., "detail": ...}.
     check_failures: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
     error: Mapped[str | None] = mapped_column(Text)
+    # Why an automatic send of this draft failed, as a sentence for the owner (it may say the
+    # reply could have reached the lead anyway).
+    send_error: Mapped[str | None] = mapped_column(Text)
     model: Mapped[str] = mapped_column(String(100))
     prompt_version: Mapped[str] = mapped_column(String(64))
     knowledge_version: Mapped[str] = mapped_column(String(64))

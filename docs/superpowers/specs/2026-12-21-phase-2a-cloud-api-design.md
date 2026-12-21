@@ -84,8 +84,10 @@ for setup checks and templates later. BW-30 adds `WHATSAPP_APP_SECRET` and
 
 **Dashboard:** both composer routes catch `ChannelError` and render the lead page again with the
 sentence and the owner's words kept in the box (status 502), like a superseded send keeps them.
-The draft stays pending. Automatic sends already catch every exception and queue the draft for
-the owner with "sending failed"; a test pins that for `ChannelError`.
+The draft stays pending. An automatic send that fails queues the draft for the owner as before,
+and now also saves the sentence on the draft (`drafts.send_error`, migration 0003), which the lead
+page shows as an alert; when the outcome is unknown (`timeout`, `unclear`) the notification says
+the reply may have reached the lead, so approving it again isn't a blind duplicate.
 
 ### Webhook (BW-30)
 
