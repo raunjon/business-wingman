@@ -638,3 +638,18 @@ def test_the_owner_replying_twice_the_same_way_is_one_message(tmp_path):
         assert len(w.outbound()) == 1
     finally:
         w.engine.dispose()
+
+
+def test_openapi_describes_the_event_webhooks(world):
+    document = world.client.get("/api/openapi.json", headers=AUTH).json()
+
+    assert set(document["webhooks"]) == {
+        "lead.created",
+        "message.received",
+        "message.sent",
+        "message.status_changed",
+        "draft.needs_approval",
+        "draft.decided",
+    }
+    headers = {p["name"] for p in document["webhooks"]["message.sent"]["post"]["parameters"]}
+    assert "X-Wingman-Signature-256" in headers

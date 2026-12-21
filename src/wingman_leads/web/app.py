@@ -30,6 +30,7 @@ from wingman_leads.channels.relay import RelayChannel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
 from wingman_leads.core.drafting import current_choice
+from wingman_leads.core.event_sender import EventSender, EventThread
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
@@ -74,7 +75,9 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
     """Everything a running Wingman needs, from its settings. Loading the knowledge raises
     ``KnowledgeError`` if the folder has problems; pass an already loaded ``holder`` to skip."""
     holder = holder if holder is not None else make_holder(settings)
-    session_factory = make_session_factory(make_engine(settings.database_url))
+    session_factory = make_session_factory(
+        make_engine(settings.database_url), events=settings.events_configured
+    )
     if settings.drafter == "fake":
         drafter: Drafter = FakeDrafter([])
     else:
@@ -147,7 +150,19 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        worker = refresher = None
+        worker = refresher = sender = None
+        if start_worker and deps.settings.events_configured:
+            sender = EventThread(
+                EventSender(
+                    deps.settings.events_url,
+                    deps.settings.events_secret.get_secret_value(),
+                    client=httpx.Client(),
+                ),
+                deps.session_factory,
+                deps.clock,
+                deps.settings.events_interval_seconds,
+            )
+            sender.start()
         if start_worker:
             worker = WorkerThread(deps, interval=deps.settings.worker_interval_seconds)
             worker.start()
@@ -158,6 +173,8 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
         try:
             yield
         finally:
+            if sender is not None:
+                sender.stop()
             if refresher is not None:
                 refresher.stop()
             if worker is not None:

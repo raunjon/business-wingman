@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
+from wingman_leads.core.events import emit, message_data
 from wingman_leads.db.models import DeliveryReport, Draft, Lead, Message
 from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
 
@@ -89,9 +90,21 @@ def record_status(
         )
         if changed.rowcount == 1:
             session.expire_all()
-            if status != "failed":
-                return None
-            return session.scalars(select(Message).where(*same_message)).one()
+            message = session.scalars(select(Message).where(*same_message)).one()
+            emit(
+                session,
+                "message.status_changed",
+                message.lead,
+                {
+                    "message": message_data(message),
+                    "status": status,
+                    "error_code": error_code,
+                    "error": message.delivery_error,
+                    "at": at.isoformat(),
+                },
+                at,
+            )
+            return message if status == "failed" else None
         if session.scalar(select(exists().where(*same_message))):
             continue
         session.add(

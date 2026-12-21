@@ -70,10 +70,10 @@ hooks in `messaging.py`, `actions.py`, `worker.py`, `delivery.py`; `core/event_s
 (worker thread, backoff 1, 5, 15, 60 min then hourly for 24 h → dead); Settings page panel;
 OpenAPI webhooks section; README; ledger.
 
-- [ ] Tests: one event per action, in order per lead; rollback → none; down receiver → retries,
+- [x] Tests: one event per action, in order per lead; rollback → none; down receiver → retries,
   delivered when back; dead events on the Settings page; signatures verify; nothing written
   without `EVENTS_URL`.
-- [ ] Implement; green; docs.
+- [x] Implement; green; docs.
 
 ### Task 4 (BW-37): Insights
 
