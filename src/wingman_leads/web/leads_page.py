@@ -3,24 +3,145 @@
 Each row opens the lead's conversation on the Desk. Needs a logged-in session.
 """
 
+from datetime import datetime
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
-from wingman_leads.core.views import ChatSummary, all_chats
+from wingman_leads.core import priority
+from wingman_leads.core.categories import NOT_SORTED, OTHER_LABEL, tags
+from wingman_leads.core.priority import chat_priority
+from wingman_leads.core.views import PER_PAGE, ChatFilter, ChatSummary, all_chats, count_chats
+from wingman_leads.knowledge.check import RESERVED_CATEGORY
+from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web.auth import require_login
 
 router = APIRouter(dependencies=[Depends(require_login)])
 
 _NOT_TEXT = "Photo, voice note or file"
 
+STATUSES = {
+    "open": "Open",
+    "waiting": "Waiting for you",
+    "unanswered": "Not answered yet",
+    "answered": "Answered",
+}
+PRIORITIES = {"high": "High priority", "normal": "Normal priority", "low": "Low priority"}
+NEW = {"today": "New today"}
+# The order filters are shown and kept in links.
+FILTERS = ("status", "priority", "category", "channel", "new", "q")
+
 
 @router.get("/leads")
 def leads(request: Request) -> Response:
     deps = request.app.state.deps
-    zone = deps.holder.current.settings.zone
+    k = deps.holder.current
+    now = deps.clock()
+    channels = sorted(deps.core.channels)
+    chosen = _chosen(request.query_params, k, channels)
+    filters = ChatFilter(
+        status=chosen["status"],
+        priority=chosen["priority"],
+        category=chosen["category"],
+        channel=chosen["channel"],
+        q=chosen["q"],
+        created_since=start_of_day(now, k.settings.zone) if chosen["new"] else None,
+    )
+    rules = priority.rules(k, now)
+    page = _page(request.query_params.get("page"))
     with deps.session_factory() as session:
-        chats = [_row(c, zone) for c in all_chats(session)]
-    return request.app.state.templates.TemplateResponse(request, "leads.html", {"chats": chats})
+        total = count_chats(session, filters=filters, rules=rules)
+        last_page = max(1, -(-total // PER_PAGE))
+        page = min(page, last_page)
+        chats = [
+            chat_row(c, k, now) for c in all_chats(session, filters=filters, rules=rules, page=page)
+        ]
+    labels = {
+        "status": STATUSES,
+        "priority": PRIORITIES,
+        "category": _categories(k),
+        "channel": {c: _channel_label(c) for c in channels},
+        "new": NEW,
+    }
+    context = {
+        "chats": chats,
+        "total": total,
+        "chosen": chosen,
+        "options": {name: labels[name] for name in ("status", "priority", "category", "channel")},
+        "active": [
+            {
+                "label": f"“{value}”" if name == "q" else labels[name][value],
+                "remove": _url(chosen, without=name),
+            }
+            for name, value in chosen.items()
+            if value
+        ],
+        "clear_url": "/leads",
+        "prev_url": _url(chosen, page=page - 1) if page > 1 else None,
+        "next_url": _url(chosen, page=page + 1) if page < last_page else None,
+        "page": page,
+        "last_page": last_page,
+    }
+    return request.app.state.templates.TemplateResponse(request, "leads.html", context)
+
+
+def chat_row(chat: ChatSummary, k: Knowledge, now: datetime) -> dict:
+    """One chat as a Leads page row (also used on the Overview page)."""
+    return {
+        **_row(chat, k.settings.zone),
+        "priority": chat_priority(chat, k=k, now=now),
+        "categories": tags(k, chat.categories),
+        "not_sorted": NOT_SORTED if chat.categories is None else None,
+    }
+
+
+def start_of_day(now: datetime, zone: ZoneInfo) -> datetime:
+    """Midnight today in the business's time zone."""
+    return now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _chosen(params, k: Knowledge, channels: list[str]) -> dict[str, str | None]:
+    """The filters in the query string. A value the page doesn't know is ignored."""
+    known = {
+        "status": STATUSES,
+        "priority": PRIORITIES,
+        "category": _categories(k),
+        "channel": channels,
+        "new": NEW,
+    }
+    chosen: dict[str, str | None] = {}
+    for name, values in known.items():
+        value = params.get(name)
+        chosen[name] = value if value in values else None
+    q = (params.get("q") or "").strip()
+    chosen["q"] = q[:200] or None
+    return chosen
+
+
+def _categories(k: Knowledge) -> dict[str, str]:
+    """The business's categories by name, then the drafter's own "other"."""
+    return {**{c.id: c.label for c in k.categories}, RESERVED_CATEGORY: OTHER_LABEL}
+
+
+def _page(value: str | None) -> int:
+    try:
+        return max(1, int(value or 1))
+    except ValueError:
+        return 1
+
+
+def _url(chosen: dict[str, str | None], *, without: str | None = None, page: int = 1) -> str:
+    """The Leads page with these filters (less `without`), at `page`."""
+    params = [(n, chosen[n]) for n in FILTERS if chosen.get(n) and n != without]
+    if page > 1:
+        params.append(("page", str(page)))
+    return "/leads" + (f"?{urlencode(params)}" if params else "")
+
+
+def _channel_label(channel: str) -> str:
+    return "WhatsApp" if channel == "whatsapp_cloud" else channel.capitalize()
 
 
 def _row(chat: ChatSummary, zone) -> dict:
@@ -41,7 +162,7 @@ def _row(chat: ChatSummary, zone) -> dict:
     return {
         "lead_id": lead.id,
         "name": lead.display_name or lead.external_id,
-        "channel": "WhatsApp" if lead.channel == "whatsapp_cloud" else lead.channel.capitalize(),
+        "channel": _channel_label(lead.channel),
         "preview": preview,
         "at": at.astimezone(zone).strftime("%d %b, %H:%M"),
         "messages": chat.message_count,

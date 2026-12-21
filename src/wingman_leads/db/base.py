@@ -72,6 +72,13 @@ def make_engine(url: str) -> Engine:
         @event.listens_for(engine, "connect")
         def _enable_foreign_keys(dbapi_connection, _record):
             dbapi_connection.execute("PRAGMA foreign_keys=ON")
+            # SQLite's own lower() only knows ASCII; search folds case with Python's instead.
+            dbapi_connection.create_function(
+                "wingman_casefold",
+                1,
+                lambda text: text.casefold() if isinstance(text, str) else text,
+                deterministic=True,
+            )
 
     return engine
 

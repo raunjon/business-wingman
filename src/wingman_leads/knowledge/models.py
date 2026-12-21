@@ -11,7 +11,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # A URL may contain balanced parentheses (Mumbai_(city)); an unbalanced ")" ends it,
 # so "(see https://example.com/a)" and "[map](https://example.com/map)" stay clean.
@@ -31,6 +31,15 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class PrioritySettings(_Model):
+    """When an open chat counts as high priority (see `core/priority.py`)."""
+
+    # The 24-hour reply window closes within this many hours and nobody has replied.
+    window_warning_hours: float = Field(default=4, gt=0, le=24)
+    # The lead has waited this long for an answer.
+    slow_minutes: int = Field(default=60, gt=0)
+
+
 class BusinessSettings(_Model):
     name: str
     timezone: str
@@ -40,6 +49,7 @@ class BusinessSettings(_Model):
     debounce_seconds: int = 20
     # Where the offerings come from instead of offerings.yaml: an endpoint returning them as JSON.
     offerings_url: str | None = None
+    priority: PrioritySettings = Field(default_factory=PrioritySettings)
 
     @field_validator("offerings_url")
     @classmethod
@@ -102,8 +112,14 @@ class Section(_Model):
 
 class Category(_Model):
     id: str
+    # What the owner sees, e.g. "Date and venue". Left out, it comes from the id.
+    name: str | None = None
     description: str
     sensitive: bool = False
+
+    @property
+    def label(self) -> str:
+        return self.name or self.id.replace("_", " ").replace("-", " ").capitalize()
 
 
 Entry = Offering | Faq | Section

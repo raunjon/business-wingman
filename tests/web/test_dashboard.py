@@ -105,6 +105,24 @@ def test_queue_is_oldest_first(world):
     assert text.index("Asha") < text.index("Bina")
 
 
+def test_high_priority_comes_first_then_oldest_first(world):
+    # Asha and Bina wait with plain drafts; Cara's, the newest, is about safety (sensitive).
+    world.inbound(lead="lead-1", name="Asha")
+    world.draft(result())
+    world.inbound(lead="lead-2", name="Bina")
+    world.draft(result())
+    world.inbound("Is it safe to come alone?", lead="lead-3", name="Cara")
+    world.draft(result(categories=["safety"], reply="Many guests come alone."))
+
+    text = world.client.get("/").text
+
+    assert text.index("Cara") < text.index("Asha") < text.index("Bina")
+    assert "High priority" in text
+    assert "It&#39;s about a sensitive topic" in text
+    # The page opens on the first in the list.
+    assert "<h2>Cara</h2>" in text
+
+
 def test_queue_shows_a_drafter_error(world):
     world.inbound()
     world.draft("refused", "refused")

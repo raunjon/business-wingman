@@ -478,3 +478,67 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }
 }
+
+/* Chat priority: a label and a symbol carry it; colour only backs them up. */
+.priority { display: block; font-size: 0.8rem; margin-top: 0.15rem; }
+.priority-label { font-weight: 700; }
+.priority-high .priority-label { color: var(--alert); }
+.priority-low { color: var(--muted); }
+.priority-low .priority-label { font-weight: 500; }
+
+/* What a chat is about: its categories as pills. */
+.lead-tags { display: flex; flex-wrap: wrap; gap: 0.25rem 0.35rem; margin-top: 0.25rem; }
+.lead-tags .pill { font-weight: 600; }
+.pill-sensitive { color: var(--alert); background: var(--alert-soft); }
+.pill-removed { color: var(--muted); background: transparent; border: 1px dashed var(--line); }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* Leads page filters: one "Filter" control on phones, an open row on wider screens. */
+.filter-box { margin: 0 0 0.75rem; }
+.filter-box > summary { list-style: none; cursor: pointer; }
+.filter-box > summary::-webkit-details-marker { display: none; }
+.filters { display: grid; gap: 0.5rem; margin-top: 0.5rem; }
+.filters label { display: grid; gap: 0.2rem; font-size: 0.85rem; font-weight: 600; }
+@media (min-width: 48rem) {
+  .filter-box > summary { display: none; }
+  .filters { grid-template-columns: 2fr repeat(4, 1fr) auto; align-items: end; margin-top: 0; }
+}
+.active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.5rem; list-style: none; padding: 0; margin: 0 0 0.75rem; }
+.chip {
+  display: inline-flex; gap: 0.3rem; align-items: center; padding: 0.15rem 0.6rem;
+  font-size: 0.82rem; font-weight: 600; color: var(--ink); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 999px; text-decoration: none;
+}
+.pager { display: flex; justify-content: space-between; align-items: center; margin: 1rem 0; }
+
+/* Overview: counts as tiles, then short lists. Two tiles a row on phones. */
+.tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem; list-style: none; padding: 0; margin: 0 0 1.25rem; }
+@media (min-width: 48rem) { .tiles { grid-template-columns: repeat(5, 1fr); } }
+.tile {
+  display: grid; gap: 0.15rem; padding: 0.75rem; text-decoration: none; color: var(--ink);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+}
+.tile:hover { border-color: var(--primary); }
+.tile-count { font-size: 1.6rem; font-weight: 800; line-height: 1.1; }
+.tile-label { font-size: 0.85rem; color: var(--muted); }
+.overview-section { margin: 0 0 1.5rem; }
+.overview-section h2 { font-size: 1.05rem; margin: 0 0 0.5rem; }
+.category-counts { list-style: none; padding: 0; margin: 0; }
+.category-counts a {
+  display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.25rem;
+  color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line);
+}
+.category-counts .category-row {
+  display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.25rem;
+  color: var(--muted); border-bottom: 1px dashed var(--line);
+}
+
+/* Overview numbers: a compact two-period table. */
+.numbers { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.numbers th, .numbers td { padding: 0.4rem 0.25rem; border-bottom: 1px solid var(--line); }
+.numbers th[scope="row"] { text-align: left; font-weight: 500; color: var(--muted); }
+.numbers thead th { font-size: 0.8rem; color: var(--muted); text-align: right; }
+.numbers td { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
