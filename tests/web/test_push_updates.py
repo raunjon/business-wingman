@@ -215,7 +215,7 @@ def test_the_page_asks_when_the_reply_window_closes_and_for_an_unread_chat_on_sc
     # Neither is a database write, so no event announces it; BW-52's /live answers both when asked.
     script = world.client.get("/static/desk.js").text
     due = re.search(r"function askWhenDue\(\) \{(.*?)\n  \}", script, re.S).group(1)
-    assert 'params.get("closes")' in due and "setTimeout(changed" in due
+    assert 'params.get("closes")' in due and "deadline = setTimeout(due" in due
     assert 'params.get("read") === "0"' in due and "wingmanViewing()" in due
     assert 'elt.id === "live") askWhenDue()' in script
 
@@ -224,3 +224,21 @@ def test_the_page_asks_when_the_reply_window_closes_and_for_an_unread_chat_on_sc
     page = world.client.get(f"/leads/{lead_id}").text
     url = re.search(r'<div id="live"[^>]*hx-get="([^"]+)"', page).group(1)
     assert "closes=" in url and "read=" in url
+
+
+def test_a_change_announced_while_an_ask_is_out_is_asked_again_after_it(world):
+    # htmx would queue it on the poller the answer replaces, and drop it with that element.
+    script = world.client.get("/static/desk.js").text
+    held = re.search(r"function changed\(\) \{(.*?)\n  \}", script, re.S).group(1)
+    assert "if (asking)" in held and "askAgain = true" in held
+    assert re.search(r'"htmx:beforeRequest".*?asking = true', script, re.S)
+    after = re.search(r'"htmx:afterRequest", function \(event\) \{(.*?)\n  \}\);', script, re.S)
+    assert "asking = false" in after.group(1) and "setTimeout(changed, 0)" in after.group(1)
+
+
+def test_the_deadline_ask_repeats_until_the_server_agrees_the_window_closed(world):
+    # A browser clock ahead of the server's gets a 204 at the deadline, and no new poller.
+    script = world.client.get("/static/desk.js").text
+    due = re.search(r"var due = function \(\) \{(.*?)\};", script, re.S).group(1)
+    assert "changed()" in due and "setTimeout(due, RECHECK)" in due
+    assert "clearTimeout(deadline)" in script

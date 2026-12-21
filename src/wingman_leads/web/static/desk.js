@@ -365,11 +365,38 @@
 (function () {
   "use strict";
   var RETRY_CLOSED = 30000; // ms: after the browser gives up on the stream (a 401 after logout)
+  var RECHECK = 5000; // ms: asking again while the server says the window is still open
   var source = null;
+  var asking = false; // a /live request is out
+  var askAgain = false; // something changed while it was out
 
+  // A change announced while /live is out may be newer than what that answer read, and htmx
+  // would queue the ask on the poller the answer replaces, then drop it. Hold it here instead,
+  // and ask once the answer has landed.
   function changed() {
+    if (asking) {
+      askAgain = true;
+      return;
+    }
     document.dispatchEvent(new CustomEvent("wingman:changed"));
   }
+
+  function isPoller(event) {
+    return event.detail.elt && event.detail.elt.id === "live";
+  }
+
+  document.addEventListener("htmx:beforeRequest", function (event) {
+    if (isPoller(event)) asking = true;
+  });
+  // After the swap (or a 204), when the new poller is in place.
+  document.addEventListener("htmx:afterRequest", function (event) {
+    if (!isPoller(event)) return;
+    asking = false;
+    if (askAgain) {
+      askAgain = false;
+      setTimeout(changed, 0);
+    }
+  });
 
   function connect() {
     if (!window.EventSource || source || !document.getElementById("live")) return;
@@ -407,10 +434,16 @@
     clearTimeout(deadline);
     var closes = Number(params.get("closes"));
     if (closes) {
-      // A second late, so the server's clock is past it too. Timers in a hidden tab may fire
-      // late; coming back into view asks anyway.
+      // A second late, so the server's clock is past it too. If this browser's clock runs ahead,
+      // the server still says open (a 204, so no new poller): ask again every few seconds until
+      // an answer brings a poller without this deadline, which calls askWhenDue afresh. Timers
+      // in a hidden tab may fire late; coming back into view asks anyway.
       var wait = Math.min(closes * 1000 - Date.now() + 1000, 2147483647);
-      deadline = setTimeout(changed, Math.max(wait, 0));
+      var due = function () {
+        changed();
+        deadline = setTimeout(due, RECHECK);
+      };
+      deadline = setTimeout(due, Math.max(wait, 0));
     }
     if (window.wingmanPushed && params.get("read") === "0" && wingmanViewing()) changed();
   }
