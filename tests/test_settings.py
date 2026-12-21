@@ -26,6 +26,7 @@ def isolated_env(monkeypatch, tmp_path):
         "WHATSAPP_GRAPH_VERSION",
         "WHATSAPP_APP_SECRET",
         "WHATSAPP_VERIFY_TOKEN",
+        "WINGMAN_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -211,3 +212,24 @@ def test_whatsapp_graph_version_must_look_like_one(required, monkeypatch, versio
 
     with pytest.raises(ValidationError):
         get_settings()
+
+
+def test_api_key_unset_or_blank_means_no_api(required, monkeypatch):
+    assert get_settings().wingman_api_key is None
+    monkeypatch.setenv("WINGMAN_API_KEY", "   ")
+    assert get_settings().wingman_api_key is None
+
+
+def test_api_key_is_read(required, monkeypatch):
+    monkeypatch.setenv("WINGMAN_API_KEY", "k" * 32)
+    assert get_settings().wingman_api_key.get_secret_value() == "k" * 32
+
+
+def test_a_short_api_key_is_refused_without_repeating_it(required, monkeypatch):
+    monkeypatch.setenv("WINGMAN_API_KEY", "short-key-1234")
+
+    with pytest.raises(ValidationError) as caught:
+        get_settings()
+
+    assert "WINGMAN_API_KEY" in str(caught.value)
+    assert "short-key-1234" not in str(caught.value)

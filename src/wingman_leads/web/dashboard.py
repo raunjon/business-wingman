@@ -105,6 +105,7 @@ def _desk(
                         "direction": m.direction,
                         "who": _who(m.sender),
                         "body": m.body if m.kind == "text" else _NOT_TEXT,
+                        "template": m.template,
                         "at": m.created_at.astimezone(zone).strftime("%d %b, %H:%M"),
                         "delivery": m.delivery_status,
                         "delivery_label": _DELIVERY.get(m.delivery_status or ""),
@@ -331,7 +332,7 @@ def _name(lead: Lead) -> str:
 
 
 def _who(sender: str) -> str:
-    names = {"lead": "Lead", "assistant": "Assistant", "owner": "You", "api": "API"}
+    names = {"lead": "Lead", "assistant": "Assistant", "owner": "You", "api": "Your system"}
     return names.get(sender, sender)
 
 

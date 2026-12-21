@@ -6,6 +6,10 @@ message supersedes any draft still waiting for the owner, so an outdated reply c
 
 Every outbound message goes through `send_text`, which refuses free text outside the 24-hour
 window after the lead's last message. Nothing else may call a channel's `send_text`.
+
+A business's own system can also send to its leads without Wingman (a template, a flow, a person
+in its own chat). `record_outbound` stores such a message on the lead and treats it like the
+owner replying, so Wingman never drafts an answer to something already answered.
 """
 
 from collections.abc import Callable
@@ -13,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -27,8 +31,10 @@ REPLY_WINDOW = timedelta(hours=24)
 
 @dataclass(frozen=True)
 class InboundResult:
+    """A message stored (or found already stored, `duplicate`): its lead and its own id."""
+
     lead_id: int
-    message_id: int | None
+    message_id: int
     duplicate: bool
 
 
@@ -82,13 +88,9 @@ class MessagingCore:
         # draft for it, take turns, so the duplicate check below can't race.
         lead = self._lock_or_create_lead(session, channel, external_lead_id, display_name, source)
 
-        existing = session.scalar(
-            select(Message.id).where(
-                Message.channel == channel, Message.external_id == external_message_id
-            )
-        )
+        existing = _stored(session, channel, external_message_id)
         if existing is not None:
-            return InboundResult(lead_id=lead.id, message_id=None, duplicate=True)
+            return existing
 
         message = Message(
             lead_id=lead.id,
@@ -122,6 +124,90 @@ class MessagingCore:
         for draft in pending:
             draft.status = "superseded"
             draft.decided_at = received_at
+        session.flush()
+        return InboundResult(lead_id=lead.id, message_id=message.id, duplicate=False)
+
+    def record_outbound(
+        self,
+        session: Session,
+        *,
+        channel: str,
+        external_lead_id: str,
+        external_message_id: str,
+        text: str,
+        sent_at: datetime,
+        template: str | None = None,
+        display_name: str | None = None,
+        source: str = "live",
+    ) -> InboundResult:
+        """Store a message the business's own system sent to a lead itself. Flushes; the caller
+        commits.
+
+        It counts as the owner replying to everything the lead wrote up to `sent_at`: a waiting
+        draft becomes `replied_by_owner`, those messages count as answered, and a draft not yet
+        written is cancelled unless the lead wrote again after it. It never opens or extends the
+        24-hour window, and nothing is sent. A message whose `(channel, external_message_id)`
+        is already stored changes nothing. An unknown lead is created, with no draft scheduled.
+        """
+        if channel not in self.channels:
+            raise ValueError(f"unknown channel '{channel}'")
+        if not text.strip():
+            raise ValueError("an outbound message needs its text")
+
+        lead = self._lock_or_create_lead(session, channel, external_lead_id, display_name, source)
+        existing = _stored(session, channel, external_message_id)
+        if existing is not None:
+            return existing
+        if display_name and not lead.display_name:
+            lead.display_name = display_name
+
+        message = Message(
+            lead_id=lead.id,
+            channel=channel,
+            external_id=external_message_id,
+            direction="out",
+            kind="text",
+            body=text,
+            template=template,
+            sender="api",
+            source=lead.source,
+            created_at=sent_at,
+        )
+        session.add(message)
+
+        answered = session.scalar(
+            select(func.max(Message.id)).where(
+                Message.lead_id == lead.id,
+                Message.direction == "in",
+                Message.created_at <= sent_at,
+            )
+        )
+        if answered is not None:
+            # A pending draft covers the lead's newest message; if that came after this one,
+            # the draft answers something the system didn't, so it stays.
+            pending = session.scalars(
+                select(Draft).where(
+                    Draft.lead_id == lead.id,
+                    Draft.status == "pending",
+                    Draft.covers_up_to_message_id <= answered,
+                )
+            )
+            for draft in pending:
+                draft.status = "replied_by_owner"
+                draft.decided_at = sent_at
+            if lead.resolved_up_to_message_id is None or answered > lead.resolved_up_to_message_id:
+                lead.resolved_up_to_message_id = answered
+        wrote_since = session.scalar(
+            select(Message.id).where(
+                Message.lead_id == lead.id,
+                Message.direction == "in",
+                Message.created_at > sent_at,
+            )
+        )
+        if wrote_since is None:
+            # Cancels a scheduled draft; a worker drafting right now sees the watermark and
+            # discards what it wrote.
+            lead.draft_due_at = None
         session.flush()
         return InboundResult(lead_id=lead.id, message_id=message.id, duplicate=False)
 
@@ -219,3 +305,15 @@ class MessagingCore:
             # The session may hold an older copy of this lead; read the locked row afresh.
             .execution_options(populate_existing=True)
         )
+
+
+def _stored(session: Session, channel: str, external_message_id: str) -> InboundResult | None:
+    """The message already stored under this channel id, as a duplicate, or None."""
+    row = session.execute(
+        select(Message.id, Message.lead_id).where(
+            Message.channel == channel, Message.external_id == external_message_id
+        )
+    ).first()
+    if row is None:
+        return None
+    return InboundResult(lead_id=row.lead_id, message_id=row.id, duplicate=True)

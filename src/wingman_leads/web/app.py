@@ -2,7 +2,8 @@
 
 Pages are server-rendered with Jinja; htmx (vendored in ``static/``) adds partial
 updates where a page needs them. Every route except ``/healthz``, ``/login``,
-``/static`` and Meta's ``/webhooks/whatsapp`` needs a logged-in session.
+``/static``, Meta's ``/webhooks/whatsapp`` and the messaging API (``/api/``, which needs
+``WINGMAN_API_KEY`` instead) needs a logged-in session.
 """
 
 import hashlib
@@ -25,6 +26,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from wingman_leads.assistant.drafter import ClaudeDrafter, Drafter, FakeDrafter
 from wingman_leads.assistant.models import DraftingChoice
 from wingman_leads.channels.base import Channel
+from wingman_leads.channels.relay import RelayChannel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
 from wingman_leads.core.drafting import current_choice
@@ -38,6 +40,7 @@ from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import Settings
 from wingman_leads.web import (
+    api,
     auth,
     dashboard,
     knowledge_page,
@@ -96,8 +99,9 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
 
 
 def make_channels(settings: Settings) -> dict[str, Channel]:
-    """The simulator always; the WhatsApp Cloud API when its token and phone number id are set."""
-    channels: dict[str, Channel] = {"simulator": SimulatorChannel()}
+    """The simulator and the relay (leads passed in through the messaging API) always; the
+    WhatsApp Cloud API when its token and phone number id are set."""
+    channels: dict[str, Channel] = {"simulator": SimulatorChannel(), "relay": RelayChannel()}
     if settings.whatsapp_configured:
         channels["whatsapp_cloud"] = WhatsAppCloudChannel(
             settings.whatsapp_access_token.get_secret_value(),
@@ -183,6 +187,9 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     # Meta's webhook: public (Meta has no session), and only there when WhatsApp is set up.
     if deps.settings.whatsapp_configured:
         app.include_router(webhooks.router)
+    # The messaging API for a business's own system: only with a key, and never behind a login.
+    if deps.settings.wingman_api_key is not None:
+        api.install(app, deps.settings.wingman_api_key.get_secret_value())
     # Switched off, the simulator's routes don't exist at all (404), not just hidden.
     if deps.settings.simulator_enabled:
         app.include_router(simulator.router)

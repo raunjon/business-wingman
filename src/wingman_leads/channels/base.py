@@ -1,4 +1,4 @@
-"""What every channel (the simulator, the WhatsApp Cloud API) must provide."""
+"""What every channel (the simulator, the WhatsApp Cloud API, the relay) must provide."""
 
 from typing import Protocol, runtime_checkable
 
@@ -38,6 +38,10 @@ SEND_FAILURES = {
     "unclear": (
         "The connection to WhatsApp broke or its answer couldn't be read, so Wingman can't "
         "tell whether the message was sent. Check with the lead before sending it again."
+    ),
+    "no_relay": (
+        "Not sent: this lead writes through your own system, and Wingman can't hand replies to "
+        "it yet. Answer the lead from your own system."
     ),
     "refused": (
         "Not sent: WhatsApp refused the message for a reason Wingman doesn't recognise. The "

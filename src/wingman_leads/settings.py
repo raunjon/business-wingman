@@ -77,6 +77,24 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     whatsapp_app_secret: SecretStr | None = None
     whatsapp_verify_token: SecretStr | None = None
 
+    # The messaging API for a business's own system: sent as a bearer token. Unset, there is no
+    # API at all (its routes answer 404).
+    wingman_api_key: SecretStr | None = None
+
+    @field_validator("wingman_api_key", mode="before")
+    @classmethod
+    def _api_key(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+            if len(value) < MIN_API_KEY_LENGTH:
+                raise ValueError(
+                    f"WINGMAN_API_KEY is shorter than {MIN_API_KEY_LENGTH} characters; use a long "
+                    "random value, e.g. from `openssl rand -hex 32`"
+                )
+        return value
+
     @field_validator(
         "whatsapp_access_token",
         "whatsapp_phone_number_id",
@@ -144,6 +162,9 @@ class Settings(DatabaseSettings, KnowledgeSettings):
             raise ValueError(f"'{value}' is not a supported model; use one of {names}")
         return value
 
+
+# Anyone holding the key can create leads and close drafts, so a guessable one is refused.
+MIN_API_KEY_LENGTH = 32
 
 _WHATSAPP_REQUIRED = (
     "WHATSAPP_ACCESS_TOKEN",

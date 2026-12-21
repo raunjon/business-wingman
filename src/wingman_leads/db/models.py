@@ -79,6 +79,8 @@ class Message(Base):
     kind: Mapped[MessageKind] = mapped_column(_choice(MessageKind, "kind"))
     body: Mapped[str | None] = mapped_column(Text)
     sender: Mapped[Sender] = mapped_column(_choice(Sender, "sender"))
+    # A template the business's own system sent (`body` is its rendered text); None otherwise.
+    template: Mapped[str | None] = mapped_column(String(255))
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
     source: Mapped[str] = mapped_column(String(32), default="live")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

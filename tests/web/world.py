@@ -13,6 +13,7 @@ from sqlalchemy import select
 from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.assistant.schema import DraftResult
 from wingman_leads.channels.base import ChannelError
+from wingman_leads.channels.relay import RelayChannel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
 from wingman_leads.core.messaging import MessagingCore
@@ -120,6 +121,7 @@ class World:
         simulator_enabled: bool = True,
         holder: KnowledgeHolder | None = None,
         whatsapp: bool = False,
+        api_key: str | None = None,
     ):
         engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
         Base.metadata.create_all(engine)
@@ -132,6 +134,8 @@ class World:
         if whatsapp:
             # Replies to WhatsApp leads are recorded on the same channel.
             channels["whatsapp_cloud"] = self.channel
+        # Leads a business's own system passes in through the API; replies can't reach them yet.
+        channels["relay"] = RelayChannel()
         self.core = MessagingCore(channels, lambda: DEBOUNCE)
         self.holder = holder if holder is not None else KnowledgeHolder(EVENTCO)
         self.clock = Clock(START)
@@ -142,6 +146,7 @@ class World:
             session_secret="test",
             simulator_enabled=simulator_enabled,
             _env_file=None,
+            wingman_api_key=api_key,
             **(WHATSAPP_SETTINGS if whatsapp else {}),
         )
         deps = AppDeps(

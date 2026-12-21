@@ -90,7 +90,10 @@ def test_duplicate_inbound_is_ignored(core, session, now):
 
     second = receive(core, session, now + timedelta(seconds=7))
 
-    assert second == InboundResult(lead_id=first.lead_id, message_id=None, duplicate=True)
+    # The repeat answers with the message already stored, so a caller can tell it's the same.
+    assert second == InboundResult(
+        lead_id=first.lead_id, message_id=first.message_id, duplicate=True
+    )
     assert message_count(session) == 1
     assert lead.draft_due_at == due
     assert lead.last_inbound_at == now
@@ -248,3 +251,105 @@ def test_source_marks_a_new_lead_and_its_messages(session, now):
     lead = session.get(Lead, first.lead_id)
     assert lead.source == "simulator"
     assert {m.source for m in lead.messages} == {"simulator"}
+
+
+# ---------------------------------------------------------------- record_outbound
+
+
+def record(core, session, at, message_id="out-1", lead="lead-1", **overrides):
+    fields = dict(
+        channel="simulator",
+        external_lead_id=lead,
+        external_message_id=message_id,
+        text="We're open till 9.",
+        sent_at=at,
+    )
+    fields.update(overrides)
+    return core.record_outbound(session, **fields)
+
+
+def test_record_outbound_stores_the_message_as_sent_by_the_api(core, session, now):
+    first = receive(core, session, now)
+
+    result = record(core, session, now + timedelta(minutes=1), template="opening_hours")
+
+    assert result.duplicate is False
+    assert result.lead_id == first.lead_id
+    message = session.get(Message, result.message_id)
+    assert (message.direction, message.sender, message.kind) == ("out", "api", "text")
+    assert (message.external_id, message.template) == ("out-1", "opening_hours")
+    assert message.body == "We're open till 9."
+    assert message.delivery_status is None
+    assert message.created_at == now + timedelta(minutes=1)
+
+
+def test_record_outbound_closes_the_waiting_draft_like_an_owner_reply(core, session, now):
+    first = receive(core, session, now)
+    draft = make_draft(session, first.lead_id, covers=first.message_id)
+
+    record(core, session, now + timedelta(minutes=1))
+
+    lead = session.get(Lead, first.lead_id)
+    assert draft.status == "replied_by_owner"
+    assert draft.decided_at == now + timedelta(minutes=1)
+    assert lead.resolved_up_to_message_id == first.message_id
+    assert lead.draft_due_at is None
+
+
+def test_record_outbound_leaves_messages_that_came_after_it_unanswered(core, session, now):
+    first = receive(core, session, now)
+    second = receive(core, session, now + timedelta(minutes=2), message_id="m2")
+    lead = session.get(Lead, first.lead_id)
+    due = lead.draft_due_at
+
+    record(core, session, now + timedelta(minutes=1))
+
+    assert lead.resolved_up_to_message_id == first.message_id
+    assert lead.draft_due_at == due
+    assert second.message_id > first.message_id
+
+
+def test_record_outbound_never_moves_the_watermark_back(core, session, now):
+    first = receive(core, session, now)
+    lead = session.get(Lead, first.lead_id)
+    lead.resolved_up_to_message_id = first.message_id + 100
+
+    record(core, session, now + timedelta(minutes=1))
+
+    assert lead.resolved_up_to_message_id == first.message_id + 100
+
+
+def test_record_outbound_repeat_is_a_duplicate(core, session, now):
+    receive(core, session, now)
+    first = record(core, session, now)
+
+    second = record(core, session, now + timedelta(minutes=5), text="different")
+
+    assert second == InboundResult(
+        lead_id=first.lead_id, message_id=first.message_id, duplicate=True
+    )
+    assert message_count(session) == 2
+
+
+def test_record_outbound_creates_an_unknown_lead_without_scheduling_a_draft(core, session, now):
+    result = record(core, session, now, lead="new-lead", display_name="Ravi")
+
+    lead = session.get(Lead, result.lead_id)
+    assert (lead.external_id, lead.display_name) == ("new-lead", "Ravi")
+    assert lead.draft_due_at is None
+    assert lead.last_inbound_at is None
+
+
+def test_record_outbound_keeps_a_known_name(core, session, now):
+    first = receive(core, session, now, display_name="Asha")
+
+    record(core, session, now, display_name="Someone else")
+
+    assert session.get(Lead, first.lead_id).display_name == "Asha"
+
+
+def test_record_outbound_refuses_an_unknown_channel_or_empty_text(core, session, now):
+    with pytest.raises(ValueError):
+        record(core, session, now, channel="nowhere")
+    with pytest.raises(ValueError):
+        record(core, session, now, text="  ")

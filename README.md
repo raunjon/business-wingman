@@ -130,6 +130,43 @@ Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsa
 - *Messages arrive but replies fail:* the lead page says why in a sentence. *Access token refused*: the token expired or lacks a permission (step 3). *Test number can only message numbers on its allowed list*: add the phone under *To* (step 2). *Reply window has closed*: the lead's last message is more than 24 hours old, so only an approved template can reach them.
 - *Logs:* Wingman never logs message text, phone numbers or secrets, so the log line tells you which check failed, not what was sent.
 
+## Use Wingman from your own system
+
+If your business already runs its own system in front of its WhatsApp number (it receives Meta's webhook, sends through a provider, runs flows), Wingman can be the conversation layer behind it: your system passes leads' messages in, Wingman drafts, and you approve in Wingman's Desk.
+
+1. **Turn the API on.** Set a long random key in `.env` and restart Wingman:
+
+   ```
+   WINGMAN_API_KEY=...   # openssl rand -hex 32
+   ```
+
+   Every `/api/` call sends it as `Authorization: Bearer <key>`. Without a key the API is off and its routes answer 404. The key never opens the dashboard.
+2. **Pass in each message a lead sends** (repeats are safe: the same `external_message_id` is stored once and answers `"duplicate": true`):
+
+   ```bash
+   curl -X POST https://wingman.example.com/api/messages/inbound \
+     -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+     -d '{"external_lead_id": "919812345678", "external_message_id": "wamid.HBgM...",
+          "kind": "text", "body": "How much is the Saturday mixer?",
+          "sent_at": "2026-12-21T10:00:00+05:30", "display_name": "Asha"}'
+   # {"lead_id": 12, "message_id": 340, "duplicate": false}
+   ```
+
+   Anything that isn't text (a photo, a voice note) goes as `"kind": "other", "label": "image"`; a person answers it.
+3. **Tell Wingman about messages your system sent itself** (a template, a flow, a person replying in your own chat), so it never drafts an answer to something already answered. A waiting draft is closed as "replied", as if you had replied yourself:
+
+   ```bash
+   curl -X POST https://wingman.example.com/api/messages/outbound \
+     -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+     -d '{"external_lead_id": "919812345678", "external_message_id": "wamid.HBgN...",
+          "text": "Hi Asha! Tickets are ₹1500.", "template": "mixer_offer",
+          "sent_at": "2026-12-21T10:02:00+05:30"}'
+   ```
+
+The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing or wrong key, `409` when a message id is already used for another lead, and `422` for an invalid body.
+
+Coming next in this phase: Wingman hands approved replies to your system to deliver, sends events (messages, drafts waiting and decided) to a webhook, and reports what it notices about each lead. Until replies can be handed over, a reply to a lead your system passed in is refused with a note to answer from your own system.
+
 ## Configuration
 
 All settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
@@ -146,6 +183,7 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `DRAFTER` | `claude` | `claude`, or `fake` to run without an API key. |
 | `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
+| `WINGMAN_API_KEY` | | Turns on the messaging API for your own system (at least 32 characters). Unset, the API is off. |
 | `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |
