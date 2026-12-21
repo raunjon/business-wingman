@@ -19,7 +19,8 @@ from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
-from wingman_leads.core.views import lead_view, pending_queue
+from wingman_leads.core.priority import ROUTING_CODES, Priority, chat_priority
+from wingman_leads.core.views import all_chats, lead_view, pending_queue
 from wingman_leads.db.models import Draft, Lead, Message
 from wingman_leads.knowledge.models import Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
@@ -48,10 +49,6 @@ _NOT_TEXT = "(not text: a photo, voice note or file)"
 
 BAR_FULL_MINUTES = 60
 
-# Check failures that only route a draft to a person; the rest mean the draft may state
-# something wrong, so they are shown as alerts.
-ROUTING_CODES = {"unknown_category", "sensitive_category"}
-
 # Quiet ticks on the owner's side of the conversation: label for screen readers and hover.
 _DELIVERY = {"sent": "Sent", "delivered": "Delivered", "read": "Read", "failed": "Not delivered"}
 
@@ -61,8 +58,8 @@ def queue(request: Request) -> Response:
     """The waiting list, with the oldest waiting lead open beside it on wide screens."""
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        oldest = next(iter(pending_queue(session)), None)
-        selected = oldest.lead_id if oldest else None
+        first = next(iter(_waiting_list(session, deps.holder.current, deps.clock())), None)
+        selected = first[0].lead_id if first else None
     return _desk(request, selected, mode="list")
 
 
@@ -88,7 +85,7 @@ def _desk(
     k = deps.holder.current
     zone = k.settings.zone
     with deps.session_factory() as session:
-        pending = pending_queue(session)
+        pending = _waiting_list(session, k, now)
         lead = None
         if selected_id is not None:
             try:
@@ -123,7 +120,7 @@ def _desk(
             }
         context = {
             "mode": mode,
-            "items": [_list_item(session, d, now, selected_id) for d in pending],
+            "items": [_list_item(session, d, p, now, selected_id) for d, p in pending],
             "lead": lead,
             "error": ERRORS.get(error or ""),
         }
@@ -273,7 +270,19 @@ def _notes_and_alerts(draft: Draft) -> dict[str, list[str]]:
     return {"alerts": alerts, "notes": notes}
 
 
-def _list_item(session: Session, draft: Draft, now: datetime, selected_id: int | None) -> dict:
+def _waiting_list(session: Session, k: Knowledge, now: datetime) -> list[tuple[Draft, Priority]]:
+    """Drafts waiting for the owner with their chat's priority: high first, then normal, then
+    low, oldest first within each."""
+    pending = pending_queue(session)
+    chats = {c.lead.id: c for c in all_chats(session, lead_ids={d.lead_id for d in pending})}
+    ranked = [(d, chat_priority(chats[d.lead_id], k=k, now=now)) for d in pending]
+    # A stable sort keeps the queue's oldest-first order within each priority.
+    return sorted(ranked, key=lambda pair: pair[1].rank)
+
+
+def _list_item(
+    session: Session, draft: Draft, priority: Priority, now: datetime, selected_id: int | None
+) -> dict:
     """One row of the waiting list: who, what they last said, how long they've waited."""
     last = session.scalar(
         select(Message)
@@ -296,6 +305,7 @@ def _list_item(session: Session, draft: Draft, now: datetime, selected_id: int |
         # The bar fills over an hour: past that, everything waiting is simply late.
         "bar_pct": min(100, max(4, round(minutes / BAR_FULL_MINUTES * 100))),
         "selected": draft.lead_id == selected_id,
+        "priority": priority,
     }
 
 

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_priority.html" import marker %}
 {% block title %}{% if lead %}{{ lead.name }} · {% endif %}Wingman{% endblock %}
 {% block main_class %}desk mode-{{ mode }}{% endblock %}
 {% block content %}
@@ -11,6 +12,7 @@
       <a href="/leads/{{ it.lead_id }}" class="lead-item"{% if it.selected %} aria-current="true"{% endif %}>
         <span class="lead-row"><strong>{{ it.name }}</strong><span class="age-text">{{ it.waiting }}</span></span>
         <span class="lead-preview">{{ it.preview }}</span>
+        {{ marker(it.priority) }}
         <span class="age-bar" aria-hidden="true"><i style="width: {{ it.bar_pct }}%"></i></span>
       </a>
     </li>

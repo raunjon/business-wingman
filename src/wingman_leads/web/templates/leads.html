@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_priority.html" import marker %}
 {% block title %}Leads · Wingman{% endblock %}
 {% block content %}
 <h1>Leads <span class="muted">{{ chats | length }}</span></h1>
@@ -13,6 +14,7 @@
         <span class="chat-status chat-{{ c.status }}">{{ c.status_label }}</span>
         <span class="muted">{{ c.channel }} · {{ c.messages }} message{{ "" if c.messages == 1 else "s" }}</span>
       </span>
+      {{ marker(c.priority) }}
     </a>
   </li>
   {% endfor %}
