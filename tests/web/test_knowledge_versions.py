@@ -157,3 +157,19 @@ def test_only_the_newest_copy_of_the_live_files_is_marked_live(world, folder, lo
     assert page.count("version-live") == 1
     newest = log.recent()[0]
     assert page.index("version-live") < page.index(f"/knowledge/versions/{newest.id}")
+
+
+def test_a_restore_preview_keeps_content_lines_that_start_with_dashes_or_pluses():
+    # BW-61: only the two generated header lines go; a file line such as "-- No refunds"
+    # is a real change and the preview must show it.
+    from wingman_leads.web.knowledge_page import _diffs
+
+    live = {"faqs.yaml": "intro\n-- No refunds after booking.\nend\n"}
+    kept = {"faqs.yaml": "intro\n++ Free cancellation.\nend\n"}
+
+    [diff] = [d for d in _diffs(live, kept) if d.lines]
+    lines = [line for _, line in diff.lines]
+
+    assert ("diff-del", "--- No refunds after booking.") in diff.lines
+    assert ("diff-add", "+++ Free cancellation.") in diff.lines
+    assert not any(line.startswith(("--- live", "+++ this version")) for line in lines)

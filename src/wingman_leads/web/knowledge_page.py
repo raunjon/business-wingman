@@ -15,6 +15,7 @@ ones; Restore puts them back through `KnowledgeHolder.restore`, checked like a s
 """
 
 import difflib
+import itertools
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -216,15 +217,16 @@ def _diffs(live: dict[str, str], kept: dict[str, str]) -> list[FileDiff]:
             continue
         lines = []
         if before != after:
-            for line in difflib.unified_diff(
+            diff = difflib.unified_diff(
                 (before or "").splitlines(),
                 (after or "").splitlines(),
                 fromfile=f"live {name}",
                 tofile=f"this version's {name}",
                 lineterm="",
-            ):
-                if line.startswith(("---", "+++")):
-                    continue
+            )
+            # The first two lines are the generated "---"/"+++" headers. Skip just those:
+            # a content line such as "-- No refunds" shows up as "--- No refunds".
+            for line in itertools.islice(diff, 2, None):
                 kind = {"@": "diff-hunk", "+": "diff-add", "-": "diff-del"}.get(line[:1], "")
                 lines.append((kind, line))
         diffs.append(FileDiff(name, after is not None, before == after, lines))
