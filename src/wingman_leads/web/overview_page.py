@@ -64,15 +64,20 @@ def overview(request: Request) -> Response:
             for c in urgent
         ]
         recent = [chat_row(c, k, now) for c in all_chats(session, page=1, per_page=RECENT_SHOWN)]
-        categories = [
-            {
-                "label": tag(k, category_id).label,
-                "sensitive": tag(k, category_id).sensitive,
-                "count": n,
-                "url": _leads_url({"status": "open", "category": category_id}),
-            }
-            for category_id, n in open_by_category(session).items()
-        ]
+        categories = []
+        for category_id, n in open_by_category(session).items():
+            t = tag(k, category_id)
+            categories.append(
+                {
+                    "label": t.label,
+                    "sensitive": t.sensitive,
+                    "count": n,
+                    # The Leads filter only knows today's categories, so a removed one has no link.
+                    "url": None
+                    if t.removed
+                    else _leads_url({"status": "open", "category": category_id}),
+                }
+            )
     high_total = tiles[3]["count"]
     context = {
         "tiles": tiles,

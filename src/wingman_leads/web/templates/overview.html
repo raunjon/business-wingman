@@ -2,8 +2,9 @@
 {% from "_chat_row.html" import chat_row %}
 {% block title %}Overview · Wingman{% endblock %}
 {% block content %}
-{# Swapped for a fresh copy every 30 s while the page is open, without a full reload. #}
-<div id="overview" hx-get="/overview" hx-trigger="every 30s" hx-select="#overview" hx-swap="outerHTML">
+{# Swapped for a fresh copy every 30 s while the page is open, without a full reload. The links
+   inside must not inherit the polling's hx-select/hx-swap, or following one swaps in nothing. #}
+<div id="overview" hx-get="/overview" hx-trigger="every 30s" hx-select="#overview" hx-swap="outerHTML" hx-disinherit="*">
   <h1>Overview <span class="muted small">Updated {{ updated }}</span></h1>
 
   <ul class="tiles" hx-boost="true">
@@ -48,7 +49,9 @@
     {% if categories %}
     <ul class="category-counts" hx-boost="true">
       {% for c in categories %}
-      <li><a href="{{ c.url }}"><span>{% if c.sensitive %}<span aria-hidden="true">⚑ </span>{% endif %}{{ c.label }}{% if c.sensitive %}<span class="visually-hidden"> (sensitive)</span>{% endif %}</span><span class="count">{{ c.count }}</span></a></li>
+      {% set inner %}<span>{% if c.sensitive %}<span aria-hidden="true">⚑ </span>{% endif %}{{ c.label }}{% if c.sensitive %}<span class="visually-hidden"> (sensitive)</span>{% endif %}</span><span class="count">{{ c.count }}</span>{% endset %}
+      {# A category no longer in the knowledge files can't be filtered on, so it isn't a link. #}
+      <li>{% if c.url %}<a href="{{ c.url }}">{{ inner }}</a>{% else %}<span class="category-row">{{ inner }}</span>{% endif %}</li>
       {% endfor %}
     </ul>
     {% else %}

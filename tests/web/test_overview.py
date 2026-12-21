@@ -140,6 +140,19 @@ def test_new_today_follows_the_business_time_zone(world):
 def test_refreshes_itself_every_30_seconds(world):
     page = world.client.get("/overview").text
     assert 'hx-get="/overview" hx-trigger="every 30s" hx-select="#overview"' in page
+    # The links inside are boosted: they must not inherit the polling's hx-select.
+    assert 'hx-disinherit="*"' in page[page.index('id="overview"') : page.index("<h1>")]
+
+
+def test_a_removed_category_is_counted_but_not_a_link(world):
+    world.inbound(lead="lead-1", name="Asha")
+    world.draft(result(categories=["parking"]))  # not in the knowledge files
+
+    categories = world.client.get("/overview").text
+    categories = categories[categories.index('id="categories-title"') :]
+
+    assert "parking (removed)" in categories
+    assert "category=parking" not in categories
 
 
 def test_nav_links_overview(world):
