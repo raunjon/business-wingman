@@ -3,6 +3,7 @@
 That system passes each lead message it receives to `POST /api/messages/inbound`, and tells
 Wingman about every message it sent the lead itself (a template, a flow, a person in its own
 chat) with `POST /api/messages/outbound`. Leads passed in this way live on the `relay` channel.
+Drafts waiting for a person can be listed and decided under `/api/drafts` (web/approvals.py).
 The OpenAPI document is at `/api/openapi.json`.
 
 Every `/api/` route needs `Authorization: Bearer <WINGMAN_API_KEY>`, checked in constant time
@@ -56,8 +57,17 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str, headers: dict | None = None):
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        headers: dict | None = None,
+        extra: dict[str, Any] | None = None,
+    ):
         self.status, self.code, self.message, self.headers = status, code, message, headers
+        # More fields for the error object, e.g. a refused draft's current state.
+        self.extra = extra or {}
         super().__init__(message)
 
 
@@ -67,6 +77,12 @@ class ErrorDetail(BaseModel):
     problems: list[dict[str, str]] | None = Field(
         None, description="For `invalid_request`: each field and what is wrong with it."
     )
+    draft: dict[str, Any] | None = Field(
+        None,
+        description="For `draft_not_pending`: the draft's `id`, `status`, `decided_by` and "
+        "`decided_at` now.",
+    )
+    reason: str | None = Field(None, description="For `send_failed`: why the channel refused.")
 
 
 class ErrorBody(BaseModel):
@@ -355,6 +371,7 @@ def install(app: FastAPI, api_key: str) -> None:
         return document
 
     app.include_router(router)
+    app.include_router(_approvals())
     app.add_exception_handler(ApiError, lambda request, exc: _error(exc))
     app.add_exception_handler(RequestValidationError, _invalid)
     app.add_exception_handler(StarletteHTTPException, _http_error)
@@ -449,7 +466,7 @@ def _key_matches(request: Request, expected: bytes) -> bool:
 
 
 def _error(error: ApiError, problems: list[dict[str, str]] | None = None) -> JSONResponse:
-    detail: dict[str, Any] = {"code": error.code, "message": error.message}
+    detail: dict[str, Any] = {"code": error.code, "message": error.message, **error.extra}
     if problems is not None:
         detail["problems"] = problems
     return JSONResponse({"error": detail}, status_code=error.status, headers=error.headers)
@@ -493,12 +510,19 @@ async def _http_error(request: Request, exc: StarletteHTTPException) -> Response
     )
 
 
+def _approvals() -> APIRouter:
+    # Imported here: the approval routes use this module's errors and constants.
+    from wingman_leads.web.approvals import router as approvals
+
+    return approvals
+
+
 def _openapi() -> dict:
     document = get_openapi(
         title="Wingman messaging API",
         version="1",
         description=__doc__,
-        routes=router.routes,
+        routes=[*router.routes, *_approvals().routes],
     )
     document.setdefault("components", {})["securitySchemes"] = {
         "apiKey": {"type": "http", "scheme": "bearer", "description": "WINGMAN_API_KEY"}
@@ -533,7 +557,8 @@ _EVENT_TYPES = {
     ),
     "draft.decided": (
         "A draft left the waiting list: sent, sent_edited, auto_sent, replied_by_owner, "
-        "handled_outside, superseded or expired. `data.draft`."
+        "handled_outside, superseded or expired. `data.draft`, with `decided_by`: `desk`, "
+        "`auto`, the name given through the approval API, or null when an event closed it."
     ),
 }
 

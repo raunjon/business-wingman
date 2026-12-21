@@ -371,6 +371,7 @@ def _publish(
         else:
             draft.status = "auto_sent"
             draft.decided_at = now
+            draft.decided_by = "auto"
             lead.resolved_up_to_message_id = covers
     if draft.status != "auto_sent":
         draft.status = "pending"

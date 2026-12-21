@@ -9,6 +9,11 @@ a publishing draft never interleave: whichever commits first is what the others 
 
 Each action is one unit of work and commits it. On an error nothing is committed, except that a
 draft whose 24-hour window has closed is saved as `expired` before `WindowClosed` is raised.
+
+`decided_by` records who acted: "desk" for the dashboard, or the name a business's system gave
+through the approval API. Given a `draft_id`, Reply myself and Handled outside act only while
+that draft is still pending, so a screen that has fallen behind can't close a lead that has
+moved on.
 """
 
 from datetime import datetime
@@ -48,6 +53,7 @@ def approve(
     core: MessagingCore,
     now: datetime,
     final_text: str | None = None,
+    decided_by: str = "desk",
 ) -> None:
     """Send a pending draft as the owner: as drafted, or with the owner's edit (`final_text`).
 
@@ -78,10 +84,7 @@ def approve(
             raise ValueError("this draft is empty; write a reply (Edit) before sending")
 
         if not core.window_open(lead, now):
-            draft.status = "expired"
-            draft.decided_at = now
-            session.commit()
-            raise WindowClosed(lead.last_inbound_at)
+            _expire(session, draft, lead, now)
 
         core.send_text(
             session, lead_id=lead.id, text=text, sender="owner", now=now, draft_id=draft.id
@@ -89,6 +92,7 @@ def approve(
         draft.status = "sent_edited" if edited else "sent"
         draft.final_text = text
         draft.decided_at = now
+        draft.decided_by = decided_by
         _resolve(lead, draft.covers_up_to_message_id)
         session.commit()
     except WindowClosed:
@@ -99,31 +103,55 @@ def approve(
 
 
 def reply_myself(
-    session: Session, lead_id: int, text: str, *, core: MessagingCore, now: datetime
+    session: Session,
+    lead_id: int,
+    text: str,
+    *,
+    core: MessagingCore,
+    now: datetime,
+    decided_by: str = "desk",
+    draft_id: int | None = None,
 ) -> None:
     """The owner writes their own reply instead of using the draft.
 
     The text is sent as the owner; any pending draft becomes `replied_by_owner` (not used); a
-    draft scheduled but not yet written is cancelled. Raises `WindowClosed` outside the 24-hour
-    window, changing nothing.
+    draft scheduled but not yet written is cancelled. Outside the 24-hour window raises
+    `WindowClosed`: changing nothing, or with `draft_id`, saving that draft as `expired` (it
+    can no longer be answered either way). With `draft_id`, raises `DraftNotPending` unless that
+    draft of this lead is still pending.
     """
     try:
         lead = _locked_lead(session, lead_id)
+        if draft_id is not None:
+            draft = _pending_draft(session, lead.id, draft_id)
+            if not core.window_open(lead, now):
+                _expire(session, draft, lead, now)
         core.send_text(session, lead_id=lead.id, text=text, sender="owner", now=now)
-        _close_lead(session, lead, "replied_by_owner", now)
+        _close_lead(session, lead, "replied_by_owner", now, decided_by)
         session.commit()
     except Exception:
+        # After `_expire` has committed there is nothing left to undo.
         session.rollback()
         raise
 
 
-def handled_outside(session: Session, lead_id: int, *, now: datetime) -> None:
+def handled_outside(
+    session: Session,
+    lead_id: int,
+    *,
+    now: datetime,
+    decided_by: str = "desk",
+    draft_id: int | None = None,
+) -> None:
     """The owner dealt with the lead another way (a call, in person). Nothing is sent; any
     pending draft becomes `handled_outside` and a draft scheduled but not yet written is
-    cancelled."""
+    cancelled. With `draft_id`, raises `DraftNotPending` unless that draft of this lead is
+    still pending."""
     try:
         lead = _locked_lead(session, lead_id)
-        _close_lead(session, lead, "handled_outside", now)
+        if draft_id is not None:
+            _pending_draft(session, lead.id, draft_id)
+        _close_lead(session, lead, "handled_outside", now, decided_by)
         # Kept even with no draft to close: a late "not delivered" mustn't reopen the lead.
         lead.handled_at = now
         session.commit()
@@ -132,7 +160,30 @@ def handled_outside(session: Session, lead_id: int, *, now: datetime) -> None:
         raise
 
 
-def _close_lead(session: Session, lead: Lead, status: str, now: datetime) -> None:
+def _pending_draft(session: Session, lead_id: int, draft_id: int) -> Draft:
+    """The lead's draft `draft_id`, read under the lead's lock; `DraftNotPending` unless it is
+    still waiting."""
+    draft = session.scalars(
+        select(Draft)
+        .where(Draft.id == draft_id, Draft.lead_id == lead_id)
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if draft is None:
+        raise LookupError(f"no draft with id {draft_id} for lead {lead_id}")
+    if draft.status != "pending":
+        raise DraftNotPending(draft.id, draft.status)
+    return draft
+
+
+def _expire(session: Session, draft: Draft, lead: Lead, now: datetime) -> None:
+    """Save the draft as `expired` (its 24-hour window closed) and raise `WindowClosed`."""
+    draft.status = "expired"
+    draft.decided_at = now
+    session.commit()
+    raise WindowClosed(lead.last_inbound_at)
+
+
+def _close_lead(session: Session, lead: Lead, status: str, now: datetime, decided_by: str) -> None:
     """Close the lead's pending drafts with `status` and mark every message so far answered."""
     pending = session.scalars(
         select(Draft).where(Draft.lead_id == lead.id, Draft.status == "pending")
@@ -140,6 +191,7 @@ def _close_lead(session: Session, lead: Lead, status: str, now: datetime) -> Non
     for draft in pending:
         draft.status = status
         draft.decided_at = now
+        draft.decided_by = decided_by
     # Cancels a scheduled draft; a worker drafting right now sees the watermark and discards.
     lead.draft_due_at = None
     latest_inbound = session.scalar(

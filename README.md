@@ -225,7 +225,7 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `message.sent` | A reply is stored: sent by Wingman (`sender` `assistant`), the owner (`owner`) or reported by your system (`api`) | `message`, with `draft_id` |
 | `message.status_changed` | A reply's delivery status moves forward | `message`, `status`, `error_code`, `error`, `at` |
 | `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
-| `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text` |
+| `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text`, `decided_by` (`desk`, `auto`, the name given through the approval API, or null when an event closed it) |
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `objection`, `quote` (the lead's own words), `message_id`; `previous` |
 
 Each is one JSON POST:
@@ -241,6 +241,22 @@ Each is one JSON POST:
 ```
 
 with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
+
+### Approvals: decide drafts in your own system
+
+Your staff can approve drafts in your own UI instead of Wingman's Desk; both stay usable, and the same rules and records apply to each. With the same API key:
+
+- `GET /api/drafts?status=pending&lead_id=&since=&limit=&cursor=` lists drafts newest first (`status` defaults to `pending`; `all` for every status). It is for catching up; the `draft.needs_approval` and `draft.decided` events push changes as they happen.
+- `GET /api/drafts/{id}` has the reply, citations, failed checks, categories, why it needs a person, its status, `decided_by` and `decided_at`, and the lead's last 20 messages.
+- `POST /api/drafts/{id}/send` sends it, as written or with an edited `text` (then `sent_edited`); `POST /api/drafts/{id}/reply` sends the person's own `text` instead (`replied_by_owner`); `POST /api/drafts/{id}/handled-outside` sends nothing. Each needs `decided_by`, the person's name (up to 100 characters):
+
+  ```bash
+  curl -X POST https://wingman.example.com/api/drafts/42/send \
+    -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+    -d '{"decided_by": "Priya", "text": "Hi Asha, the mixer is ₹1500."}'
+  ```
+
+Each action acts only while that draft is still pending, so a screen that has fallen behind can't answer a lead that has moved on. Otherwise it answers `409 draft_not_pending` with the draft's current `status`, `decided_by` and `decided_at`, so a retry after a lost answer can tell its own decision from someone else's. When the lead's last message is over 24 hours old, the answer is `409 window_closed` and the draft is saved as `expired`. A channel that fails to send answers `502 send_failed` and the draft stays pending. A reply with no draft goes through `POST /api/messages/outbound`, as before.
 
 ### Insights: what Wingman notices about each lead
 

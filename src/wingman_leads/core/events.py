@@ -200,6 +200,7 @@ def _draft_decided(draft: Draft) -> dict[str, Any]:
         "final_text": draft.final_text,
         "categories": list(draft.categories or []),
         "decided_at": _iso(draft.decided_at),
+        "decided_by": draft.decided_by,
     }
 
 
