@@ -22,6 +22,9 @@
       </select>
     </label>
     {% endfor %}
+    {# "New today" has no control of its own (it comes from the Overview); carry it along so
+       applying other filters keeps it. Its chip removes it. #}
+    {% if chosen.new %}<input type="hidden" name="new" value="{{ chosen.new }}">{% endif %}
     <button type="submit" class="button">Apply</button>
   </form>
 </details>

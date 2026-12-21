@@ -87,6 +87,16 @@ def test_a_mix(world):
     assert "Safety" in categories and "Date and venue" not in categories
 
 
+def test_applying_filters_keeps_new_today(world):
+    form = world.client.get("/leads?new=today").text
+    form = form[form.index('<form method="get" action="/leads"') : form.index("</form>")]
+    assert '<input type="hidden" name="new" value="today">' in form
+
+    form = world.client.get("/leads").text
+    form = form[form.index('<form method="get" action="/leads"') : form.index("</form>")]
+    assert 'name="new"' not in form
+
+
 def test_count_links_open_matching_leads(world):
     world.inbound(lead="lead-1", name="Asha")
     world.draft(result())
