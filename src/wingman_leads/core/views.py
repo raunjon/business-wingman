@@ -63,6 +63,8 @@ class ChatSummary:
     waiting_since: datetime | None = None
     # The categories of the lead's newest draft, whatever became of it; None before any draft.
     categories: list[str] | None = None
+    # The lead wrote after the newest message the owner has seen in this chat.
+    unread: bool = False
 
     @property
     def open(self) -> bool:
@@ -169,6 +171,9 @@ def all_chats(
                 last_reply=reply,
                 waiting_since=since if draft is not None or unanswered else None,
                 categories=categories,
+                unread=(
+                    last_in_id is not None and last_in_id > (lead.owner_seen_up_to_message_id or 0)
+                ),
             )
         )
     return chats

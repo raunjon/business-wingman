@@ -1,0 +1,85 @@
+{# Wingman's suggestion (the reply card, BW-51) and the reply box. With `oob`, a live update
+   replaces both, only while the owner hasn't typed in the box. `data-edited` marks words the
+   server put back after a refused send: the owner's, though they are the box's starting value. #}
+{% set draft = lead.draft %}
+  {% set here = "/leads/" ~ lead.lead_id %}
+  {#- Always there (empty without a draft), so a live update has something to replace. #}
+  <div id="suggestion"{% if draft %} class="suggestion"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
+    {% include "_reply_warning.html" %}
+    {% if draft %}
+    {% if draft.notes %}
+    <ul class="note">{% for n in draft.notes %}<li><strong>Needs you:</strong> {{ n }}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if lead.draft_view == "card" %}
+    <article class="reply-card{% if draft.alerts %} reply-card-fail{% endif %}" aria-labelledby="card-label">
+      <h3 class="card-label" id="card-label">Suggested by Wingman</h3>
+      {% if draft.quote %}<blockquote class="card-quote">Reply to: {{ draft.quote }}</blockquote>{% endif %}
+      <p class="card-text">
+        {%- for piece in draft.segments -%}
+        {%- if piece.mark -%}
+        <mark class="fact-mark fact-{{ 'ok' if piece.mark.ok else 'bad' }}" tabindex="0" data-note="{{ piece.mark.note }}" title="{{ piece.mark.note }}">{{ piece.text }}<span class="visually-hidden"> ({{ 'checked' if piece.mark.ok else 'not checked' }}: {{ piece.mark.note }})</span></mark>
+        {%- else -%}{{ piece.text }}{%- endif -%}
+        {%- endfor -%}
+      </p>
+      {% if draft.marked %}<p class="legend"><span class="good">Green</span>: matches the knowledge. <span class="bad">Red</span>: doesn't. Tap one to see why.</p>{% endif %}
+      {% if draft.alerts %}
+      <div class="card-fail">
+        <p>{{ draft.headline }}</p>
+        <ul>{% for a in draft.alerts %}<li>{{ a }}</li>{% endfor %}</ul>
+      </div>
+      {% else %}
+      <p class="card-pass good">✓ Checks passed</p>
+      {% endif %}
+      {% if lead.window_open %}
+      <div class="card-actions">
+        <a href="{{ here }}?draft=dismiss" class="card-button" hx-boost="true">Dismiss</a>
+        <a href="{{ here }}?draft=edit" class="card-button card-edit" hx-boost="true">Edit</a>
+        <form method="post" action="/drafts/{{ draft.id }}/send">
+          <button type="submit" class="button card-send">Send</button>
+        </form>
+      </div>
+      {% endif %}
+    </article>
+    {% elif not draft.reply %}
+    <div class="card-dismissed">
+      <p><strong>No draft from Wingman.</strong> Write your reply below.</p>
+      {% if draft.alerts %}<ul class="alert">{% for a in draft.alerts %}<li>{{ a }}</li>{% endfor %}</ul>{% endif %}
+    </div>
+    {% elif lead.draft_view == "edit" and draft.alerts %}
+    <div class="card-fail card-fail-editing">
+      <p>{{ draft.headline }}</p>
+      <ul>{% for a in draft.alerts %}<li>{{ a }}</li>{% endfor %}</ul>
+    </div>
+    {% elif lead.draft_view == "dismiss" %}
+    <p class="card-dismissed muted">Wingman's suggestion is hidden. <a href="{{ here }}" hx-boost="true">Show it again</a></p>
+    {% endif %}
+    {% endif %}
+  </div>
+
+  {#- data-draft and data-window: what this box was made for, for the poller. data-notice: what
+      the page shows instead, if the owner started typing before this box arrived. #}
+  <div class="reply-area" id="reply-area" data-draft="{{ draft.id if draft else 'none' }}" data-window="{{ 1 if lead.window_open else 0 }}" data-warn="{{ lead.warn }}"
+    {%- if lead.notice %} data-notice="{{ lead.notice }}"{% endif %}
+    {%- if lead.notice_link %} data-notice-link="{{ lead.notice_link }}"{% endif %}
+    {%- if oob %} hx-swap-oob="true"{% endif %}>
+    <button type="button" class="new-pill" id="new-pill" hidden>↓ New message</button>
+    <div id="reply-notice"></div>
+    {% if error %}<p class="banner banner-error" role="alert">{{ error }}</p>{% endif %}
+    {% if lead.window_open %}
+    {% if lead.draft_view == "edit" %}
+    <form method="post" action="/drafts/{{ draft.id }}/send" class="composer composer-edit">
+      <p class="composer-mode">Editing Wingman's draft. <a href="{{ here }}" hx-boost="true">Cancel</a></p>
+      <label for="final_text" class="visually-hidden">Reply to {{ lead.name }}</label>
+      <textarea id="final_text" name="final_text" rows="1" required{% if lead.composer_text is not none %} data-edited{% endif %}>{{ draft.reply if lead.composer_text is none else lead.composer_text }}</textarea>
+    {% else %}
+    <form method="post" action="/leads/{{ lead.lead_id }}/reply" class="composer">
+      <label for="text" class="visually-hidden">Reply to {{ lead.name }}</label>
+      <textarea id="text" name="text" rows="1" required{% if lead.composer_text %} data-edited{% endif %} placeholder="{% if lead.draft_view == 'card' %}Write your own reply{% else %}Write your reply{% endif %}">{{ lead.composer_text or "" }}</textarea>
+    {% endif %}
+      <button type="submit" class="composer-send" aria-label="Send" title="Send"><span aria-hidden="true">➤</span></button>
+    </form>
+    {% else %}
+    <p class="banner">The 24-hour reply window has closed, so a free-text reply can't be sent.
+      Only an approved template can reach this lead now.</p>
+    {% endif %}
+  </div>
