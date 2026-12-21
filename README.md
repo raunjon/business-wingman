@@ -208,7 +208,34 @@ The full description is the OpenAPI document at `/api/openapi.json` (it needs th
 
    Statuses only move forward, and the lead page shows the ticks. A failure puts the lead back in your waiting list and sends one alert; pass Meta's error code when you have it, so the owner sees what it means. Without `RELAY_SEND_URL`, a reply to a lead your system passed in is refused with a note to answer from your own system.
 
-Coming next in this phase: events (messages, drafts waiting and decided) sent to a webhook of yours, and what Wingman notices about each lead.
+### Events: what happens in Wingman, posted to your system
+
+Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 characters) and Wingman posts each of these as it happens, whatever channel the lead is on:
+
+| Event | When | `data` |
+|---|---|---|
+| `lead.created` | A lead Wingman hadn't seen before | empty |
+| `message.received` | A lead's message is stored | `message` |
+| `message.sent` | A reply is stored: sent by Wingman (`sender` `assistant`), the owner (`owner`) or reported by your system (`api`) | `message`, with `draft_id` |
+| `message.status_changed` | A reply's delivery status moves forward | `message`, `status`, `error_code`, `error`, `at` |
+| `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
+| `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text` |
+
+Each is one JSON POST:
+
+```json
+{
+  "id": "6f1c0b9e-...",
+  "type": "message.received",
+  "created_at": "2026-12-21T10:00:00+00:00",
+  "lead": {"id": 7, "channel": "relay", "external_id": "lead-42", "display_name": "Asha", "source": null},
+  "data": {"message": {"id": 31, "external_id": "msg-9", "direction": "in", "sender": "lead", "text": "Is Saturday free?", "...": "..."}}
+}
+```
+
+with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
+
+Coming next in this phase: what Wingman notices about each lead.
 
 ## Configuration
 
@@ -228,6 +255,8 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
 | `WINGMAN_API_KEY` | | Turns on the messaging API for your own system (at least 32 characters). Unset, the API is off. |
 | `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. |
+| `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts waiting and decided) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. |
+| `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
 | `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |

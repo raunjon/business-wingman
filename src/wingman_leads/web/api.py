@@ -504,4 +504,82 @@ def _openapi() -> dict:
         "apiKey": {"type": "http", "scheme": "bearer", "description": "WINGMAN_API_KEY"}
     }
     document["security"] = [{"apiKey": []}]
+    document["webhooks"] = _webhooks()
     return document
+
+
+# The events Wingman posts to EVENTS_URL (see core/events.py), described for the receiver.
+_EVENT_TYPES = {
+    "lead.created": "A lead Wingman hadn't seen before. `data` is empty.",
+    "message.received": "A lead's message was stored. `data.message`.",
+    "message.sent": (
+        "A reply was stored: sent by Wingman (`sender` assistant), the owner, or reported by "
+        "your system (`api`). `data.message`, with the draft it carried."
+    ),
+    "message.status_changed": (
+        "A reply's delivery status moved forward. `data.message`, `status`, `error_code`, "
+        "`error`, `at`."
+    ),
+    "draft.needs_approval": (
+        "A draft is waiting for a person. `data.draft`: reply, categories, why it needs a "
+        "person, failed checks."
+    ),
+    "draft.decided": (
+        "A draft left the waiting list: sent, sent_edited, auto_sent, replied_by_owner, "
+        "handled_outside, superseded or expired. `data.draft`."
+    ),
+}
+
+_EVENT_SCHEMA = {
+    "type": "object",
+    "required": ["id", "type", "created_at", "lead", "data"],
+    "properties": {
+        "id": {"type": "string", "description": "Unique event id; de-duplicate on it."},
+        "type": {"type": "string", "enum": list(_EVENT_TYPES)},
+        "created_at": {"type": "string", "format": "date-time"},
+        "lead": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "description": "Wingman's lead id."},
+                "channel": {"type": "string", "examples": ["relay", "whatsapp_cloud"]},
+                "external_id": {"type": "string", "description": "The channel's lead id."},
+                "display_name": {"type": ["string", "null"]},
+                "source": {"type": ["string", "null"]},
+            },
+        },
+        "data": {"type": "object"},
+    },
+}
+
+
+def _webhooks() -> dict:
+    headers = [
+        {"name": "X-Wingman-Event", "in": "header", "schema": {"type": "string"}},
+        {"name": "X-Wingman-Event-Id", "in": "header", "schema": {"type": "string"}},
+        {"name": "X-Wingman-Timestamp", "in": "header", "schema": {"type": "string"}},
+        {
+            "name": "X-Wingman-Signature-256",
+            "in": "header",
+            "description": (
+                'sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>" with EVENTS_SECRET>'
+            ),
+            "schema": {"type": "string"},
+        },
+    ]
+    return {
+        name: {
+            "post": {
+                "summary": name,
+                "description": text
+                + " Answer 2xx to accept; anything else is retried for 24 hours.",
+                "parameters": headers,
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": _EVENT_SCHEMA}},
+                },
+                "responses": {"2XX": {"description": "Accepted."}},
+                "security": [],
+            }
+        }
+        for name, text in _EVENT_TYPES.items()
+    }

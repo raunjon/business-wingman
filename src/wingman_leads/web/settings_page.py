@@ -19,7 +19,7 @@ from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
 from wingman_leads.core.automation import category_stats, set_mode
 from wingman_leads.core.drafting import current_choice, save_choice
 from wingman_leads.core.reply_wait import MAX_SECONDS, clear_wait, current_wait, save_wait
-from wingman_leads.db.models import DeliveryReport, Message
+from wingman_leads.db.models import DeliveryReport, Event, Message
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.settings import Settings
 from wingman_leads.web import webhooks
@@ -170,6 +170,7 @@ def _render(
         choice = current_choice(session, deps.settings)
         reply_wait = current_wait(session, knowledge.settings.debounce_seconds)
         whatsapp = whatsapp_status(session, deps.settings)
+        events = events_status(session, deps.settings)
     return request.app.state.templates.TemplateResponse(
         request,
         "settings.html",
@@ -191,9 +192,45 @@ def _render(
             "offerings": deps.holder.offerings_status,
             "refresh_seconds": deps.settings.offerings_refresh_seconds,
             "whatsapp": whatsapp,
+            "events": events,
             # A `NumberCheck` when Meta answered, the sentence saying why when it didn't.
             "whatsapp_number": whatsapp_check if isinstance(whatsapp_check, NumberCheck) else None,
             "whatsapp_check_error": whatsapp_check if isinstance(whatsapp_check, str) else None,
         },
         status_code=status_code,
+    )
+
+
+@dataclass(frozen=True)
+class EventsStatus:
+    url: str
+    last_delivered_at: datetime | None
+    # Not delivered yet (due, or waiting to be tried again).
+    waiting: int
+    # The newest failure among events still waiting, e.g. "HTTP 500".
+    last_error: str | None
+    dead: list[Event]
+
+
+def events_status(session: Session, settings: Settings) -> EventsStatus | None:
+    """How events reach the business's system, or None when EVENTS_URL isn't set."""
+    if not settings.events_configured:
+        return None
+    return EventsStatus(
+        url=settings.events_url,
+        last_delivered_at=session.scalar(select(func.max(Event.delivered_at))),
+        waiting=session.scalar(
+            select(func.count()).select_from(Event).where(Event.status == "pending")
+        ),
+        last_error=session.scalar(
+            select(Event.last_error)
+            .where(Event.status == "pending", Event.last_error.is_not(None))
+            .order_by(Event.last_attempt_at.desc())
+            .limit(1)
+        ),
+        dead=list(
+            session.scalars(
+                select(Event).where(Event.status == "dead").order_by(Event.id.desc()).limit(20)
+            )
+        ),
     )

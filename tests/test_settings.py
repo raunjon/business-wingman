@@ -29,6 +29,9 @@ def isolated_env(monkeypatch, tmp_path):
         "WINGMAN_API_KEY",
         "RELAY_SEND_URL",
         "RELAY_SECRET",
+        "EVENTS_URL",
+        "EVENTS_SECRET",
+        "EVENTS_INTERVAL_SECONDS",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -265,6 +268,43 @@ def test_relay_configured(required, monkeypatch):
     ],
 )
 def test_half_or_bad_relay_configuration_is_refused(required, monkeypatch, env, named):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError) as caught:
+        get_settings()
+
+    assert named in str(caught.value)
+    assert "short-secret" not in str(caught.value)
+
+
+def test_events_unset_means_off(required):
+    assert not get_settings().events_configured
+
+
+def test_events_configured(required, monkeypatch):
+    monkeypatch.setenv("EVENTS_URL", "https://operator.example.com/events")
+    monkeypatch.setenv("EVENTS_SECRET", "e" * 32)
+
+    settings = get_settings()
+
+    assert settings.events_configured
+    assert settings.events_interval_seconds == 5.0
+
+
+@pytest.mark.parametrize(
+    ("env", "named"),
+    [
+        ({"EVENTS_URL": "https://operator.example.com/events"}, "EVENTS_SECRET"),
+        ({"EVENTS_SECRET": "e" * 32}, "EVENTS_URL"),
+        ({"EVENTS_URL": "ftp://x", "EVENTS_SECRET": "e" * 32}, "EVENTS_URL"),
+        (
+            {"EVENTS_URL": "https://x.example.com", "EVENTS_SECRET": "short-secret"},
+            "EVENTS_SECRET",
+        ),
+    ],
+)
+def test_half_or_bad_events_configuration_is_refused(required, monkeypatch, env, named):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
 

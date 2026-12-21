@@ -1,0 +1,199 @@
+"""Events for the business's own system, written in the same transaction as the change.
+
+With EVENTS_URL set, sessions from `make_session_factory(..., events=True)` watch what they
+flush. At commit the net change becomes events, added to the `events` outbox before the
+transaction commits, so an event is never lost and never written for a change that rolled back.
+`core.event_sender` posts them later.
+
+What becomes an event:
+
+- a new lead → `lead.created`;
+- a new message → `message.received` (from the lead) or `message.sent` (owner, assistant or
+  the business's system);
+- a new draft that ends the transaction waiting for the owner → `draft.needs_approval`;
+- a draft that stops waiting, or one sent automatically → `draft.decided` with its status;
+- a delivery status that moves forward → `message.status_changed` (written by
+  `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
+
+A draft written and discarded in the same transaction (the lead wrote again while it was being
+drafted) is no event: nobody was ever asked to approve it.
+
+Payloads carry no knowledge-file content (no citations, no check details) and no secrets.
+"""
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import event as sa_event
+from sqlalchemy import inspect
+from sqlalchemy.orm import Session, sessionmaker
+
+from wingman_leads.db.base import utcnow
+from wingman_leads.db.models import Draft, Event, Lead, Message
+
+EVENT_TYPES = (
+    "lead.created",
+    "message.received",
+    "message.sent",
+    "message.status_changed",
+    "draft.needs_approval",
+    "draft.decided",
+)
+
+_ENABLED = "events"
+_SEEN = "_events_seen"
+# Within one commit: leads before their messages, messages before the drafts they decide.
+_RANK = {Lead: 0, Message: 1, Draft: 2}
+
+
+def watch(factory: sessionmaker) -> None:
+    """Make every session from `factory` write events."""
+    factory.kw.setdefault("info", {})[_ENABLED] = True
+    sa_event.listen(factory, "after_flush", _after_flush)
+    sa_event.listen(factory, "before_commit", _before_commit)
+    sa_event.listen(factory, "after_soft_rollback", _after_rollback)
+
+
+def enabled(session: Session) -> bool:
+    return bool(session.info.get(_ENABLED))
+
+
+def emit(session: Session, type: str, lead: Lead, data: dict[str, Any], at: datetime) -> None:
+    """Add one event to the outbox now (for changes the ORM doesn't see). Does nothing when
+    events are off."""
+    if not enabled(session):
+        return
+    session.add(_event(type, lead, data, at))
+
+
+def message_data(message: Message) -> dict[str, Any]:
+    return {
+        "id": message.id,
+        "external_id": message.external_id,
+        "direction": message.direction,
+        "sender": message.sender,
+        "kind": message.kind,
+        "text": message.body,
+        "template": message.template,
+        "draft_id": message.draft_id,
+        "sent_at": _iso(message.created_at),
+        "delivery_status": message.delivery_status,
+    }
+
+
+def _after_flush(session: Session, _context) -> None:
+    """Remember each lead, message and draft this transaction touched, with the draft's status
+    before its first change here ("new" for one created here)."""
+    seen: dict[int, tuple[Any, str | None]] = session.info.setdefault(_SEEN, {})
+    for obj in session.new:
+        if type(obj) in _RANK:
+            seen.setdefault(id(obj), (obj, "new"))
+    for obj in session.dirty:
+        if isinstance(obj, Draft) and id(obj) not in seen:
+            history = inspect(obj).attrs.status.history
+            if history.has_changes() and history.deleted:
+                seen[id(obj)] = (obj, history.deleted[0])
+
+
+def _before_commit(session: Session) -> None:
+    # Also fired when a savepoint is released: only the outermost commit decides.
+    if not enabled(session) or session.in_nested_transaction():
+        return
+    session.flush()  # so what was changed since the last flush is seen too
+    seen = session.info.pop(_SEEN, {})
+    touched = [
+        (obj, before) for obj, before in seen.values() if inspect(obj).persistent
+    ]  # a savepoint that rolled back took its objects with it
+    touched.sort(key=lambda item: (_RANK[type(item[0])], item[0].id))
+    for obj, before in touched:
+        made = _event_for(session, obj, before)
+        if made is not None:
+            session.add(made)
+
+
+def _forget(session: Session) -> None:
+    session.info.pop(_SEEN, None)
+
+
+def _after_rollback(session: Session, previous_transaction) -> None:
+    # Only the outermost transaction rolling back undoes everything. A savepoint, or the inner
+    # transaction of a flush that failed inside one (not marked nested, but it has a parent),
+    # leaves the outer transaction's changes standing; objects it created are no longer
+    # persistent and are skipped at commit.
+    if previous_transaction.parent is None:
+        _forget(session)
+
+
+def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
+    if isinstance(obj, Lead):
+        return _event("lead.created", obj, {}, obj.created_at)
+    lead = session.get(Lead, obj.lead_id)
+    if isinstance(obj, Message):
+        kind = "message.received" if obj.direction == "in" else "message.sent"
+        return _event(kind, lead, {"message": message_data(obj)}, obj.created_at)
+    status = obj.status
+    if before == "new":
+        if status == "pending":
+            return _event(
+                "draft.needs_approval",
+                lead,
+                {"draft": _draft_waiting(obj)},
+                obj.created_at,
+            )
+        if status != "auto_sent":
+            return None  # discarded before anyone saw it
+    elif before != "pending" or status == "pending":
+        return None
+    return _event("draft.decided", lead, {"draft": _draft_decided(obj)}, obj.decided_at or utcnow())
+
+
+def _draft_waiting(draft: Draft) -> dict[str, Any]:
+    return {
+        "id": draft.id,
+        "reply": draft.reply,
+        "categories": list(draft.categories or []),
+        "needs_human": draft.needs_human,
+        "reason": draft.needs_human_reason,
+        "check_failures": [f.get("code") for f in draft.check_failures or []],
+        "send_error": draft.send_error,
+        "covers_up_to_message_id": draft.covers_up_to_message_id,
+        "created_at": _iso(draft.created_at),
+    }
+
+
+def _draft_decided(draft: Draft) -> dict[str, Any]:
+    return {
+        "id": draft.id,
+        "status": draft.status,
+        "reply": draft.reply,
+        "final_text": draft.final_text,
+        "categories": list(draft.categories or []),
+        "decided_at": _iso(draft.decided_at),
+    }
+
+
+def _event(type: str, lead: Lead, data: dict[str, Any], at: datetime | None) -> Event:
+    event_id = str(uuid.uuid4())
+    return Event(
+        event_id=event_id,
+        type=type,
+        lead_id=lead.id,
+        payload={
+            "id": event_id,
+            "type": type,
+            "created_at": _iso(at or utcnow()),
+            "lead": {
+                "id": lead.id,
+                "channel": lead.channel,
+                "external_id": lead.external_id,
+                "display_name": lead.display_name,
+                "source": lead.source,
+            },
+            "data": data,
+        },
+    )
+
+
+def _iso(at: datetime | None) -> str | None:
+    return at.isoformat() if at is not None else None

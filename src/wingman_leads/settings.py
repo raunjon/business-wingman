@@ -86,30 +86,46 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     relay_send_url: str | None = None
     relay_secret: SecretStr | None = None
 
+    # Where events (messages, drafts waiting and decided) are posted, and the secret that signs
+    # them. Both or neither; without them no events are written.
+    events_url: str | None = None
+    events_secret: SecretStr | None = None
+    # Seconds between passes that post due events.
+    events_interval_seconds: float = Field(default=5.0, gt=0)
+
+    @field_validator("events_url", mode="before")
+    @classmethod
+    def _events_url(cls, value: object) -> object:
+        return _http_url(value, "EVENTS_URL")
+
+    @field_validator("events_secret", mode="before")
+    @classmethod
+    def _events_secret(cls, value: object) -> object:
+        return _long_secret(value, "EVENTS_SECRET")
+
+    @model_validator(mode="after")
+    def _whole_events_configuration(self) -> Self:
+        if (self.events_url is None) != (self.events_secret is None):
+            missing = "EVENTS_SECRET" if self.events_secret is None else "EVENTS_URL"
+            raise ValueError(
+                f"Events are half configured: {missing} is not set. Set both EVENTS_URL and "
+                "EVENTS_SECRET to send events to your own system, or neither."
+            )
+        return self
+
+    @property
+    def events_configured(self) -> bool:
+        return self.events_url is not None and self.events_secret is not None
+
     @field_validator("relay_send_url", mode="before")
     @classmethod
     def _relay_url(cls, value: object) -> object:
-        if isinstance(value, str):
-            value = value.strip()
-            if not value:
-                return None
-            if not re.match(r"https?://[^/\s]+", value):
-                raise ValueError("RELAY_SEND_URL must be an http:// or https:// address")
-        return value
+        return _http_url(value, "RELAY_SEND_URL")
 
     @field_validator("relay_secret", mode="before")
     @classmethod
     def _relay_secret(cls, value: object) -> object:
-        if isinstance(value, str):
-            value = value.strip()
-            if not value:
-                return None
-            if len(value) < MIN_API_KEY_LENGTH:
-                raise ValueError(
-                    f"RELAY_SECRET is shorter than {MIN_API_KEY_LENGTH} characters; use a long "
-                    "random value, e.g. from `openssl rand -hex 32`"
-                )
-        return value
+        return _long_secret(value, "RELAY_SECRET")
 
     @model_validator(mode="after")
     def _whole_relay_configuration(self) -> Self:
@@ -205,6 +221,29 @@ class Settings(DatabaseSettings, KnowledgeSettings):
             names = ", ".join(m.id for m in SUPPORTED_MODELS)
             raise ValueError(f"'{value}' is not a supported model; use one of {names}")
         return value
+
+
+def _http_url(value: object, name: str) -> object:
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+        if not re.match(r"https?://[^/\s]+", value):
+            raise ValueError(f"{name} must be an http:// or https:// address")
+    return value
+
+
+def _long_secret(value: object, name: str) -> object:
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+        if len(value) < MIN_API_KEY_LENGTH:
+            raise ValueError(
+                f"{name} is shorter than {MIN_API_KEY_LENGTH} characters; use a long random "
+                "value, e.g. from `openssl rand -hex 32`"
+            )
+    return value
 
 
 # Anyone holding the key can create leads and close drafts, so a guessable one is refused.

@@ -24,6 +24,7 @@ DraftStatus = Literal[
     "expired",
 ]
 CategoryMode = Literal["approval", "auto"]
+EventStatus = Literal["pending", "delivered", "dead"]
 # How far an outbound message got, as the channel reports it. Only moves forward, except that
 # `failed` always wins.
 DeliveryStatus = Literal["sent", "delivered", "read", "failed"]
@@ -189,3 +190,29 @@ class ReplyWaitSetting(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     seconds: Mapped[int]
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class Event(Base):
+    """One event for the business's own system (EVENTS_URL), written in the transaction that made
+    the change and delivered later, in order per lead. `payload` is exactly the JSON posted."""
+
+    __tablename__ = "events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Unique per event, so the receiver can drop a repeat.
+    event_id: Mapped[str] = mapped_column(String(36), unique=True)
+    type: Mapped[str] = mapped_column(String(40))
+    lead_id: Mapped[int | None] = mapped_column(index=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    status: Mapped[EventStatus] = mapped_column(
+        _choice(EventStatus, "event_status"), default="pending", index=True
+    )
+    attempts: Mapped[int] = mapped_column(default=0)
+    # None: due now. Set after a failed attempt.
+    next_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    first_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    delivered_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Why the last attempt failed: an HTTP status or an error type, never a body.
+    last_error: Mapped[str | None] = mapped_column(String(200))

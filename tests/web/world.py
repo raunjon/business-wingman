@@ -43,6 +43,11 @@ WHATSAPP_SETTINGS = {
 }
 
 
+EVENTS_URL = "https://operator.example.com/wingman/events"
+EVENTS_SECRET = "events-secret-0123456789abcdef01234567"
+EVENTS_SETTINGS = {"events_url": EVENTS_URL, "events_secret": EVENTS_SECRET}
+
+
 class RecordingChannel(SimulatorChannel):
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
@@ -123,11 +128,13 @@ class World:
         whatsapp: bool = False,
         api_key: str | None = None,
         relay: RelayChannel | None = None,
+        events: bool = False,
     ):
         engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
         Base.metadata.create_all(engine)
         self.engine = engine
-        self.factory = make_session_factory(engine)
+        # With `events`, every change also writes its events (EVENTS_URL is set).
+        self.factory = make_session_factory(engine, events=events)
         self.channel = WhatsAppRecordingChannel() if whatsapp else RecordingChannel()
         # What the app (not the worker) tells the owner, e.g. a reply that wasn't delivered.
         self.notifier = RecordingNotifier()
@@ -149,6 +156,7 @@ class World:
             simulator_enabled=simulator_enabled,
             _env_file=None,
             wingman_api_key=api_key,
+            **(EVENTS_SETTINGS if events else {}),
             **(WHATSAPP_SETTINGS if whatsapp else {}),
         )
         deps = AppDeps(

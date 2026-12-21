@@ -94,6 +94,30 @@
   {% endif %}
 </section>
 
+<section class="card panel" aria-labelledby="events-heading">
+  <h2 id="events-heading">Events</h2>
+  {% if events %}
+  <p class="good">On: messages and drafts are posted to your own system as they happen.</p>
+  <dl class="facts">
+    <dt>Events URL</dt><dd><code>{{ events.url }}</code></dd>
+    <dt>Last delivered</dt><dd>{% if events.last_delivered_at %}{{ events.last_delivered_at.strftime("%d %b %H:%M:%S UTC") }}{% else %}–{% endif %}</dd>
+    <dt>Not delivered yet</dt><dd>{{ events.waiting }} waiting{% if events.last_error %} · last attempt failed: {{ events.last_error }}{% endif %}</dd>
+  </dl>
+  {% if events.dead %}
+  <h3>Dead events</h3>
+  <p class="muted small">These failed for 24 hours and won't be tried again.</p>
+  <ul class="dead-events">
+    {% for e in events.dead %}
+    <li><code>{{ e.type }}</code> · lead {{ e.lead_id }} · {{ e.created_at.strftime("%d %b %H:%M UTC") }} · {{ e.attempts }} attempts · {{ e.last_error or "–" }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% else %}
+  <p>Off: no events are sent.</p>
+  <p class="muted small">To post messages, drafts and insights to your own system as they happen, set <code>EVENTS_URL</code> and <code>EVENTS_SECRET</code> in Wingman's environment and restart it.</p>
+  {% endif %}
+</section>
+
 <section class="card panel" aria-labelledby="knowledge-heading">
   <h2 id="knowledge-heading">Knowledge</h2>
   <p>Live version <code>{{ knowledge_version }}</code> · <a href="/knowledge">View the knowledge base</a></p>
