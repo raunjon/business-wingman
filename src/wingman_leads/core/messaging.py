@@ -13,6 +13,7 @@ owner replying, so Wingman never drafts an answer to something already answered.
 """
 
 import hashlib
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -22,9 +23,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from wingman_leads.channels.base import Channel, SendContext
+from wingman_leads.channels.base import Channel, ChannelError, SendContext
 from wingman_leads.core.reply_wait import stored_seconds
 from wingman_leads.db.models import Draft, Lead, Message
+
+log = logging.getLogger(__name__)
 
 # Free text may only be sent this long after the lead's last message; after that, only templates.
 REPLY_WINDOW = timedelta(hours=24)
@@ -268,6 +271,19 @@ class MessagingCore:
             external_id = channel.send_text(lead.external_id, text, context=context)
         else:
             external_id = channel.send_text(lead.external_id, text)
+
+        # A channel that honours an idempotency key answers a repeat with the id it gave the
+        # first time: that reply is already stored, so this send changes nothing.
+        already = session.execute(
+            select(Message.id, Message.lead_id, Message.direction).where(
+                Message.channel == lead.channel, Message.external_id == external_id
+            )
+        ).first()
+        if already is not None:
+            if already.lead_id != lead.id or already.direction != "out":
+                log.warning("%s answered a message id already used elsewhere", lead.channel)
+                raise ChannelError("relay_unclear" if lead.channel == "relay" else "unclear")
+            return already.id
         message = Message(
             lead_id=lead.id,
             channel=lead.channel,

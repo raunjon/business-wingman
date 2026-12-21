@@ -293,3 +293,42 @@ def test_a_new_lead_message_changes_the_key(session, now):
     [after] = keys_for(core, session, lead_id, later, [("Sure", None)])
 
     assert before != after
+
+
+def honouring_keys(requests: list):
+    """A receiver that follows the contract: a key it has seen answers the same id."""
+    ids: dict[str, str] = {}
+
+    def handler(request):
+        requests.append(request)
+        key = json.loads(request.content)["idempotency_key"]
+        ids.setdefault(key, f"wamid.{len(ids) + 1}")
+        return httpx.Response(200, json={"message_id": ids[key]})
+
+    return handler
+
+
+def test_a_repeat_the_system_recognises_stores_nothing_new(session, now):
+    requests: list[httpx.Request] = []
+    core = core_with(relay(honouring_keys(requests)))
+    lead_id = inbound(core, session, "relay", now).lead_id
+
+    first = core.send_text(session, lead_id=lead_id, text="Sure", sender="owner", now=now)
+    again = core.send_text(session, lead_id=lead_id, text="Sure", sender="owner", now=now)
+
+    assert again == first
+    assert len(requests) == 2
+    assert session.query(Message).filter_by(direction="out").count() == 1
+
+
+def test_an_id_already_used_for_another_lead_is_unclear(session, now):
+    core = core_with(relay(accepted))
+    first = inbound(core, session, "relay", now, lead="lead-a").lead_id
+    second = inbound(core, session, "relay", now, lead="lead-b", n=2).lead_id
+    core.send_text(session, lead_id=first, text="Hi A", sender="owner", now=now)
+
+    with pytest.raises(ChannelError) as caught:
+        core.send_text(session, lead_id=second, text="Hi B", sender="owner", now=now)
+
+    assert caught.value.reason == "relay_unclear"
+    assert session.query(Message).filter_by(direction="out").count() == 1

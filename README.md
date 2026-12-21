@@ -190,6 +190,7 @@ The full description is the OpenAPI document at `/api/openapi.json` (it needs th
    ```python
    import hashlib, hmac, time
 
+
    def from_wingman(secret: str, body: bytes, timestamp: str, signature: str) -> bool:
        if abs(time.time() - int(timestamp)) > 300:
            return False

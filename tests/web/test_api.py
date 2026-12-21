@@ -610,3 +610,31 @@ def test_invalid_status_is_422(relayed):
 def test_status_needs_the_key(relayed):
     response = relayed.client.post("/api/messages/1/status", json={"status": "read"})
     assert response.status_code == 401
+
+
+def test_the_owner_replying_twice_the_same_way_is_one_message(tmp_path):
+    """Same reply, nothing new from the lead: same key, the receiver answers the same id."""
+    import httpx
+
+    from wingman_leads.channels.relay import RelayChannel
+
+    ids: dict[str, str] = {}
+
+    def honour(request):
+        key = json.loads(request.content)["idempotency_key"]
+        ids.setdefault(key, f"wamid.{len(ids) + 1}")
+        return httpx.Response(200, json={"message_id": ids[key]})
+
+    channel = RelayChannel(
+        RELAY_URL, RELAY_SECRET, client=httpx.Client(transport=httpx.MockTransport(honour))
+    )
+    w = World(tmp_path, api_key=KEY, relay=channel)
+    try:
+        lead_id = post(w, INBOUND, message_in()).json()["lead_id"]
+        w.login()
+        for _ in range(2):
+            response = w.client.post(f"/leads/{lead_id}/reply", data={"text": "Call you at 5?"})
+            assert response.status_code == 303
+        assert len(w.outbound()) == 1
+    finally:
+        w.engine.dispose()
