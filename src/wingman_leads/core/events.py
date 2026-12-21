@@ -117,9 +117,11 @@ def _forget(session: Session) -> None:
 
 
 def _after_rollback(session: Session, previous_transaction) -> None:
-    # A savepoint rolling back leaves the outer transaction's changes standing; objects it
-    # created are no longer persistent and are skipped at commit.
-    if not previous_transaction.nested:
+    # Only the outermost transaction rolling back undoes everything. A savepoint, or the inner
+    # transaction of a flush that failed inside one (not marked nested, but it has a parent),
+    # leaves the outer transaction's changes standing; objects it created are no longer
+    # persistent and are skipped at commit.
+    if previous_transaction.parent is None:
         _forget(session)
 
 

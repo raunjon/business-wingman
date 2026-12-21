@@ -169,6 +169,32 @@ def test_a_change_that_rolls_back_writes_no_event(world):
     assert events(world) == []
 
 
+def test_a_failed_flush_in_a_savepoint_keeps_the_events_of_what_still_commits(world):
+    from sqlalchemy.exc import IntegrityError
+
+    from wingman_leads.db.models import Lead
+
+    with world.factory() as session:
+        world.core.receive_inbound(
+            session,
+            channel="simulator",
+            external_lead_id="lead-9",
+            external_message_id="m-9",
+            kind="text",
+            body="Hello",
+            received_at=START,
+        )
+        try:
+            with session.begin_nested():
+                session.add(Lead(channel="simulator", external_id="lead-9", source="live"))
+                session.flush()
+        except IntegrityError:
+            pass  # recovered, as `_lock_or_create_lead` does after a concurrent first contact
+        session.commit()
+
+    assert types(world) == ["lead.created", "message.received"]
+
+
 def test_events_follow_each_leads_order(world):
     world.inbound(lead="a", n=1)
     world.inbound(lead="b", n=1)
