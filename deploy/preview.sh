@@ -31,6 +31,9 @@ MAX_PREVIEWS=5
 MAX_AGE_DAYS=7
 LABEL=wingman.preview
 LOCK_FILE="${TMPDIR:-/tmp}/wingman-deploy.lock"
+# A preview's fresh volume starts from a copy of master's database (yes), or empty (no). Read from the environment or
+# .env on this server; the copy holds staging's real leads, shown behind the dashboard password.
+COPY_STAGING_DATA=${PREVIEW_COPY_STAGING_DATA:-}
 HEALTH_TRIES=${PREVIEW_HEALTH_TRIES:-40}
 HEALTH_SLEEP=${PREVIEW_HEALTH_SLEEP:-3}
 
@@ -40,6 +43,15 @@ usage() {
 }
 
 dry_run=false
+
+# PREVIEW_COPY_STAGING_DATA from the environment, else from .env; yes unless it says no.
+copy_staging_data() {
+  local value=$COPY_STAGING_DATA
+  if [ -z "$value" ] && [ -f "$ENV_FILE" ]; then
+    value=$(sed -n 's/^PREVIEW_COPY_STAGING_DATA=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'[:space:]")
+  fi
+  case "$value" in no|false|0) echo no ;; *) echo yes ;; esac
+}
 
 # Echoes to stderr so the line still shows when the command's own output is discarded.
 run() {
@@ -127,6 +139,28 @@ prune_previews() {
   done
 }
 
+# Fills preview $1's fresh volume $2 with a copy of master's database, using the preview's image $3 (its `wingman
+# copy-db` opens master's file read-only and makes a consistent snapshot). Any reason not to copy (no master data
+# yet, master's schema newer than the branch, an image from before copy-db) leaves the preview to start empty.
+seed_from_staging() {
+  local key=$1 volume=$2 image=$3 staging_volume status=0
+  staging_volume=$(volume_for "$STAGING_KEY")
+  if ! $dry_run && ! docker volume inspect "$staging_volume" >/dev/null 2>&1; then
+    echo "    $STAGING_KEY has no data volume yet; $key starts empty"
+    return 0
+  fi
+  echo "==> Copying $STAGING_KEY's database into $key"
+  run docker run --rm --network none \
+    -v "$staging_volume:/from" \
+    -v "$volume:/data" \
+    "$image" wingman copy-db /from/wingman.db /data/wingman.db || status=$?
+  case "$status" in
+    0) ;;
+    3) echo "    $key starts empty" ;;
+    *) echo "    The copy failed (exit $status); $key starts empty" ;;
+  esac
+}
+
 # Waits until Traefik answers $HEALTH_PATH for Host $1, which proves the container is up and routed.
 wait_healthy() {
   local host=$1 try
@@ -174,10 +208,17 @@ build_and_run() {
       die "wingman check failed on $knowledge_dir; $container was left as it was."
   fi
 
+  # A volume that's new (first deploy) or about to be emptied starts from master's data, if wanted.
+  local fresh=no
+  if [ "$reset_data" = yes ] || ! docker volume inspect "$volume" >/dev/null 2>&1; then fresh=yes; fi
+
   echo "==> Starting $container"
   run docker rm -f "$container" >/dev/null 2>&1 || true
   if [ "$reset_data" = yes ]; then
     run docker volume rm "$volume" >/dev/null 2>&1 || true
+  fi
+  if [ "$key" != "$STAGING_KEY" ] && [ "$fresh" = yes ] && [ "$(copy_staging_data)" = yes ]; then
+    seed_from_staging "$key" "$volume" "$image"
   fi
   run docker run -d --name "$container" --network "$NETWORK" --restart unless-stopped \
     "${env_files[@]}" \

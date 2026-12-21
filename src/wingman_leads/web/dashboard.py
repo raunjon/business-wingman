@@ -1,5 +1,6 @@
 """Dashboard pages: the Desk, with the list of every chat (those waiting for the owner first), one
-lead's conversation and reply box, and the knowledge its draft used.
+lead's conversation and reply box, and the chat info panel behind the header's ⓘ button: the lead,
+the knowledge the pending draft used, what the chat is about and its past drafts.
 
 Every route here needs a logged-in session. Actions answer with a redirect (post/redirect/get),
 so a phone's back button or a reload never repeats a send. When an action is refused, the
@@ -18,12 +19,14 @@ from sqlalchemy.orm import Session
 from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
-from wingman_leads.checks.run import FactMark, mark_facts
+from wingman_leads.checks.run import FactMark, check_reply, mark_facts
 from wingman_leads.core import actions
+from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.messaging import REPLY_WINDOW, WindowClosed
 from wingman_leads.core.priority import ROUTING_CODES, Priority, chat_priority
-from wingman_leads.core.views import ChatFilter, ChatSummary, all_chats, lead_view
+from wingman_leads.core.views import ChatFilter, ChatSummary, LeadView, all_chats, lead_view
 from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.knowledge.check import RESERVED_CATEGORY
 from wingman_leads.knowledge.models import Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
 
@@ -60,6 +63,24 @@ PAGE_OF_MESSAGES = 100
 
 # How many avatar colours app.css defines (.avatar-0 to .avatar-6); a lead keeps its colour by id.
 AVATAR_COLOURS = 7
+
+# The cookie that keeps the info panel open between chats on laptops (desk.js sets it).
+INFO_COOKIE = "chat_info"
+
+# What became of a draft, newest first in the info panel's "Past drafts".
+_OUTCOMES = {
+    "sent": "Sent as drafted",
+    "sent_edited": "Edited, then sent",
+    "auto_sent": "Sent by Wingman",
+    "replied_by_owner": "You replied yourself",
+    "handled_outside": "Handled outside the chat",
+    "superseded": "Replaced: the lead wrote again",
+    "expired": "Expired: the reply window closed",
+}
+# How many past drafts the panel lists.
+PAST_DRAFTS = 10
+
+_SOURCES = {"live": "Live", "simulator": "Simulator", "import": "Import"}
 
 # What the reply card can be asked to do with Wingman's draft (`?draft=` on the lead page).
 # "edit" moves it into the composer; "dismiss" hides it so the owner writes their own reply.
@@ -117,8 +138,8 @@ def _desk(
 ) -> Response:
     """The Desk: the chat list, one lead's conversation with its reply box, and the knowledge
     its draft used. `mode` says which pane a phone shows ("list" or "lead"). `composer_text`
-    puts the owner's own words back in the box after a refused send; with a draft pending,
-    that opens the draft in the composer, since those words are the owner's edit of it. With
+    puts the owner's own words back in the box after a refused send; `draft_view` says which
+    box: "edit" for an edit of Wingman's draft, "card" for the owner's own reply. With
     `open_first`, the first waiting chat in the list is opened (on wide screens; a phone shows
     the list)."""
     deps = request.app.state.deps
@@ -147,10 +168,9 @@ def _desk(
                 raise HTTPException(404, "No such lead") from None
             draft = view.pending_draft
             card = _card(draft, k, now) if draft else None
+            [chat] = all_chats(session, lead_ids=[view.lead.id])
             if card:
                 card["quote"] = _quote(view, draft)
-                if composer_text is not None:
-                    draft_view = "edit"
                 if not draft.reply:
                     draft_view = "none"
             else:
@@ -167,6 +187,7 @@ def _desk(
                 "facts": [_fact(c, k) for c in draft.citations] if draft else [],
                 "window_open": view.window_open,
                 "composer_text": composer_text,
+                "info": _info(view, chat, k, now, zone),
                 "draft_view": draft_view,
             }
         context = {
@@ -179,6 +200,8 @@ def _desk(
             "recent_chats": [_chat_row(c, now, zone, selected_id) for c in recent],
             "lead": lead,
             "error": ERRORS.get(error or ""),
+            # Laptops keep the panel open between chats until it is closed; phones ignore this.
+            "info_open": lead is not None and request.cookies.get(INFO_COOKIE) == "open",
         }
     return request.app.state.templates.TemplateResponse(
         request, "desk.html", context, status_code=status_code
@@ -221,6 +244,7 @@ def send_draft(
                     error=code,
                     composer_text=final_text,
                     status_code=409,
+                    draft_view="edit",
                 )
             return _refused(lead_id, code)
         except WindowClosed:
@@ -230,7 +254,7 @@ def send_draft(
             # in the composer: their edit, or the draft itself when they sent it as drafted.
             if final_text is None:
                 final_text = session.scalar(select(Draft.reply).where(Draft.id == draft_id))
-            return _send_failed(request, lead_id, failed, final_text)
+            return _send_failed(request, lead_id, failed, final_text, draft_view="edit")
         except ValueError:
             return _refused(lead_id, "empty")
     return RedirectResponse("/", status_code=303)
@@ -249,7 +273,8 @@ def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> 
         except WindowClosed:
             return _refused(lead_id, "window_closed")
         except ChannelError as failed:
-            return _send_failed(request, lead_id, failed, text)
+            # Still the owner's own reply: the box must not turn into an edit of the draft.
+            return _send_failed(request, lead_id, failed, text, draft_view="card")
     return RedirectResponse("/", status_code=303)
 
 
@@ -268,10 +293,10 @@ def _require_lead(session: Session, lead_id: int) -> None:
 
 
 def _send_failed(
-    request: Request, lead_id: int, failed: ChannelError, text: str | None
+    request: Request, lead_id: int, failed: ChannelError, text: str | None, *, draft_view: str
 ) -> Response:
     """The lead page again, with why the channel didn't send and the owner's words kept in the
-    box (`None` keeps the draft's own text). Not a redirect, which would lose those words."""
+    box that sent them (`draft_view`). Not a redirect, which would lose those words."""
     return _desk(
         request,
         lead_id,
@@ -279,6 +304,7 @@ def _send_failed(
         error=f"send_{failed.reason}",
         composer_text=text,
         status_code=502,
+        draft_view=draft_view,
     )
 
 
@@ -296,9 +322,19 @@ def _not_pending_code(status: str) -> str:
 
 def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
     """What the lead page shows about one pending draft: the reply card (BW-51)."""
-    # Judged as the checks judged it: against the knowledge now, at the draft's own time.
-    marks = mark_facts(draft.reply, draft.citations, k, draft.created_at) if draft.reply else []
-    notes_and_alerts = _notes_and_alerts(draft)
+    # Judged as the checks judged it, at the draft's own time, but against the knowledge now:
+    # the marks and the verdict must agree even if the knowledge changed since it was drafted.
+    if draft.reply:
+        marks = mark_facts(draft.reply, draft.citations, k, draft.created_at)
+        failures = [
+            f.to_dict()
+            for f in check_reply(
+                draft.reply, draft.citations, draft.categories, k, draft.created_at
+            )
+        ]
+    else:
+        marks, failures = [], draft.check_failures
+    notes_and_alerts = _notes_and_alerts(draft, failures)
     return {
         "id": draft.id,
         "lead_id": draft.lead_id,
@@ -319,6 +355,45 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
         # "none" marks a draft held for a person without calling a model (a photo, say).
         "model": None if draft.model == "none" else draft.model,
         "model_label": model_label(draft.model),
+    }
+
+
+def _info(view: LeadView, chat: ChatSummary, k: Knowledge, now: datetime, zone: ZoneInfo) -> dict:
+    """The chat info panel, less what the pending draft's card already holds: the lead's
+    details, what the chat is about and how urgent it is, and what became of its past drafts."""
+    lead = view.lead
+    first = lead.created_at.astimezone(zone)
+    rows = []
+    if lead.channel == "whatsapp_cloud":
+        rows.append(("Phone", f"+{lead.external_id}"))
+    rows += [
+        ("Channel", _CHANNELS.get(lead.channel, lead.channel.capitalize())),
+        ("First contact", f"{day_label(lead.created_at, now, zone)}, {first:%H:%M}"),
+        ("Messages", str(view.earlier + len(view.messages))),
+        ("Source", _SOURCES.get(lead.source, lead.source.capitalize())),
+    ]
+    labels = {**{c.id: c.label for c in k.categories}, RESERVED_CATEGORY: OTHER_LABEL}
+    categories = view.pending_draft.categories if view.pending_draft else chat.categories
+    past = [d for d in reversed(view.drafts) if d.status != "pending"][:PAST_DRAFTS]
+    return {
+        "rows": rows,
+        "categories": [labels.get(c, c) for c in categories or []],
+        # Only an open chat has a priority worth reading; an answered one is low by definition.
+        "priority": chat_priority(chat, k=k, now=now) if chat.open else None,
+        "past": [_past_draft(d, now, zone) for d in past],
+        "any_drafts": bool(view.drafts),
+    }
+
+
+def _past_draft(draft: Draft, now: datetime, zone: ZoneInfo) -> dict:
+    """One line of "Past drafts": what became of it and when (when it was decided, else made)."""
+    at = draft.decided_at or draft.created_at
+    return {
+        "outcome": _OUTCOMES.get(draft.status, draft.status),
+        "status": draft.status,
+        "when": f"{day_label(at, now, zone)}, {at.astimezone(zone):%H:%M}",
+        "iso": at.isoformat(),
+        "text": (draft.final_text or draft.reply or "").strip(),
     }
 
 
@@ -367,14 +442,17 @@ def _quote(view, draft: Draft) -> str:
     return last.body if last.kind == "text" else _NOT_TEXT_SHORT
 
 
-def _notes_and_alerts(draft: Draft) -> dict[str, list[str]]:
+def _notes_and_alerts(
+    draft: Draft, failures: list[dict[str, str]] | None = None
+) -> dict[str, list[str]]:
     """Why a draft needs the owner, split by severity: `alerts` could make the reply wrong,
-    `notes` only explain why a person decides. Each check detail is already a plain sentence."""
+    `notes` only explain why a person decides. Each check detail is already a plain sentence.
+    `failures` replaces the stored check failures (the card re-checks against knowledge now)."""
     alerts: list[str] = []
     notes: list[str] = [draft.needs_human_reason] if draft.needs_human_reason else []
     if draft.error:
         alerts.append(f"The assistant couldn't write a reply ({draft.error}).")
-    for f in draft.check_failures:
+    for f in draft.check_failures if failures is None else failures:
         text = f.get("detail") or f.get("code", "")
         (notes if f.get("code") in ROUTING_CODES else alerts).append(text)
     return {"alerts": alerts, "notes": notes}
@@ -509,7 +587,9 @@ def thread(
             _bubble(m, view.lead, zone) if lead_side is None else _lead_bubble(m, lead_side, zone)
         )
         if m.direction == "in":
-            last_in = m.created_at
+            # Messages come in ID order, and an older one can be delivered late:
+            # the window runs from the latest inbound seen so far.
+            last_in = max(last_in, m.created_at) if last_in else m.created_at
     if last_in and now > last_in + REPLY_WINDOW and lead_side is None:
         items.append(_window_closed(last_in + REPLY_WINDOW, zone))
     for item, following in zip(items, [*items[1:], None], strict=True):
