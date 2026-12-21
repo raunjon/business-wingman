@@ -44,6 +44,10 @@ def test_a_removed_category_shows_its_id():
     assert (gone.label, gone.removed) == ("parking (removed)", True)
 
 
+def test_the_drafters_own_other_category_is_not_removed():
+    assert tags(K, ["other"]) == [CategoryTag("other", "Other")]
+
+
 def test_a_category_without_a_name_is_named_from_its_id():
     k = K.model_copy(
         update={"categories": [c.model_copy(update={"name": None}) for c in K.categories]}
