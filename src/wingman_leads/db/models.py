@@ -155,6 +155,10 @@ class Draft(Base):
     covers_up_to_message_id: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Who decided it: "desk" (the dashboard), "auto" (sent automatically) or the name a
+    # business's system gave through the API. Null for drafts closed by events (superseded,
+    # expired, a reply recorded by the business's system) and for drafts decided before it.
+    decided_by: Mapped[str | None] = mapped_column(String(100))
 
     lead: Mapped[Lead] = relationship(back_populates="drafts")
     # The outbound messages that carried this draft.

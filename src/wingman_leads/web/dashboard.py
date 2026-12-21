@@ -525,7 +525,12 @@ def send_draft(
                 return _refused(lead_id, "empty")
         try:
             actions.approve(
-                session, draft_id, core=deps.core, now=deps.clock(), final_text=final_text
+                session,
+                draft_id,
+                core=deps.core,
+                now=deps.clock(),
+                final_text=final_text,
+                decided_by="desk",
             )
         except actions.DraftNotPending as refused:
             code = _not_pending_code(refused.status)
@@ -563,7 +568,9 @@ def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> 
         if not text.strip():
             return _refused(lead_id, "empty")
         try:
-            actions.reply_myself(session, lead_id, text.strip(), core=deps.core, now=deps.clock())
+            actions.reply_myself(
+                session, lead_id, text.strip(), core=deps.core, now=deps.clock(), decided_by="desk"
+            )
         except WindowClosed:
             return _refused(lead_id, "window_closed")
         except ChannelError as failed:
@@ -577,7 +584,7 @@ def handled(request: Request, lead_id: int) -> Response:
     deps = request.app.state.deps
     with deps.session_factory() as session:
         _require_lead(session, lead_id)
-        actions.handled_outside(session, lead_id, now=deps.clock())
+        actions.handled_outside(session, lead_id, now=deps.clock(), decided_by="desk")
     return RedirectResponse("/", status_code=303)
 
 

@@ -145,7 +145,16 @@ def test_openapi_document(world):
 
     assert response.status_code == 200
     doc = response.json()
-    assert set(doc["paths"]) == {INBOUND, OUTBOUND, "/api/messages/{ref}/status"}
+    assert set(doc["paths"]) == {
+        INBOUND,
+        OUTBOUND,
+        "/api/messages/{ref}/status",
+        "/api/drafts",
+        "/api/drafts/{draft_id}",
+        "/api/drafts/{draft_id}/send",
+        "/api/drafts/{draft_id}/reply",
+        "/api/drafts/{draft_id}/handled-outside",
+    }
     assert doc["components"]["securitySchemes"]["apiKey"]["scheme"] == "bearer"
     # Only the API: the dashboard's routes are not part of it.
     assert not any(path.startswith("/leads") for path in doc["paths"])
