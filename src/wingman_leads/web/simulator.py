@@ -9,26 +9,33 @@ Only mounted when `SIMULATOR_ENABLED` is on; every route needs a logged-in sessi
 """
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from wingman_leads.core.views import lead_view
+from wingman_leads.core.views import ChatFilter, ChatSummary, all_chats, lead_view
 from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, process_due
 from wingman_leads.db.models import Lead
 from wingman_leads.web.auth import require_login
+from wingman_leads.web.dashboard import (
+    AVATAR_COLOURS,
+    PAGE_OF_MESSAGES,
+    avatar_initials,
+    chat_time,
+    thread,
+)
 
 router = APIRouter(prefix="/simulator", dependencies=[Depends(require_login)])
 
 CHANNEL = "simulator"
 SOURCE = "simulator"
-_NOT_TEXT = "(photo)"
 
 
 def slug(name: str) -> str:
@@ -38,20 +45,24 @@ def slug(name: str) -> str:
 
 
 @router.get("")
-def page(request: Request, lead: str | None = None) -> Response:
+def page(
+    request: Request, lead: str | None = None, new: bool = False, messages: int = 0
+) -> Response:
+    """The simulator as a chat app seen from the lead's side: a list of simulator leads, and the
+    picked lead's conversation with a composer. With no lead picked (or `new`), the chat pane
+    asks for a new lead's name. A phone shows one pane at a time, as on the Desk."""
     deps = request.app.state.deps
+    now = deps.clock()
+    zone = deps.holder.current.settings.zone
     with deps.session_factory() as session:
-        leads = session.scalars(
-            select(Lead).where(Lead.source == SOURCE).order_by(Lead.last_inbound_at.desc())
-        ).all()
-        picked = _lead(session, lead) if lead else None
+        picked = _lead(session, lead) if lead and not new else None
+        chats = all_chats(session, filters=ChatFilter(channel=CHANNEL))
+        rows = [_row(c, now, zone, picked) for c in chats if c.lead.source == SOURCE]
         context = {
-            "leads": [
-                {"id": x.external_id, "name": x.display_name or x.external_id} for x in leads
-            ],
-            "picked": picked.external_id if picked else None,
-            "picked_name": (picked.display_name or picked.external_id) if picked else "",
-            "messages": _messages(request, session, picked) if picked else [],
+            # A phone opens on the list once there is one to pick from.
+            "mode": "lead" if picked or new or not rows else "list",
+            "chats": rows,
+            "picked": _picked(request, session, picked, messages) if picked else None,
         }
     return request.app.state.templates.TemplateResponse(request, "simulator.html", context)
 
@@ -99,11 +110,11 @@ def send(
 
 
 @router.get("/{external_id}/messages")
-def messages(request: Request, external_id: str) -> Response:
+def messages(request: Request, external_id: str, messages: int = 0) -> Response:
     """The conversation as the lead sees it; the page polls this so replies show up."""
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        return _fragment(request, session, _lead(session, external_id))
+        return _fragment(request, session, _lead(session, external_id), messages)
 
 
 @router.post("/run-due")
@@ -156,22 +167,51 @@ def _lead(session: Session, external_id: str) -> Lead:
     return lead
 
 
-def _messages(request: Request, session: Session, lead: Lead) -> list[dict]:
+def _row(chat: ChatSummary, now: datetime, zone: ZoneInfo, picked: Lead | None) -> dict:
+    """One simulator lead in the list, with its last message as the lead sees it."""
+    lead, last = chat.lead, chat.last_message
+    if last is None:
+        preview, at = "", lead.created_at
+    else:
+        at = last.created_at
+        text = (last.body or "").strip() if last.kind == "text" else "Photo"
+        preview = text.splitlines()[0] if text else ""
+    return {
+        "id": lead.external_id,
+        "name": lead.display_name or lead.external_id,
+        "initials": avatar_initials(lead.display_name or lead.external_id),
+        "colour": lead.id % AVATAR_COLOURS,
+        "preview": preview,
+        "mine": last is not None and last.direction == "in",
+        "when": chat_time(at, now, zone),
+        "selected": picked is not None and picked.id == lead.id,
+    }
+
+
+def _picked(request: Request, session: Session, lead: Lead, show: int) -> dict:
+    name = lead.display_name or lead.external_id
+    return {
+        "id": lead.external_id,
+        "lead_id": lead.id,
+        "name": name,
+        "initials": avatar_initials(name),
+        "colour": lead.id % AVATAR_COLOURS,
+        "show": show,
+        "thread": _thread(request, session, lead, show),
+    }
+
+
+def _thread(request: Request, session: Session, lead: Lead, show: int) -> list[dict]:
     deps = request.app.state.deps
-    zone = deps.holder.current.settings.zone
-    view = lead_view(session, lead.id, now=deps.clock())
-    return [
-        {
-            # Seen from the lead's side: their own messages are "me", replies are the business.
-            "mine": m.direction == "in",
-            "body": m.body if m.kind == "text" else _NOT_TEXT,
-            "at": m.created_at.astimezone(zone).strftime("%H:%M"),
-        }
-        for m in view.messages
-    ]
+    k = deps.holder.current
+    now = deps.clock()
+    show = max(show, PAGE_OF_MESSAGES)
+    view = lead_view(session, lead.id, now=now, limit=show)
+    here = f"/simulator?lead={quote(lead.external_id)}"
+    return thread(view, now, k.settings.zone, show, here=here, lead_side=k.settings.name)
 
 
-def _fragment(request: Request, session: Session, lead: Lead) -> Response:
+def _fragment(request: Request, session: Session, lead: Lead, show: int = 0) -> Response:
     return request.app.state.templates.TemplateResponse(
-        request, "_sim_messages.html", {"messages": _messages(request, session, lead)}
+        request, "_thread.html", {"thread": _thread(request, session, lead, show)}
     )

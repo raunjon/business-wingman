@@ -1,0 +1,24 @@
+{# The bubbles of one conversation: the Desk's, and the simulator's seen from the lead's side. #}
+{% for item in thread %}
+{% if item.type == "earlier" %}
+<li class="earlier"><a href="{{ item.href }}" hx-boost="true">Show {{ item.count }} earlier messages</a></li>
+{% elif item.type == "day" %}
+<li class="day" role="separator">{{ item.label }}</li>
+{% elif item.type == "system" %}
+<li class="system">{{ item.text }}</li>
+{% else %}
+<li class="msg msg-{{ item.direction }}{% if item.tail %} tail{% endif %}{% if item.media %} media{% endif %}">
+  {%- if item.by_wingman %}<span class="by" aria-hidden="true">Sent by Wingman</span>{% endif -%}
+  <span class="body"><span class="visually-hidden">{{ item.who }}, {{ item.time }}: </span>{{ item.body }}</span>
+  <span class="meta"><span aria-hidden="true">{{ item.time }}</span>
+    {%- if item.delivery_label %}
+    <span class="delivery delivery-{{ item.delivery }}" role="img" aria-label="{{ item.delivery_label }}" title="{{ item.delivery_label }}">
+      {%- if item.delivery == "sent" %}✓{% elif item.delivery == "failed" %}!{% else %}✓✓{% endif -%}
+    </span>
+    {%- endif %}</span>
+  {%- if item.delivery_error %}
+  <span class="delivery-error">Not delivered. {{ item.delivery_error }}</span>
+  {%- endif %}
+</li>
+{% endif %}
+{% endfor %}
