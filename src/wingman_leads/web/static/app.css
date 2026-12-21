@@ -649,6 +649,7 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .sim-new:hover { background: var(--canvas); }
 .sim-desk { flex: none; margin-left: auto; font-size: 0.85rem; font-weight: 700; white-space: nowrap; }
 .composer-new .sim-name {
+  order: -2;
   flex-basis: 100%;
   min-height: var(--tap);
   padding: 0 1rem;
@@ -659,6 +660,8 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   border-radius: 22px;
 }
 .composer-attach {
+  /* After Send in the markup (Send is the form's default button), first on the line. */
+  order: -1;
   flex: none;
   display: inline-flex;
   align-items: center;

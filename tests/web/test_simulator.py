@@ -396,6 +396,21 @@ def test_photo_is_an_attachment_button_beside_the_composer(world):
     assert 'class="composer-send"' in composer
 
 
+@pytest.mark.parametrize("url", ["/simulator", "/simulator?lead=asha-rao"])
+def test_enter_sends_text_not_a_photo(world, url):
+    # Enter in the lead-name input submits with the form's first submit button: that must be
+    # Send (text), never the photo button, which skips validation and drops the typed text.
+    send(world)
+
+    page = world.client.get(url).text
+
+    composer = page[page.index('<form method="post" action="/simulator/send" class="composer') :]
+    composer = composer[: composer.index("</form>")]
+    first_submit = composer[composer.index('<button type="submit"') :]
+    send_button = '<button type="submit" class="composer-send" name="kind" value="text"'
+    assert first_submit.startswith(send_button)
+
+
 def test_a_photo_shows_as_a_photo_bubble(world):
     send(world, text="", kind="other")
 

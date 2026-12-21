@@ -61,11 +61,13 @@
       <label for="lead_name" class="visually-hidden">Lead name</label>
       <input id="lead_name" name="lead_name" class="sim-name" required placeholder="Lead name, e.g. Asha Rao" autocomplete="off">
       {% endif %}
-      <button type="submit" class="composer-attach" name="kind" value="other" formnovalidate
-              aria-label="Send a photo" title="Send a photo"><span aria-hidden="true">📷</span></button>
       <label for="text" class="visually-hidden">Message{% if picked %} as {{ picked.name }}{% endif %}</label>
       <textarea id="text" name="text" rows="1" required placeholder="How much is the next event?"></textarea>
+      {# Send comes first in the form: Enter in the name input submits with the first
+         submit button. CSS puts the photo button back on the left. #}
       <button type="submit" class="composer-send" name="kind" value="text" aria-label="Send" title="Send"><span aria-hidden="true">➤</span></button>
+      <button type="submit" class="composer-attach" name="kind" value="other" formnovalidate
+              aria-label="Send a photo" title="Send a photo"><span aria-hidden="true">📷</span></button>
     </form>
     <form method="post" action="/simulator/run-due" class="sim-run" hx-post="/simulator/run-due" hx-swap="none">
       {% if picked %}<input type="hidden" name="lead" value="{{ picked.id }}">{% endif %}
