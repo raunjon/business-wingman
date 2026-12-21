@@ -61,7 +61,7 @@ request without the key never has its body read. Errors are JSON:
 - `POST /api/messages/inbound` → `MessagingCore.receive_inbound` on channel `relay`.
   `kind` is `text` (needs `body`) or `other` (stored as `[label]`, answered by a person).
 - `POST /api/messages/outbound` → `MessagingCore.record_outbound`: stores an outbound message
-  with `sender="api"` and an optional `template` name (new column, migration 0006). It counts
+  with `sender="api"` and an optional `template` name (new column, migration 0007). It counts
   as the owner replying to everything the lead wrote up to `sent_at`: pending drafts covering
   only those messages become `replied_by_owner`, the answered watermark moves up, and the
   scheduled draft is cancelled unless the lead wrote after `sent_at`. The 24-hour window is

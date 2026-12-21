@@ -6,7 +6,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 
 from wingman_leads.db.base import Base
 
@@ -75,3 +75,34 @@ def test_exported_url_beats_dotenv(tmp_path, monkeypatch):
 
     assert "leads" in tables_in(exported)
     assert not (tmp_path / "from_dotenv.db").exists()
+
+
+def test_existing_chats_start_read_after_the_unread_upgrade(tmp_path):
+    """0006 (BW-52) sets each chat's seen-up-to to its newest message, so nothing lights up."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0005")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO leads (id, channel, external_id, source, created_at)"
+                " VALUES (1, 'simulator', 'a', 'live', '2026-12-21'),"
+                " (2, 'simulator', 'b', 'live', '2026-12-21')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO messages (id, lead_id, channel, direction, kind, body, sender,"
+                " source, created_at) VALUES"
+                " (1, 1, 'simulator', 'in', 'text', 'Hi', 'lead', 'live', '2026-12-21'),"
+                " (2, 1, 'simulator', 'in', 'text', 'Hi?', 'lead', 'live', '2026-12-21')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as conn:
+        seen = dict(conn.execute(text("SELECT id, owner_seen_up_to_message_id FROM leads")).all())
+    engine.dispose()
+    assert seen == {1: 2, 2: None}

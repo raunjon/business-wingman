@@ -1,0 +1,5 @@
+{# Why the shown draft's automatic send failed. Its own part, so a live update can bring a new
+   warning without touching the reply box (`warning_oob`). #}
+<div id="reply-warning"{% if warning_oob %} hx-swap-oob="true"{% endif %}>
+  {%- if lead.draft and lead.draft.send_error %}<p class="banner banner-error" role="alert">{{ lead.draft.send_error }}</p>{% endif -%}
+</div>

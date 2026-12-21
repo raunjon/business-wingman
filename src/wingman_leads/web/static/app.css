@@ -402,6 +402,9 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   font-weight: 800;
   white-space: nowrap;
 }
+/* Unread (BW-52): the lead wrote since the owner last opened the chat. */
+.unread { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--primary); align-self: center; }
+
 .empty { padding: 1.5rem 1.1rem; }
 .empty p { margin: 0 0 0.4rem; }
 
@@ -482,7 +485,26 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .banner { margin: 0.75rem 1.1rem 0; padding: 0.6rem 0.85rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .banner-error { color: var(--alert); background: var(--alert-soft); border-color: transparent; }
 
-.reply-area { padding: 0 1.1rem 1.1rem; }
+.reply-area { position: relative; padding: 0 1.1rem 1.1rem; }
+/* "↓ New message" (BW-52): a message came in while the owner was reading further up. */
+.new-pill {
+  position: fixed;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  padding: 0.4rem 0.9rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-ink);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.2);
+  cursor: pointer;
+}
+.new-pill[hidden] { display: none; }
 .reply-area .banner { margin: 0 0 0.5rem; }
 .note {
   list-style: none;
@@ -777,6 +799,8 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   .nav-link { justify-content: center; min-height: var(--tap); padding: 0 0.25rem; font-size: 0.88rem; }
   .page { padding-bottom: 5.5rem; }
   .desk { padding-bottom: 4.5rem; }
+  /* Above the bottom navigation (a tap target plus its padding and the safe area), in front of it. */
+  .new-pill { bottom: calc(var(--tap) + 0.6rem + env(safe-area-inset-bottom) + 0.75rem); z-index: 11; }
   .pane-list, .pane-chat { min-height: calc(100vh - 48px - 4.5rem); }
   /* The composer stays at the bottom, above the bottom bar; while typing, the on-screen
      keyboard takes that room, so the bar steps aside and the composer sits on the keyboard. */
@@ -794,6 +818,7 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 
 /* Tablet and up: the list beside the conversation. */
 @media (min-width: 760px) {
+  .new-pill { position: absolute; bottom: calc(100% + 0.5rem); }
   .desk {
     display: grid;
     grid-template-columns: 300px minmax(0, 1fr);

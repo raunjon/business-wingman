@@ -56,6 +56,9 @@ class Lead(Base):
     resolved_up_to_message_id: Mapped[int | None]
     # The last time the owner marked the lead handled outside the chat.
     handled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The newest message the owner has seen in this chat: a later inbound one makes it unread.
+    # Never moves backwards.
+    owner_seen_up_to_message_id: Mapped[int | None]
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"

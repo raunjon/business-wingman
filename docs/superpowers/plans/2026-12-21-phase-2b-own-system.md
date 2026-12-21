@@ -38,7 +38,7 @@ its new base and retargeted.
 
 ### Task 1 (BW-34): Messaging API
 
-**Files:** create `web/api.py`, `channels/relay.py`, migration `0006_message_template`;
+**Files:** create `web/api.py`, `channels/relay.py`, migration `0007_message_template`;
 modify `core/messaging.py` (`record_outbound`, duplicates answer the stored ids), `db/models.py`
 (`Message.template`), `settings.py` (`wingman_api_key`), `web/app.py`, `web/dashboard.py`,
 `web/leads_page.py`, `desk.html`, `.env.example`, README, ledger.
