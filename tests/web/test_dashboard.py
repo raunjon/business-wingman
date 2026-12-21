@@ -31,6 +31,16 @@ def waiting(world):
 # ---------------------------------------------------------------- login
 
 
+def test_simulator_replies_show_as_delivered(world, waiting):
+    lead_id, draft_id = waiting
+    world.client.post(f"/drafts/{draft_id}/send")
+
+    page = world.client.get(f"/leads/{lead_id}").text
+
+    assert 'class="delivery delivery-delivered"' in page
+    assert 'aria-label="Delivered"' in page
+
+
 def test_requires_login(tmp_path):
     w = World(tmp_path)
     for path in ("/", "/leads/1"):

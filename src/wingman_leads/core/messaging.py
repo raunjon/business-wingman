@@ -165,6 +165,10 @@ class MessagingCore:
             draft_id=draft_id,
             source=lead.source,
             created_at=now,
+            # A channel that reports delivery (the Cloud API) moves this on later; one that
+            # can't (the simulator) has nothing more to say, so its messages count as delivered.
+            delivery_status="sent" if getattr(channel, "reports_delivery", False) else "delivered",
+            delivery_status_at=now,
         )
         session.add(message)
         session.flush()

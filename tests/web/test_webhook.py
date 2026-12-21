@@ -390,3 +390,146 @@ def test_no_webhook_without_whatsapp_settings(tmp_path):
         assert deliver(w, payload("text")).status_code == 404
     finally:
         w.engine.dispose()
+
+
+# ---------------------------------------------------------------- delivery statuses (BW-31)
+
+
+def status_payload(wamid: str, value: str, seconds: int, errors: list | None = None) -> dict:
+    data = payload("status")
+    report = data["entry"][0]["changes"][0]["value"]["statuses"][0]
+    report.update(id=wamid, status=value, timestamp=str(int(START.timestamp()) + seconds))
+    if errors is not None:
+        report["errors"] = errors
+        report.pop("conversation", None)
+        report.pop("pricing", None)
+    return data
+
+
+UNDELIVERABLE = [
+    {
+        "code": 131026,
+        "title": "Message undeliverable",
+        "message": "Message undeliverable",
+        "error_data": {"details": "Message Undeliverable."},
+    }
+]
+
+
+@pytest.fixture
+def replied(world):
+    """Asha wrote on WhatsApp and the owner's reply went out as wamid.out-1."""
+    deliver(world, payload("text"))
+    [draft_id] = world.draft(result())
+    world.login()
+    assert world.client.post(f"/drafts/{draft_id}/send").status_code == 303
+    return the_lead(world).id
+
+
+def outbound(world: World) -> Message:
+    with world.factory() as session:
+        return session.scalars(select(Message).where(Message.direction == "out")).one()
+
+
+def test_a_reply_starts_as_sent(world, replied):
+    message = outbound(world)
+    assert message.external_id == "wamid.out-1"
+    assert message.delivery_status == "sent"
+
+
+def test_statuses_in_order(world, replied):
+    for value, seconds in (("sent", 1), ("delivered", 2), ("read", 9)):
+        assert deliver(world, status_payload("wamid.out-1", value, seconds)).status_code == 200
+
+    message = outbound(world)
+    assert message.delivery_status == "read"
+    assert message.delivery_status_at == START + timedelta(seconds=9)
+
+
+def test_statuses_out_of_order(world, replied):
+    for value, seconds in (("read", 9), ("sent", 1), ("delivered", 2)):
+        deliver(world, status_payload("wamid.out-1", value, seconds))
+
+    assert outbound(world).delivery_status == "read"
+
+
+def test_failure_after_delivered_tells_the_owner_and_waits_again(world, replied):
+    deliver(world, status_payload("wamid.out-1", "delivered", 2))
+
+    response = deliver(world, status_payload("wamid.out-1", "failed", 5, UNDELIVERABLE))
+
+    assert response.status_code == 200
+    message = outbound(world)
+    assert message.delivery_status == "failed"
+    assert message.delivery_error_code == 131026
+    assert message.delivery_error == "Message undeliverable"
+    # The owner is told, by name, with a link to the lead.
+    [(title, body, url)] = world.notifier.sent
+    assert "Asha" in body and LEAD not in body and "Message undeliverable" not in body
+    assert url.endswith(f"/leads/{replied}")
+    # The lead is waiting again, with why, and an empty box to write in.
+    queue = world.client.get("/").text
+    assert "Asha" in queue
+    page = world.client.get(f"/leads/{replied}").text
+    assert "Your reply didn&#39;t reach Asha." in page
+    assert "can&#39;t receive the message" in page
+    assert f'action="/leads/{replied}/reply"' in page
+
+
+def test_a_repeated_failure_is_reported_once(world, replied):
+    deliver(world, status_payload("wamid.out-1", "failed", 5, UNDELIVERABLE))
+    deliver(world, status_payload("wamid.out-1", "failed", 5, UNDELIVERABLE))
+
+    assert len(world.notifier.sent) == 1
+    with world.factory() as session:
+        assert (
+            session.scalar(select(func.count()).select_from(Draft).where(Draft.status == "pending"))
+            == 1
+        )
+
+
+def test_status_for_an_unknown_message_changes_nothing(world, replied):
+    response = deliver(world, status_payload("wamid.sent-elsewhere", "failed", 5, UNDELIVERABLE))
+
+    assert response.status_code == 200
+    assert outbound(world).delivery_status == "sent"
+    assert world.notifier.sent == []
+
+
+def test_status_for_another_number_is_ignored(world, replied):
+    data = status_payload("wamid.out-1", "read", 9)
+    data["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "999"
+
+    deliver(world, data)
+
+    assert outbound(world).delivery_status == "sent"
+
+
+def test_a_failed_notification_still_stores_the_status(world, replied, monkeypatch):
+    def broken(*args):
+        raise RuntimeError("ntfy down")
+
+    monkeypatch.setattr(world.notifier, "notify", broken)
+
+    response = deliver(world, status_payload("wamid.out-1", "failed", 5, UNDELIVERABLE))
+
+    assert response.status_code == 200
+    assert outbound(world).delivery_status == "failed"
+
+
+def test_lead_page_shows_delivery_quietly(world, replied):
+    deliver(world, status_payload("wamid.out-1", "read", 9))
+
+    page = world.client.get(f"/leads/{replied}").text
+
+    assert 'class="delivery delivery-read"' in page
+    assert 'aria-label="Read"' in page
+
+
+def test_lead_page_shows_why_a_message_failed(world, replied):
+    deliver(world, status_payload("wamid.out-1", "failed", 5, UNDELIVERABLE))
+
+    page = world.client.get(f"/leads/{replied}").text
+
+    assert 'class="delivery delivery-failed"' in page
+    assert "Not delivered" in page

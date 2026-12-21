@@ -24,6 +24,9 @@ DraftStatus = Literal[
     "expired",
 ]
 CategoryMode = Literal["approval", "auto"]
+# How far an outbound message got, as the channel reports it. Only moves forward, except that
+# `failed` always wins.
+DeliveryStatus = Literal["sent", "delivered", "read", "failed"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
@@ -77,6 +80,13 @@ class Message(Base):
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
     source: Mapped[str] = mapped_column(String(32), default="live")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # Outbound only (None for inbound). For `failed`, the channel's error code and its own text.
+    delivery_status: Mapped[DeliveryStatus | None] = mapped_column(
+        _choice(DeliveryStatus, "delivery_status")
+    )
+    delivery_status_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    delivery_error_code: Mapped[int | None]
+    delivery_error: Mapped[str | None] = mapped_column(Text)
 
     lead: Mapped[Lead] = relationship(back_populates="messages")
     # Mapped (not just a foreign key) so the unit of work deletes messages before their drafts.

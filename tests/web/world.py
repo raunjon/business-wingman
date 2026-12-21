@@ -55,6 +55,24 @@ class RecordingChannel(SimulatorChannel):
         return super().send_text(to, text)
 
 
+class WhatsAppRecordingChannel(RecordingChannel):
+    """Like the Cloud API: returns `wamid`s and reports delivery later through the webhook."""
+
+    reports_delivery = True
+
+    def send_text(self, to: str, text: str) -> str:
+        super().send_text(to, text)
+        return f"wamid.out-{len(self.sent)}"
+
+
+class RecordingNotifier:
+    def __init__(self):
+        self.sent: list[tuple[str, str, str]] = []
+
+    def notify(self, title: str, body: str, url: str) -> None:
+        self.sent.append((title, body, url))
+
+
 class Clock:
     def __init__(self, at: datetime):
         self.at = at
@@ -92,7 +110,9 @@ class World:
         Base.metadata.create_all(engine)
         self.engine = engine
         self.factory = make_session_factory(engine)
-        self.channel = RecordingChannel()
+        self.channel = WhatsAppRecordingChannel() if whatsapp else RecordingChannel()
+        # What the app (not the worker) tells the owner, e.g. a reply that wasn't delivered.
+        self.notifier = RecordingNotifier()
         channels = {"simulator": self.channel}
         if whatsapp:
             # Replies to WhatsApp leads are recorded on the same channel.
@@ -115,7 +135,7 @@ class World:
             core=self.core,
             session_factory=self.factory,
             drafter=self.drafter,
-            notifier=NullNotifier(),
+            notifier=self.notifier,
             clock=self.clock,
         )
         self.client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)

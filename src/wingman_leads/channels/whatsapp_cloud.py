@@ -10,7 +10,7 @@ import logging
 
 import httpx
 
-from wingman_leads.channels.base import ChannelError
+from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +52,8 @@ _NOT_SENT = (
 
 class WhatsAppCloudChannel:
     name = "whatsapp_cloud"
+    # Meta reports delivered, read and failed later through the webhook.
+    reports_delivery = True
 
     def __init__(
         self,
@@ -142,3 +144,17 @@ def _failed(reason: str, detail: str) -> ChannelError:
     # the request), the token, or what was being sent.
     log.warning("WhatsApp send failed (%s): %s", reason, detail)
     return ChannelError(reason)
+
+
+def delivery_failure(code: object) -> str:
+    """The owner's sentence for a message Meta accepted but later reported as failed."""
+    reason = _reason(0, code)
+    if reason == "refused":
+        known = isinstance(code, int) and not isinstance(code, bool)
+        return (
+            f"WhatsApp couldn't deliver it (error {code})."
+            if known
+            else ("WhatsApp couldn't deliver it.")
+        )
+    sentence = SEND_FAILURES[reason].removeprefix("Not sent: ")
+    return sentence[:1].upper() + sentence[1:]

@@ -6,6 +6,9 @@ each lead message to `MessagingCore.receive_inbound`, which drops repeats by mes
 out bursts and supersedes stale drafts. Any error while storing answers 500 so Meta retries;
 a retry is safe because repeats are dropped.
 
+Status entries move an outbound message's delivery status forward (`core.delivery`). A reply that
+failed puts the lead back in the owner's waiting list and sends an ntfy alert naming the lead.
+
 A relay that forwards Meta's payloads unchanged and signs them with its own secret works the same
 way: set that secret as WHATSAPP_APP_SECRET.
 
@@ -24,6 +27,10 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
+
+from wingman_leads.channels.whatsapp_cloud import delivery_failure
+from wingman_leads.core.delivery import needs_answer_again, record_status
+from wingman_leads.core.worker import NOTIFY_TITLE
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +52,23 @@ class _Inbound:
     body: str
     received_at: datetime
     display_name: str | None
+
+
+@dataclass(frozen=True)
+class _Status:
+    external_message_id: str
+    status: str
+    at: datetime
+    error_code: int | None
+    error: str | None
+
+
+@dataclass(frozen=True)
+class _Failure:
+    """A reply that just failed, for the owner's alert once the delivery is stored."""
+
+    lead_id: int
+    lead_name: str
 
 
 @router.get(PATH)
@@ -87,16 +111,25 @@ async def receive(request: Request) -> Response:
         log.warning("WhatsApp webhook: signed body is not JSON; ignored")
         return PlainTextResponse("Bad request", status_code=400)
 
-    messages = _inbound_messages(data, deps.settings.whatsapp_phone_number_id, deps.clock)
-    if not messages:
+    phone_number_id = deps.settings.whatsapp_phone_number_id
+    messages = _inbound_messages(data, phone_number_id, deps.clock)
+    statuses = _statuses(data, phone_number_id, deps.clock)
+    if not messages and not statuses:
         return PlainTextResponse("OK")
     try:
-        stored = await run_in_threadpool(_store, deps, messages)
+        stored, failures = await run_in_threadpool(_store, deps, messages, statuses)
     except Exception as error:
         # Only the type: a database error's text can carry the message being stored.
         log.error("WhatsApp webhook: storing failed (%s); Meta will retry", type(error).__name__)
         return PlainTextResponse("Error", status_code=500)
-    log.info("WhatsApp webhook: %d new message(s), %d repeat(s)", stored, len(messages) - stored)
+    if messages:
+        log.info(
+            "WhatsApp webhook: %d new message(s), %d repeat(s)", stored, len(messages) - stored
+        )
+    if failures:
+        log.warning("WhatsApp webhook: %d reply(ies) not delivered", len(failures))
+        # After the commit, and never a reason to make Meta retry: the status is stored.
+        await run_in_threadpool(_alert, deps, failures)
     return PlainTextResponse("OK")
 
 
@@ -123,9 +156,11 @@ def _signed(body: bytes, header: str | None, secret: str) -> bool:
     return hmac.compare_digest(expected, match.group(1).lower())
 
 
-def _store(deps, messages: list["_Inbound"]) -> int:
-    """Store every message of one delivery in one transaction; return how many were new."""
+def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int, list[_Failure]]:
+    """Store one delivery in one transaction: return how many messages were new, and the replies
+    that this delivery made fail."""
     new = 0
+    failures: list[_Failure] = []
     with deps.session_factory() as session:
         for m in messages:
             result = deps.core.receive_inbound(
@@ -139,13 +174,86 @@ def _store(deps, messages: list["_Inbound"]) -> int:
                 display_name=m.display_name,
             )
             new += not result.duplicate
+        for st in statuses:
+            failed = record_status(
+                session,
+                channel=CHANNEL,
+                external_message_id=st.external_message_id,
+                status=st.status,
+                at=st.at,
+                error_code=st.error_code,
+                error=st.error,
+            )
+            if failed is None:
+                continue
+            needs_answer_again(
+                session,
+                failed,
+                delivery_failure(st.error_code),
+                now=deps.clock(),
+                knowledge_version=deps.holder.current.version,
+            )
+            failures.append(_Failure(failed.lead_id, failed.lead.display_name or "a lead"))
         session.commit()
-    return new
+    return new, failures
+
+
+def _alert(deps, failures: list[_Failure]) -> None:
+    base = deps.settings.public_base_url.rstrip("/")
+    for failure in failures:
+        try:
+            deps.notifier.notify(
+                NOTIFY_TITLE,
+                f"Your reply to {failure.lead_name} wasn't delivered; it needs answering again.",
+                f"{base}/leads/{failure.lead_id}",
+            )
+        except Exception as error:
+            log.warning("WhatsApp webhook: alert not sent (%s)", type(error).__name__)
+
+
+def _statuses(data: object, phone_number_id: str, clock) -> list[_Status]:
+    """The delivery statuses in one delivery for our phone number, in the order Meta sent them."""
+    found: list[_Status] = []
+    for value in _values(data, phone_number_id):
+        for report in _dicts(value.get("statuses")):
+            message_id, status = report.get("id"), report.get("status")
+            if not isinstance(message_id, str) or not message_id or not isinstance(status, str):
+                continue
+            error = next(iter(_dicts(report.get("errors"))), {})
+            code = error.get("code")
+            text = error.get("title") or error.get("message")
+            found.append(
+                _Status(
+                    external_message_id=message_id,
+                    status=status,
+                    at=_received_at(report.get("timestamp"), clock),
+                    error_code=code
+                    if isinstance(code, int) and not isinstance(code, bool)
+                    else None,
+                    error=text if isinstance(text, str) else None,
+                )
+            )
+    return found
+
+
+def _values(data: object, phone_number_id: str) -> list[dict]:
+    """The `value` of each `messages` change addressed to our phone number."""
+    if not isinstance(data, dict) or data.get("object") != "whatsapp_business_account":
+        return []
+    return [
+        change["value"]
+        for entry in _dicts(data.get("entry"))
+        for change in _dicts(entry.get("changes"))
+        if change.get("field") == "messages"
+        and isinstance(change.get("value"), dict)
+        and isinstance(change["value"].get("metadata"), dict)
+        and change["value"]["metadata"].get("phone_number_id") == phone_number_id
+    ]
 
 
 def _inbound_messages(data: object, phone_number_id: str, clock) -> list[_Inbound]:
-    """The lead messages in one delivery for our phone number. Statuses and other fields are
-    skipped (delivery statuses are handled separately)."""
+    """The lead messages in one delivery for our phone number. Statuses (see `_statuses`) and
+    other fields are skipped."""
     if not isinstance(data, dict) or data.get("object") != "whatsapp_business_account":
         return []
     found: list[_Inbound] = []

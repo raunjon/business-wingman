@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
+from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.core.views import lead_view, pending_queue
@@ -50,6 +51,9 @@ BAR_FULL_MINUTES = 60
 # Check failures that only route a draft to a person; the rest mean the draft may state
 # something wrong, so they are shown as alerts.
 ROUTING_CODES = {"unknown_category", "sensitive_category"}
+
+# Quiet ticks on the owner's side of the conversation: label for screen readers and hover.
+_DELIVERY = {"sent": "Sent", "delivered": "Delivered", "read": "Read", "failed": "Not delivered"}
 
 
 @router.get("/")
@@ -102,6 +106,13 @@ def _desk(
                         "who": _who(m.sender),
                         "body": m.body if m.kind == "text" else _NOT_TEXT,
                         "at": m.created_at.astimezone(zone).strftime("%d %b, %H:%M"),
+                        "delivery": m.delivery_status,
+                        "delivery_label": _DELIVERY.get(m.delivery_status or ""),
+                        "delivery_error": (
+                            delivery_failure(m.delivery_error_code)
+                            if m.delivery_status == "failed"
+                            else None
+                        ),
                     }
                     for m in view.messages
                 ],
