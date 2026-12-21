@@ -20,8 +20,10 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 
+from wingman_leads.knowledge import forms
 from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
     CHANGED_SINCE_OPENED,
@@ -83,6 +85,7 @@ def _render_editor(
         "knowledge_edit.html",
         {
             "files": FILES,
+            "forms": forms.SPECS,
             "file": file,
             "text": text,
             "opened": opened,
@@ -92,6 +95,110 @@ def _render_editor(
             "changed": failed is not None and failed.errors == [CHANGED_SINCE_OPENED],
             # Offerings fetched from an API aren't a file here: they change at the API.
             "from_api": api_url if file == OFFERINGS_FILE and api_url else None,
+        },
+        status_code=status_code,
+    )
+
+
+@router.get("/knowledge/form")
+def form_page(request: Request, file: str = "offerings.yaml") -> Response:
+    spec = _spec(file)
+    content, opened = request.app.state.deps.holder.read_file(file)
+    try:
+        rows = forms.rows_of(
+            spec, forms.parse(spec, content), request.app.state.deps.holder.current.settings.zone
+        )
+    except forms.FormUnavailable as exc:
+        return _render_form(request, spec, [], opened, unavailable=str(exc))
+    saved = request.query_params.get("saved")
+    return _render_form(request, spec, rows, opened, saved=saved)
+
+
+@router.post("/knowledge/form")
+async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
+    """Add, remove and move buttons redraw the form without saving; Check & save writes the file
+    through the same save as the text editor."""
+    spec = _spec(file)
+    posted = await request.form()
+    opened = str(posted.get("opened", ""))
+    action = str(posted.get("action", "save"))
+    holder = request.app.state.deps.holder
+    content, current = holder.read_file(file)
+    rows = forms.rows_from_form(spec, posted)
+    try:
+        doc = forms.parse(spec, content)
+    except forms.FormUnavailable as exc:
+        return _render_form(request, spec, rows, opened, unavailable=str(exc), status_code=409)
+
+    if spec.is_list and action != "save":
+        verb, _, at = action.partition("-")
+        i = int(at) if at.isdigit() else -1
+        if verb == "add":
+            rows.append(forms.new_row(spec, rows))
+        elif verb == "remove" and 0 <= i < len(rows):
+            rows.pop(i)
+        elif verb == "up" and 0 < i < len(rows):
+            rows[i - 1], rows[i] = rows[i], rows[i - 1]
+        elif verb == "down" and 0 <= i < len(rows) - 1:
+            rows[i], rows[i + 1] = rows[i + 1], rows[i]
+        return _render_form(request, spec, rows, opened)
+
+    if current != opened:
+        # Rows are matched to the file by position: against a file changed since the form opened,
+        # they would be checked against the wrong entries. Say so, as the save itself would.
+        stale = ReloadResult(
+            ok=False, version=holder.current.version, errors=[CHANGED_SINCE_OPENED]
+        )
+        return _render_form(request, spec, rows, opened, failed=stale, status_code=409)
+    if not forms.check(spec, rows, doc):
+        return _render_form(request, spec, rows, opened, status_code=422)
+    content = forms.write(spec, rows, doc, holder.current.settings.zone)
+    # The save may fetch the offerings (offerings_url) under a lock: keep it off the event loop.
+    result = await run_in_threadpool(holder.save, file, content, opened)
+    if result.ok:
+        return RedirectResponse(
+            f"/knowledge/form?file={file}&saved={result.version}", status_code=303
+        )
+    status = 409 if result.errors == [CHANGED_SINCE_OPENED] else 422
+    return _render_form(request, spec, rows, opened, failed=result, status_code=status)
+
+
+def _spec(file: str) -> forms.FormSpec:
+    spec = forms.SPECS.get(file)
+    if spec is None:
+        raise HTTPException(status_code=404)
+    return spec
+
+
+def _render_form(
+    request: Request,
+    spec: forms.FormSpec,
+    rows: list[forms.Row],
+    opened: str,
+    *,
+    saved: str | None = None,
+    failed: ReloadResult | None = None,
+    unavailable: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    holder = request.app.state.deps.holder
+    api_url = holder.offerings_url
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "knowledge_form.html",
+        {
+            "files": FILES,
+            "forms": forms.SPECS,
+            "file": spec.file,
+            "spec": spec,
+            "rows": rows,
+            "opened": opened,
+            "version": holder.current.version,
+            "saved": saved if saved == holder.current.version else None,
+            "failed": failed,
+            "changed": failed is not None and failed.errors == [CHANGED_SINCE_OPENED],
+            "unavailable": unavailable,
+            "from_api": api_url if spec.file == OFFERINGS_FILE and api_url else None,
         },
         status_code=status_code,
     )
