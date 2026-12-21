@@ -15,6 +15,7 @@ from decimal import Decimal
 from wingman_leads.assistant.schema import DraftResult
 from wingman_leads.checks.facts import (
     Found,
+    NoYear,
     extract_amounts,
     extract_dates,
     extract_phones,
@@ -25,6 +26,7 @@ from wingman_leads.checks.facts import (
     find_phones,
     find_times,
     find_urls,
+    same_date,
 )
 from wingman_leads.knowledge.models import Entry, Faq, Knowledge, Offering
 
@@ -108,7 +110,7 @@ def check_reply(
         show=show_price,
     )
     failures += _mismatches(
-        DATE_MISMATCH, extract_dates(reply, now, tz), dates, same=_same, show=_show_date
+        DATE_MISMATCH, extract_dates(reply, now, tz), dates, same=same_date, show=_show_date
     )
     failures += _mismatches(TIME_MISMATCH, extract_times(reply), times, same=_same, show=_show_time)
 
@@ -154,7 +156,7 @@ def mark_facts(reply: str, citations: list[str], k: Knowledge, now: datetime) ->
     marks: list[FactMark] = []
     for kind, found, sources, same, show in (
         ("price", find_amounts(reply, symbols), prices, _same_price, show_price),
-        ("date", find_dates(reply, now, tz), dates, _same, _show_date),
+        ("date", find_dates(reply, now, tz), dates, same_date, _show_date),
         ("time", find_times(reply), times, _same, _show_time),
     ):
         for f in found:
@@ -337,6 +339,9 @@ def _plain_number(value: object) -> str:
 
 def _show_date(value: object) -> str:
     assert isinstance(value, date)
+    if isinstance(value, NoYear):
+        # Its year and weekday are guesses; show it as the reply wrote it.
+        return f"{value.day} {value:%b}"
     return f"{value:%a} {value.day} {value:%b %Y}"
 
 

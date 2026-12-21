@@ -61,14 +61,23 @@ def test_reserved_other_category(eventco: Knowledge, category_id: str):
     assert "other" in problems[0] and "reserved" in problems[0]
 
 
-def test_offerings_but_none_current(eventco: Knowledge):
-    past_only = [o.model_copy(update={"status": "past"}) for o in eventco.offerings]
-    k = eventco.model_copy(update={"offerings": past_only})
+def test_upcoming_offering_but_none_current(eventco: Knowledge):
+    # Something is on sale soon but nothing is marked as the one being sold now.
+    statuses = {"ev1": "upcoming", "ev0": "past"}
+    offerings = [o.model_copy(update={"status": statuses[o.id]}) for o in eventco.offerings]
+    k = eventco.model_copy(update={"offerings": offerings})
 
     problems = check_knowledge(k)
 
     assert len(problems) == 1
     assert "current" in problems[0]
+
+
+def test_only_past_offerings_is_fine(eventco: Knowledge):
+    # Between events: nothing to sell yet, but leads can still ask about past ones.
+    past_only = [o.model_copy(update={"status": "past"}) for o in eventco.offerings]
+
+    assert check_knowledge(eventco.model_copy(update={"offerings": past_only})) == []
 
 
 def test_no_offerings_at_all_is_fine(eventco: Knowledge):
@@ -91,7 +100,7 @@ def test_all_problems_reported_together(eventco: Knowledge):
         update={
             "faqs": [*eventco.faqs, Faq(id="parking", question="Q", answer="A")],
             "categories": [*eventco.categories, Category(id="other", description="x")],
-            "offerings": [o.model_copy(update={"status": "past"}) for o in eventco.offerings],
+            "offerings": [o.model_copy(update={"status": "upcoming"}) for o in eventco.offerings],
         }
     )
 

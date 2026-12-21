@@ -186,6 +186,23 @@ def _local_today(now: datetime, tz: str) -> date:
     return now.astimezone(zone).date()
 
 
+class NoYear(date):
+    """A date written without a year ("19 Dec"). Its year is a guess: the next one on or
+    after today. The checks compare it by day and month only, so a reply about an event that
+    has already happened ("our last mixer was on 19 Dec") is not read as next year's date.
+    See `same_date`."""
+
+
+def same_date(stated: date, known: date) -> bool:
+    """Whether a date a reply states agrees with one the knowledge gives. A reply date written
+    without a year agrees on day and month alone; one written with a year must be exact, even
+    against knowledge text that leaves the year out ("Mixer on 19 Dec" in an offering's
+    details), so restating a date can't let a wrong year through."""
+    if isinstance(stated, NoYear):
+        return (stated.month, stated.day) == (known.month, known.day)
+    return stated == known
+
+
 def _next_on_or_after(today: date, month: int, day: int) -> date | None:
     """The first month/day on or after today (looking far enough ahead for 29 Feb)."""
     for year in range(today.year, today.year + 9):
@@ -200,7 +217,8 @@ def _next_on_or_after(today: date, month: int, day: int) -> date | None:
 
 def _make_date(today: date, day: int, month: int, year: int | None) -> date | None:
     if year is None:
-        return _next_on_or_after(today, month, day)
+        guess = _next_on_or_after(today, month, day)
+        return None if guess is None else NoYear(guess.year, guess.month, guess.day)
     if year < 100:
         year += 2000
     try:
@@ -218,11 +236,11 @@ def find_dates(text: str, now: datetime, tz: str, relative: bool = True) -> list
 
     `21 Dec`, `21st December`, `Dec 21`, `December 21, 2026`, `21/12` and `21/12/2026` (day
     first), weekdays with an optional `this`/`next`/`on`, `today` and `tomorrow`. A date
-    without a year is the next one on or after today. `this Sat` (or just `Sat`) is the next
-    Saturday on or after today; `next Sat` is the one a week after that. A weekday written
-    next to a full date (`Sat 19 Dec`) is part of that date, not a second one. A naive `now`
-    is taken to be in `tz` already. With ``relative=False`` only dates written out in full
-    count: weekdays, `today` and `tomorrow` are skipped.
+    without a year is a `NoYear`, dated the next one on or after today. `this Sat` (or just
+    `Sat`) is the next Saturday on or after today; `next Sat` is the one a week after that.
+    A weekday written next to a full date (`Sat 19 Dec`) is part of that date, not a second
+    one. A naive `now` is taken to be in `tz` already. With ``relative=False`` only dates
+    written out in full count: weekdays, `today` and `tomorrow` are skipped.
     """
     clean = _without_urls(text)
     today = _local_today(now, tz)
