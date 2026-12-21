@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from wingman_leads.channels.base import Channel
+from wingman_leads.core.reply_wait import stored_seconds
 from wingman_leads.db.models import Draft, Lead, Message
 
 # Free text may only be sent this long after the lead's last message; after that, only templates.
@@ -107,7 +108,11 @@ class MessagingCore:
             lead.last_inbound_at = received_at
             if display_name:
                 lead.display_name = display_name
-        due = received_at + timedelta(seconds=self._debounce_seconds())
+        # The owner's choice on the Settings page, else settings.yaml's debounce_seconds.
+        wait = stored_seconds(session)
+        if wait is None:
+            wait = self._debounce_seconds()
+        due = received_at + timedelta(seconds=wait)
         if lead.draft_due_at is None or due > lead.draft_due_at:
             lead.draft_due_at = due
 

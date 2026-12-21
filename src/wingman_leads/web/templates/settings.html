@@ -35,6 +35,27 @@
   </form>
 </section>
 
+<section class="card panel" aria-labelledby="wait-heading">
+  <h2 id="wait-heading">Reply wait</h2>
+  {% if wait_saved %}<p class="success" role="status">Saved: messages that arrive from now on use it.</p>{% endif %}
+  <form method="post" action="/settings/reply-wait" class="stack">
+    <label for="seconds">Seconds to wait after a lead's last message before drafting</label>
+    <input id="seconds" name="seconds" type="number" inputmode="numeric" min="0" max="{{ max_wait }}" step="1" value="{{ reply_wait.seconds }}" required>
+    <p class="muted small">
+      Leads often send a few short messages in a row; waiting lets one draft answer them all.
+      Each new message restarts the wait. 0 to {{ max_wait }} seconds.
+      {% if reply_wait.from_settings_page %}Set here, overriding <code>debounce_seconds</code> in settings.yaml ({{ knowledge_wait }} seconds).{% else %}This is <code>debounce_seconds</code> from settings.yaml; saving here overrides it.{% endif %}
+      A change applies to messages that arrive after saving.
+    </p>
+    <button type="submit" class="button">Save</button>
+  </form>
+  {% if reply_wait.from_settings_page %}
+  <form method="post" action="/settings/reply-wait/clear" class="secondary">
+    <button type="submit" class="button button-quiet">Use settings.yaml ({{ knowledge_wait }} seconds)</button>
+  </form>
+  {% endif %}
+</section>
+
 <section class="card panel" aria-labelledby="whatsapp-heading">
   <h2 id="whatsapp-heading">WhatsApp</h2>
   {% if whatsapp %}

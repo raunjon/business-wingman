@@ -175,3 +175,15 @@ class DraftingSetting(Base):
     model: Mapped[str] = mapped_column(String(100))
     effort: Mapped[Effort] = mapped_column(_choice(Effort, "effort"))
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class ReplyWaitSetting(Base):
+    """How long to wait after a lead's last message before drafting, as the owner chose it on
+    the Settings page. At most one row (id 1); with none, settings.yaml's debounce_seconds
+    applies."""
+
+    __tablename__ = "reply_wait_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    seconds: Mapped[int]
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
