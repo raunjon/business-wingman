@@ -18,6 +18,7 @@ from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
 from wingman_leads.core.automation import category_stats, set_mode
 from wingman_leads.core.drafting import current_choice, save_choice
+from wingman_leads.core.reply_wait import MAX_SECONDS, clear_wait, current_wait, save_wait
 from wingman_leads.db.models import DeliveryReport, Message
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.settings import Settings
@@ -56,6 +57,24 @@ def change_drafting(
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
     return RedirectResponse("/settings?saved=drafting", status_code=303)
+
+
+@router.post("/settings/reply-wait")
+def change_reply_wait(request: Request, seconds: Annotated[str, Form()] = "") -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        try:
+            save_wait(session, seconds, now=deps.clock())
+        except ValueError as exc:
+            return _render(request, error=str(exc), status_code=400)
+    return RedirectResponse("/settings?saved=wait", status_code=303)
+
+
+@router.post("/settings/reply-wait/clear")
+def clear_reply_wait(request: Request) -> Response:
+    with request.app.state.deps.session_factory() as session:
+        clear_wait(session)
+    return RedirectResponse("/settings", status_code=303)
 
 
 @router.post("/settings/reload")
@@ -149,6 +168,7 @@ def _render(
             min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
         )
         choice = current_choice(session, deps.settings)
+        reply_wait = current_wait(session, knowledge.settings.debounce_seconds)
         whatsapp = whatsapp_status(session, deps.settings)
     return request.app.state.templates.TemplateResponse(
         request,
@@ -164,6 +184,10 @@ def _render(
             "choice": choice,
             "fake_drafter": deps.settings.drafter == "fake",
             "drafting_saved": request.query_params.get("saved") == "drafting",
+            "reply_wait": reply_wait,
+            "knowledge_wait": knowledge.settings.debounce_seconds,
+            "max_wait": MAX_SECONDS,
+            "wait_saved": request.query_params.get("saved") == "wait",
             "offerings": deps.holder.offerings_status,
             "refresh_seconds": deps.settings.offerings_refresh_seconds,
             "whatsapp": whatsapp,
