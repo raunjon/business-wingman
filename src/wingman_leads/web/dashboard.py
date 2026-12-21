@@ -401,7 +401,9 @@ def _thread(view, now: datetime, zone: ZoneInfo, show: int) -> list[dict]:
             items.append({"type": "day", "label": day_label(m.created_at, now, zone)})
         items.append(_bubble(m, view.lead, zone))
         if m.direction == "in":
-            last_in = m.created_at
+            # Messages come in ID order, and an older one can be delivered late:
+            # the window runs from the latest inbound seen so far.
+            last_in = max(last_in, m.created_at) if last_in else m.created_at
     if last_in and now > last_in + REPLY_WINDOW:
         items.append(_window_closed(last_in + REPLY_WINDOW, zone))
     for item, following in zip(items, [*items[1:], None], strict=True):
