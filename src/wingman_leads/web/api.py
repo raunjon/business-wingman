@@ -329,7 +329,12 @@ def _at(sent_at: datetime | None, now: datetime) -> datetime:
 
 
 def _is_api(request: Request) -> bool:
-    path = request.url.path
+    """Whether the request is for the API, judged on the path inside this app: mounted under a
+    prefix (`root_path`, e.g. /wingman), the full path starts with the prefix instead."""
+    path = request.scope.get("path", "")
+    root = request.scope.get("root_path", "")
+    if root and path.startswith(root):
+        path = path[len(root) :]
     return path == PREFIX or path.startswith(f"{PREFIX}/")
 
 

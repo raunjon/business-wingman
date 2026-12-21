@@ -111,6 +111,22 @@ def test_bearer_scheme_is_case_insensitive(world):
     assert response.status_code == 200
 
 
+def test_the_key_is_needed_when_wingman_is_mounted_under_a_prefix(world):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    parent = FastAPI()
+    parent.mount("/wingman", world.client.app)
+    client = TestClient(parent)
+
+    refused = client.post("/wingman/api/messages/inbound", json=message_in())
+    allowed = client.post("/wingman/api/messages/inbound", json=message_in(), headers=AUTH)
+
+    assert refused.status_code == 401
+    assert allowed.status_code == 200
+    assert count(world, Message) == 1
+
+
 def test_the_key_does_not_open_the_dashboard(world):
     for path in ("/", "/leads", "/settings"):
         response = world.client.get(path, headers=AUTH)

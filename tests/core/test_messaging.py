@@ -393,3 +393,41 @@ def test_record_outbound_answers_a_late_message_once_the_later_one_is_answered(c
     assert lead.resolved_up_to_message_id == earlier.message_id
     assert draft.status == "replied_by_owner"
     assert lead.draft_due_at is None
+
+
+def test_a_message_delivered_after_the_systems_reply_to_it_is_answered(core, session, now):
+    receive(core, session, now - timedelta(minutes=5), message_id="m0")
+    record(core, session, now + timedelta(minutes=1))
+    late = receive(core, session, now, message_id="m-late")
+
+    lead = session.get(Lead, late.lead_id)
+    assert lead.resolved_up_to_message_id == late.message_id
+    assert lead.draft_due_at is None
+
+
+def test_a_late_message_never_hides_a_newer_unanswered_one(core, session, now):
+    receive(core, session, now - timedelta(minutes=5), message_id="m0")
+    record(core, session, now + timedelta(minutes=1))
+    newer = receive(core, session, now + timedelta(minutes=5), message_id="m-newer")
+    lead = session.get(Lead, newer.lead_id)
+    due = lead.draft_due_at
+
+    receive(core, session, now, message_id="m-late")
+
+    assert lead.resolved_up_to_message_id < newer.message_id
+    assert lead.draft_due_at is not None and lead.draft_due_at >= due
+
+
+def test_only_the_systems_reported_replies_answer_late_messages(core, session, now):
+    first = receive(core, session, now - timedelta(minutes=5), message_id="m0")
+    core.send_text(
+        session,
+        lead_id=first.lead_id,
+        text="Hi!",
+        sender="assistant",
+        now=now + timedelta(minutes=1),
+    )
+    late = receive(core, session, now, message_id="m-late")
+
+    lead = session.get(Lead, late.lead_id)
+    assert lead.draft_due_at is not None

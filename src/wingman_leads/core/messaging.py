@@ -110,13 +110,20 @@ class MessagingCore:
             lead.last_inbound_at = received_at
             if display_name:
                 lead.display_name = display_name
-        # The owner's choice on the Settings page, else settings.yaml's debounce_seconds.
-        wait = stored_seconds(session)
-        if wait is None:
-            wait = self._debounce_seconds()
-        due = received_at + timedelta(seconds=wait)
-        if lead.draft_due_at is None or due > lead.draft_due_at:
-            lead.draft_due_at = due
+        if _answered_already(session, lead, received_at):
+            # Delivered late, after the business's system reported a reply sent after it (and
+            # after every other unanswered message): already answered, so nothing is drafted.
+            session.flush()
+            lead.resolved_up_to_message_id = message.id
+            lead.draft_due_at = None
+        else:
+            # The owner's choice on the Settings page, else settings.yaml's debounce_seconds.
+            wait = stored_seconds(session)
+            if wait is None:
+                wait = self._debounce_seconds()
+            due = received_at + timedelta(seconds=wait)
+            if lead.draft_due_at is None or due > lead.draft_due_at:
+                lead.draft_due_at = due
 
         pending = session.scalars(
             select(Draft).where(Draft.lead_id == lead.id, Draft.status == "pending")
@@ -324,3 +331,24 @@ def _stored(session: Session, channel: str, external_message_id: str) -> Inbound
     if row is None:
         return None
     return InboundResult(lead_id=row.lead_id, message_id=row.id, duplicate=True)
+
+
+def _answered_already(session: Session, lead: Lead, received_at: datetime) -> bool:
+    """Whether a reply the business's system reported (`record_outbound`) was sent at or after
+    `received_at` and after every message of the lead still unanswered. Only those count: their
+    sender saw the lead's messages first, while Wingman's own replies were written without a
+    message that hadn't arrived yet."""
+    replied_at = session.scalar(
+        select(func.max(Message.created_at)).where(
+            Message.lead_id == lead.id, Message.direction == "out", Message.sender == "api"
+        )
+    )
+    if replied_at is None or received_at > replied_at:
+        return False
+    unanswered = select(func.max(Message.created_at)).where(
+        Message.lead_id == lead.id, Message.direction == "in"
+    )
+    if lead.resolved_up_to_message_id is not None:
+        unanswered = unanswered.where(Message.id > lead.resolved_up_to_message_id)
+    newest = session.scalar(unanswered)
+    return newest is None or newest <= replied_at
