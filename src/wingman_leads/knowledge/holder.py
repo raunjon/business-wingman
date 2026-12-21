@@ -15,6 +15,11 @@ response is saved, and a start with the API down uses that saved copy.
 files of the live version, passes the same checks before it is written to disk; only then is it
 written (through a temp file and a rename) and made live. A failed check or write changes nothing.
 
+``restore()`` (BW-59) puts back the files of a kept version the same way: checked first (with the
+offerings fetched again, if they come from an API), written only if they pass. With
+``keep_versions()``, each set of files that goes live (at start, and from a save, a Reload or a
+restore) is handed to the version log; an offerings refresh is not a new version of the files.
+
 Readers take ``holder.current`` once and use that object for the whole draft. The
 swap is a single reference assignment and ``Knowledge`` objects are not changed
 after loading, so a draft in progress keeps one consistent version even if a reload
@@ -25,10 +30,11 @@ import logging
 import os
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol
 
 from wingman_leads.knowledge.check import check_knowledge
 from wingman_leads.knowledge.loader import (
@@ -55,9 +61,24 @@ OFFERINGS_FROM_API = (
     "so they are changed there, not here"
 )
 
+CHANGED_ON_DISK = (
+    "A knowledge file was changed in the folder since the live version was loaded, so nothing "
+    "was restored. Reload it on the Settings page, or undo that change, and restore again."
+)
+
 
 class _ChangedOnDisk(Exception):
-    """The file was changed on disk while a dashboard save was being checked."""
+    """A file was changed on disk while a dashboard save or restore was being checked."""
+
+    def __init__(self, message: str = CHANGED_SINCE_OPENED):
+        super().__init__(message)
+        self.message = message
+
+
+class VersionRecorder(Protocol):
+    """Where the files of each version that goes live are kept (`versions.VersionLog`)."""
+
+    def record(self, how, raw: Mapping[str, bytes], version: str) -> object: ...
 
 
 @dataclass(frozen=True)
@@ -92,7 +113,15 @@ class KnowledgeHolder:
         self._api = offerings_api if offerings_api is not None else OfferingsApi()
         self._lock = threading.Lock()
         self.offerings_status: OfferingsStatus | None = None
+        self._versions: VersionRecorder | None = None
         self._current, self._files = self._start()
+
+    def keep_versions(self, recorder: VersionRecorder) -> None:
+        """From now on, hand each set of files that goes live to `recorder`, starting with the
+        live one."""
+        with self._lock:
+            self._versions = recorder
+            self._record("start", self._files)
 
     @property
     def current(self) -> Knowledge:
@@ -104,7 +133,12 @@ class KnowledgeHolder:
         # swap in after a newer one. Readers never take it.
         with self._lock:
             files = read_folder(self.folder)
-            return self._try(files, offerings_url(files))
+            return self._try(files, offerings_url(files), how="reload")
+
+    @property
+    def live_files(self) -> dict[str, bytes]:
+        """The files of the live version, as they were when it went live."""
+        return dict(self._files.raw)
 
     @property
     def offerings_url(self) -> str | None:
@@ -148,7 +182,10 @@ class KnowledgeHolder:
             )
             before = self._current.version
             result = self._try(
-                files, offerings_url(files), before_live=lambda: self._write(name, content, opened)
+                files,
+                offerings_url(files),
+                before_live=lambda: self._write({name: content}, {name: opened}),
+                how="save",
             )
             if result.ok:
                 log.info(
@@ -159,39 +196,87 @@ class KnowledgeHolder:
     def _refused(self, errors: list[str]) -> ReloadResult:
         return ReloadResult(ok=False, version=self._current.version, errors=errors)
 
-    def _write(self, name: str, content: bytes, opened: str) -> None:
-        """Write through a temp file in the same folder and rename it over the file, so a reader
-        sees the old file or the new one, never half of one.
+    def restore(self, files: Mapping[str, str]) -> ReloadResult:
+        """Make `files` (name -> text, a kept version's files) the folder's files again, if they
+        pass the checks. A file the version didn't have is removed. Nothing is overwritten if a
+        file it changes was edited on disk since the live version was loaded."""
+        unknown = sorted(n for n in files if n not in FILES)
+        if unknown:
+            return self._refused([f"{n!r} is not one of the knowledge files" for n in unknown])
+        raw = {n: files[n].encode("utf-8") for n in FILES if n in files}
+        with self._lock:
+            live = self._files
+            changes = {n: raw.get(n) for n in FILES if raw.get(n) != live.raw.get(n)}
+            if not changes:
+                return ReloadResult(ok=True, version=self._current.version)
+            opened = {n: file_version(live.raw.get(n)) for n in changes}
+            restored = FolderFiles(
+                folder=live.folder,
+                raw=raw,
+                missing=tuple(n for n in FILES if n not in raw),
+            )
+            before = self._current.version
+            result = self._try(
+                restored,
+                offerings_url(restored),
+                before_live=lambda: self._write(changes, opened, CHANGED_ON_DISK),
+                how="restore",
+            )
+            if result.ok:
+                log.info("knowledge restored: version %s -> %s", before, result.version)
+            return result
 
-        The file keeps its permission bits (mkstemp's 0600 would hide it from host-side tools);
-        a new file gets 0644. The checks before this can take a while (an offerings fetch), and
-        the lock doesn't cover edits made directly on disk, so the opened version is checked
-        again just before the rename: raises `_ChangedOnDisk` if someone changed the file."""
-        path = self.folder / name
+    def _write(
+        self,
+        changes: Mapping[str, bytes | None],
+        opened: Mapping[str, str],
+        changed_message: str = CHANGED_SINCE_OPENED,
+    ) -> None:
+        """Write each changed file (None: remove it) through a temp file in the same folder,
+        renamed over the file, so a reader sees the old file or the new one, never half of one.
+
+        A file keeps its permission bits (mkstemp's 0600 would hide it from host-side tools); a
+        new file gets 0644. The checks before this can take a while (an offerings fetch), and the
+        lock doesn't cover edits made directly on disk, so each file's `opened` version is checked
+        again after the temp files are written and before any rename: raises `_ChangedOnDisk` if
+        someone changed one, and then nothing is renamed."""
+        temps: dict[str, str] = {}
         try:
-            mode = path.stat().st_mode & 0o777
-        except FileNotFoundError:
-            mode = 0o644
-        fd, temp = tempfile.mkstemp(dir=self.folder, prefix=f".{name}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(content)
-                f.flush()
-                os.fsync(f.fileno())
-            # By path, not os.fchmod: that one is Unix-only before Python 3.13.
-            os.chmod(temp, mode)
-            try:
-                on_disk = path.read_bytes()
-            except FileNotFoundError:
-                on_disk = None
-            if file_version(on_disk) != opened:
-                raise _ChangedOnDisk
-            os.replace(temp, path)
+            for name, content in changes.items():
+                if content is None:
+                    continue
+                path = self.folder / name
+                try:
+                    mode = path.stat().st_mode & 0o777
+                except FileNotFoundError:
+                    mode = 0o644
+                fd, temps[name] = tempfile.mkstemp(
+                    dir=self.folder, prefix=f".{name}.", suffix=".tmp"
+                )
+                with os.fdopen(fd, "wb") as f:
+                    f.write(content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                # By path, not os.fchmod: that one is Unix-only before Python 3.13.
+                os.chmod(temps[name], mode)
+            for name, version in opened.items():
+                try:
+                    on_disk = (self.folder / name).read_bytes()
+                except FileNotFoundError:
+                    on_disk = None
+                if file_version(on_disk) != version:
+                    raise _ChangedOnDisk(changed_message)
+            for name, content in changes.items():
+                if content is None:
+                    (self.folder / name).unlink(missing_ok=True)
+                else:
+                    os.replace(temps.pop(name), self.folder / name)
         except BaseException:
-            try:
-                os.unlink(temp)
-            except FileNotFoundError:
-                pass
+            for temp in temps.values():
+                try:
+                    os.unlink(temp)
+                except FileNotFoundError:
+                    pass
             raise
 
     def refresh(self) -> ReloadResult:
@@ -207,11 +292,13 @@ class KnowledgeHolder:
         files: FolderFiles,
         url: str | None,
         before_live: Callable[[], None] | None = None,
+        how: str | None = None,
     ) -> ReloadResult:
         """Check `files` (with offerings fetched from `url`) and make them live if they pass.
 
         `before_live` runs after the checks pass and before anything changes; if it raises
-        OSError (a save that could not be written), the live version stays."""
+        OSError (a save that could not be written), the live version stays. With `how`, files
+        that go live are handed to the version log."""
         body = None
         try:
             if url is not None:
@@ -229,8 +316,8 @@ class KnowledgeHolder:
         if before_live is not None:
             try:
                 before_live()
-            except _ChangedOnDisk:
-                return self._refused([CHANGED_SINCE_OPENED])
+            except _ChangedOnDisk as changed:
+                return self._refused([changed.message])
             except OSError as exc:
                 log.warning("knowledge file not written: %s", exc.strerror)
                 return self._refused([f"the file could not be written ({exc.strerror})"])
@@ -242,7 +329,18 @@ class KnowledgeHolder:
             self._current = knowledge
             log.info("knowledge version %s is live", knowledge.version)
         self._files = files
+        if how is not None:
+            self._record(how, files)
         return ReloadResult(ok=True, version=self._current.version)
+
+    def _record(self, how: str, files: FolderFiles) -> None:
+        """Keep the live files as a version. A failure is logged; the version stays live."""
+        if self._versions is None:
+            return
+        try:
+            self._versions.record(how, files.raw, self._current.version)
+        except Exception as error:
+            log.error("knowledge version not kept: %s", type(error).__name__)
 
     def _start(self) -> tuple[Knowledge, FolderFiles]:
         files = read_folder(self.folder)

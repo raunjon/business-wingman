@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Knowledge versions · Wingman{% endblock %}
+{% block content %}
+<p><a href="/knowledge" class="back">&larr; Knowledge</a></p>
+<h1>Knowledge versions</h1>
+<p>
+  The knowledge files each time a version went live: from an editor save, a Reload of files
+  edited in the folder, or a restore. The newest {{ keep }} are kept. Open one to compare it with
+  the live version <code>{{ live }}</code> and restore it.
+</p>
+
+{% if restored %}
+<p class="success" role="status">Restored. Version {{ restored }} is live.</p>
+{% endif %}
+
+<form method="get" action="/knowledge/versions" class="version-lookup" role="search">
+  <label for="version">Find the version a draft used</label>
+  <div class="version-lookup-row">
+    <input id="version" name="version" type="search" value="{{ lookup or '' }}" placeholder="Knowledge version id" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button type="submit" class="button button-quiet">Find</button>
+  </div>
+</form>
+
+{% if lookup %}
+<p>
+  {% if rows %}Kept versions with the id <code>{{ lookup }}</code>.{% else %}No kept version has the id <code>{{ lookup }}</code>. It may be older than the newest {{ keep }}, or its offerings came from the API.{% endif %}
+  <a href="/knowledge/versions">Show all</a>
+</p>
+{% endif %}
+
+<ol class="versions">
+  {% for row in rows %}
+  {% set is_live = row.id == live_id %}
+  <li class="version-row{% if is_live %} version-live{% endif %}">
+    <a href="/knowledge/versions/{{ row.id }}" class="version-link">
+      <span class="version-when">{{ row.went_live_at.astimezone(zone).strftime("%a %d %b %Y, %H:%M") }}</span>
+      <span class="version-how">{{ how[row.how] }}</span>
+      {% if is_live %}<span class="badge badge-live">Live</span>{% endif %}
+    </a>
+    <div class="version-meta">
+      <code>{{ row.version }}</code>
+      <span class="muted">{% if row.changed %}{{ row.changed | join(", ") }}{% else %}first version kept{% endif %}</span>
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% endblock %}

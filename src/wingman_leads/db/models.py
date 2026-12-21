@@ -237,3 +237,24 @@ class LeadSignal(Base):
     message_id: Mapped[int] = mapped_column(ForeignKey("messages.id"))
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+KnowledgeHow = Literal["start", "save", "reload", "restore"]
+
+
+class KnowledgeVersion(Base):
+    """A copy of the knowledge files as they went live (BW-59), so a bad edit can be seen and
+    undone. Only the newest `knowledge.versions.KEEP` are kept. Offerings fetched from an API are
+    not part of the copy: only the files are."""
+
+    __tablename__ = "knowledge_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # The knowledge version drafts record. Not unique: restoring old files brings an old id back.
+    version: Mapped[str] = mapped_column(String(64), index=True)
+    went_live_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    how: Mapped[KnowledgeHow] = mapped_column(_choice(KnowledgeHow, "knowledge_how"))
+    # The names of the files that differ from the version before.
+    changed: Mapped[list[str]] = mapped_column(JSON)
+    # File name -> text, for the files that existed (offerings.yaml is absent with offerings_url).
+    files: Mapped[dict[str, str]] = mapped_column(JSON)

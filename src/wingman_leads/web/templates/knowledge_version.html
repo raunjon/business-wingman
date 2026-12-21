@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Knowledge version {{ kept.version }} · Wingman{% endblock %}
+{% block content %}
+<p><a href="/knowledge/versions" class="back">&larr; Versions</a></p>
+<h1>Version <code>{{ kept.version }}</code></h1>
+<dl class="facts">
+  <dt>Went live</dt><dd>{{ kept.went_live_at.astimezone(zone).strftime("%a %d %b %Y, %H:%M") }}</dd>
+  <dt>How</dt><dd>{{ how[kept.how] }}</dd>
+  <dt>Changed</dt><dd>{% if kept.changed %}{{ kept.changed | join(", ") }}{% else %}the first version kept{% endif %}</dd>
+</dl>
+
+{% if failed %}
+<div class="card error-box" role="alert">
+  <p><strong>Not restored.</strong> Version {{ failed.version }} is still live.</p>
+  <ul>
+    {% for problem in failed.errors %}<li>{{ problem }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if is_live %}
+<p class="success">This is the live version's files.</p>
+{% else %}
+<section class="card panel" aria-labelledby="restore-heading">
+  <h2 id="restore-heading">Restore</h2>
+  <p>
+    Puts this version's files back in the folder. They are checked first, like an editor save;
+    if they pass, they go live as a new version.
+    {% if from_api %}Offerings come from <code>{{ from_api }}</code> and are fetched again, not restored.{% endif %}
+  </p>
+  <form method="post" action="/knowledge/versions/{{ kept.id }}/restore">
+    <button type="submit" class="button">Restore this version</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="card panel" aria-labelledby="files-heading">
+  <h2 id="files-heading">Files</h2>
+  <p class="muted small">Compared with the live version <code>{{ live }}</code>: <span class="diff-del">− live</span>, <span class="diff-add">+ this version</span>.</p>
+  {% for d in diffs %}
+  <details class="version-file"{% if not d.same %} open{% endif %}>
+    <summary>
+      <code>{{ d.name }}</code>
+      {% if d.same %}<span class="muted">Same as live</span>
+      {% elif not d.present %}<span class="bad">Not in this version</span>
+      {% else %}<span class="bad">Differs</span>{% endif %}
+    </summary>
+    {% if d.same %}
+    <pre class="diff">{{ kept.files[d.name] }}</pre>
+    {% else %}
+    <pre class="diff">{% for kind, line in d.lines %}<span class="{{ kind }}">{{ line }}</span>
+{% endfor %}</pre>
+    {% endif %}
+  </details>
+  {% endfor %}
+</section>
+{% endblock %}
