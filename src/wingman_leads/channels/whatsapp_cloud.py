@@ -38,6 +38,18 @@ _REASONS_BY_CODE = {
 }
 
 
+# Errors raised before any of the request reaches Meta. Every other transport error may come
+# after Meta received it.
+_NOT_SENT = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.UnsupportedProtocol,
+    httpx.LocalProtocolError,
+    httpx.ProxyError,
+)
+
+
 class WhatsAppCloudChannel:
     name = "whatsapp_cloud"
 
@@ -67,14 +79,16 @@ class WhatsAppCloudChannel:
             response = self._client.post(
                 self._url, json=payload, headers=self._headers, timeout=TIMEOUT
             )
-        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
-            # Never reached Meta: certainly not sent.
+        except _NOT_SENT as error:
+            # Failed before the request left: certainly not sent, safe to try again.
             raise _failed("unreachable", type(error).__name__) from None
-        except httpx.TimeoutException as error:
+        except (httpx.ReadTimeout, httpx.WriteTimeout) as error:
             # The request may have reached Meta and been sent.
             raise _failed("timeout", type(error).__name__) from None
         except httpx.HTTPError as error:
-            raise _failed("unreachable", type(error).__name__) from None
+            # Anything else (a dropped connection, a broken answer) may come after Meta got the
+            # request, so whether it was sent is unknown: "Not sent, try again" could send twice.
+            raise _failed("unclear", type(error).__name__) from None
 
         try:
             body = response.json()

@@ -64,9 +64,9 @@ shares it. `reason` is a short stable code; `str(error)` is a plain sentence for
 | `token` | Token invalid, expired, or lacking permission | 190, 10, 200–299, HTTP 401 |
 | `rate_limited` | Throughput, pair, spam or app rate limits | 4, 80007, 130429, 131048, 131056, HTTP 429 |
 | `blocked` | Account restricted or locked, policy block | 368, 131031 |
-| `unreachable` | Couldn't connect, or Meta answered 5xx: not sent | connection errors, 5xx without a known code |
-| `timeout` | Sent, no answer in time: outcome unknown | read/write/pool timeouts |
-| `unclear` | Meta answered 2xx but the body has no message ID: outcome unknown | non-JSON or malformed 2xx |
+| `unreachable` | Failed before the request left, or Meta answered 5xx: not sent | connect errors and timeouts, pool timeout, proxy and local protocol errors, 5xx without a known code |
+| `timeout` | Sent, no answer in time: outcome unknown | read and write timeouts |
+| `unclear` | The connection broke after sending, or Meta's answer can't be read: outcome unknown | read, write, close and remote protocol errors; non-JSON or malformed 2xx |
 | `refused` | Any other Meta error | everything else |
 
 The log line names the reason, HTTP status, Meta's code and subcode and `fbtrace_id`, never the

@@ -148,6 +148,43 @@ def test_connect_timeout_is_unreachable():
     assert failure(slow).reason == "unreachable"
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.UnsupportedProtocol,
+        httpx.LocalProtocolError,
+        httpx.ProxyError,
+    ],
+)
+def test_failures_before_the_request_leaves_are_not_sent(error):
+    def fail(request):
+        raise error("failed", request=request)
+
+    assert failure(fail).reason == "unreachable"
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (httpx.ReadTimeout, "timeout"),
+        (httpx.WriteTimeout, "timeout"),
+        # The request may have reached Meta before the connection dropped.
+        (httpx.ReadError, "unclear"),
+        (httpx.WriteError, "unclear"),
+        (httpx.RemoteProtocolError, "unclear"),
+        (httpx.CloseError, "unclear"),
+    ],
+)
+def test_failures_after_the_request_may_have_left_are_an_unknown_outcome(error, reason):
+    def fail(request):
+        raise error("failed", request=request)
+
+    assert failure(fail).reason == reason
+
+
 def test_read_timeout_is_timeout():
     def slow(request):
         raise httpx.ReadTimeout("timed out", request=request)

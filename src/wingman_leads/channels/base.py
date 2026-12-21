@@ -36,8 +36,8 @@ SEND_FAILURES = {
         "Check with the lead before sending it again."
     ),
     "unclear": (
-        "WhatsApp's answer couldn't be read, so Wingman can't tell whether the message was "
-        "sent. Check with the lead before sending it again."
+        "The connection to WhatsApp broke or its answer couldn't be read, so Wingman can't "
+        "tell whether the message was sent. Check with the lead before sending it again."
     ),
     "refused": (
         "Not sent: WhatsApp refused the message for a reason Wingman doesn't recognise. The "
