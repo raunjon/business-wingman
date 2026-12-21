@@ -104,6 +104,53 @@ def test_a_reply_across_midnight_counts_on_the_day_it_was_sent(session, now):
     assert n["today"].messages_in == 0 and n["today"].messages_out == 1
 
 
+def test_a_turn_that_lasted_days_counts_from_its_first_message(session, now):
+    # Wrote 3 days before the week, again a day before it; answered at the week's start.
+    row = lead(session, "a", at(1, 0))
+    make_message(session, row, "out", "Earlier reply", at(1, 9), "owner")
+    make_message(session, row, "in", "?", at(6, 18, 30), "lead")
+    make_message(session, row, "in", "Anyone?", at(8, 18, 30), "lead")
+    make_message(session, row, "out", "!", at(9, 18, 30), "owner")
+
+    n = numbers(session, now)
+
+    assert n["week"].median_first_reply == timedelta(days=3)
+
+
+def test_a_failed_reply_neither_answers_nor_ends_the_turn(session, now):
+    row = lead(session, "a", at(1, 0))
+    row.last_inbound_at = now - timedelta(hours=30)
+    make_message(session, row, "in", "?", now - timedelta(hours=30), "lead")
+    make_message(
+        session, row, "out", "!", now - timedelta(hours=29), "owner"
+    ).delivery_status = "failed"
+    other = lead(session, "b", at(1, 0))
+    make_message(session, other, "in", "?", at(16, 9), "lead")
+    make_message(session, other, "out", "!", at(16, 9, 1), "owner").delivery_status = "failed"
+    make_message(session, other, "out", "Again", at(16, 9, 30), "owner")
+
+    n = numbers(session, now)
+
+    assert n["today"].windows_missed == 1
+    assert n["today"].median_first_reply == timedelta(minutes=30)
+    assert n["today"].replies["by_owner"] == 1
+
+
+def test_missed_windows_on_a_dst_day_go_by_elapsed_hours(session):
+    # New York moved its clocks forward at 02:00 on 8 March 2026. Midnight on 9 March is
+    # 04:00 UTC; the window for a message at 04:30 UTC on 8 March closed during 9 March.
+    new_york = ZoneInfo("America/New_York")
+    later = datetime(2026, 3, 9, 15, 0, tzinfo=UTC)
+    row = lead(session, "a", datetime(2026, 3, 1, tzinfo=UTC))
+    row.last_inbound_at = datetime(2026, 3, 8, 4, 30, tzinfo=UTC)
+    make_message(session, row, "in", "?", row.last_inbound_at, "lead")
+    session.commit()
+
+    n = overview_numbers(session, now=later, zone=new_york)
+
+    assert n["today"].windows_missed == 1
+
+
 def test_no_reply_in_a_period_shows_none(session, now):
     row = lead(session, "a", at(1, 0))
     make_message(session, row, "in", "?", at(12, 9), "lead")

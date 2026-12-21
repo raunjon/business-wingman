@@ -6,15 +6,16 @@ before. A handful of queries, whatever the volume.
 
 Time to first reply: a lead's turn starts with their first message after our last reply and ends
 with our next message, however it went out. Each reply counts in the period it was sent in, so a
-lead who wrote at 23:50 and got a reply at 00:10 counts today, with a 20-minute wait.
+lead who wrote at 23:50 and got a reply at 00:10 counts today, with a 20-minute wait. A reply
+that failed to send didn't reach the lead, so it neither ends a turn nor counts as an answer.
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from statistics import median
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from wingman_leads.core.messaging import REPLY_WINDOW
@@ -55,6 +56,11 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
     starts = period_starts(now, zone)
     today, week = starts["today"], starts["week"]
     numbers = {p: Numbers() for p in PERIODS}
+    # A reply that reached the lead (or may yet): not one the channel reported as failed.
+    went_out = and_(
+        Message.direction == "out",
+        or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
+    )
 
     def per_period(column, condition=True):
         """`today` and `week` sums of rows matching `condition` by `column`'s time."""
@@ -79,7 +85,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
         select(Draft.status, *per_period(Message.created_at))
         .select_from(Message)
         .outerjoin(Draft, Draft.id == Message.draft_id)
-        .where(Message.direction == "out", Message.created_at >= week)
+        .where(went_out, Message.created_at >= week)
         .where((Message.draft_id.is_not(None)) | (Message.sender == "owner"))
         .group_by(Draft.status)
     ).all()
@@ -89,29 +95,31 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
             numbers["today"].replies[how] += t
             numbers["week"].replies[how] += w
 
-    # Time to first reply. A turn can't wait longer than the 24-hour window for a free-text
-    # reply, so messages from a day before the week are enough to see where each turn began.
-    waits = _first_reply_waits(session, since=week - REPLY_WINDOW)
+    # Time to first reply.
+    waits = _first_reply_waits(session, since=week)
     for period in PERIODS:
         in_period = [wait for sent_at, wait in waits if sent_at >= starts[period]]
         numbers[period].median_first_reply = median(in_period) if in_period else None
 
     # Leads whose window closed in the period with no reply after their last message. The window
-    # closes 24 h after it, so compare the message's time with the period moved back a day.
+    # closes 24 elapsed hours after it, so compare the message's time with the period's start
+    # moved back 24 h, in UTC (in local time a DST change would make that 23 or 25 h).
     replied = aliased(Message)
     answered = exists().where(
         replied.lead_id == Lead.id,
         replied.direction == "out",
+        or_(replied.delivery_status.is_(None), replied.delivery_status != "failed"),
         replied.created_at > Lead.last_inbound_at,
     )
+    today_from, week_from = (start.astimezone(UTC) - REPLY_WINDOW for start in (today, week))
     closed_today, closed_week = (
-        func.coalesce(func.sum(case((Lead.last_inbound_at >= start - REPLY_WINDOW, 1), else_=0)), 0)
-        for start in (today, week)
+        func.coalesce(func.sum(case((Lead.last_inbound_at >= start, 1), else_=0)), 0)
+        for start in (today_from, week_from)
     )
     t, w = session.execute(
         select(closed_today, closed_week).where(
             Lead.last_inbound_at.is_not(None),
-            Lead.last_inbound_at >= week - REPLY_WINDOW,
+            Lead.last_inbound_at >= week_from,
             Lead.last_inbound_at <= now - REPLY_WINDOW,
             ~answered,
         )
@@ -121,20 +129,48 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
 
 
 def _first_reply_waits(session: Session, *, since: datetime) -> list[tuple[datetime, timedelta]]:
-    """(when we replied, how long the lead had waited) for every reply since `since`."""
+    """(when we replied, how long the lead had waited) for every reply sent since `since`.
+
+    A turn can last days (each message from the lead reopens the window), so each lead's messages
+    are read from their last reply before `since`, not from a fixed lookback. One query."""
+    went_out = and_(
+        Message.direction == "out",
+        or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
+    )
+    # Leads we replied to since `since`, with their last reply before it (None if there's none).
+    earlier = aliased(Message)
+    anchors = (
+        select(
+            Message.lead_id.label("lead_id"),
+            select(func.max(earlier.created_at))
+            .where(
+                earlier.lead_id == Message.lead_id,
+                earlier.direction == "out",
+                or_(earlier.delivery_status.is_(None), earlier.delivery_status != "failed"),
+                earlier.created_at < since,
+            )
+            .scalar_subquery()
+            .label("anchor"),
+        )
+        .where(went_out, Message.created_at >= since)
+        .group_by(Message.lead_id)
+        .subquery()
+    )
     rows = session.execute(
-        select(Message.lead_id, Message.direction, Message.created_at)
-        .where(Message.created_at >= since)
+        select(Message.lead_id, Message.direction, Message.created_at, went_out)
+        .join(anchors, anchors.c.lead_id == Message.lead_id)
+        .where(or_(anchors.c.anchor.is_(None), Message.created_at > anchors.c.anchor))
         .order_by(Message.lead_id, Message.created_at, Message.id)
     )
     waits: list[tuple[datetime, timedelta]] = []
     lead_id, turn_start = None, None
-    for lead, direction, at in rows:
+    for lead, direction, at, reached in rows:
         if lead != lead_id:
             lead_id, turn_start = lead, None
         if direction == "in":
             turn_start = turn_start or at
-        elif turn_start is not None:
-            waits.append((at, at - turn_start))
+        elif reached and turn_start is not None:
+            if at >= since:
+                waits.append((at, at - turn_start))
             turn_start = None
     return waits
