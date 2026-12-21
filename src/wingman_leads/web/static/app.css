@@ -343,6 +343,12 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .age-bar { display: block; height: 3px; margin-top: 0.4rem; background: var(--line); border-radius: 2px; overflow: hidden; }
 .age-bar i { display: block; height: 100%; background: var(--waiting); }
 .empty { padding: 1.5rem 1.1rem; }
+.chats { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.chats li:last-child { border-bottom: 0; }
+.chat-status { font-weight: 700; }
+.chat-waiting { color: var(--waiting-ink); }
+.chat-unanswered { color: var(--alert); }
+.chat-answered { color: var(--muted); font-weight: 500; }
 .empty p { margin: 0 0 0.4rem; }
 
 .pane-chat { display: flex; flex-direction: column; min-height: calc(100vh - 56px); }
