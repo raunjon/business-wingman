@@ -124,6 +124,8 @@ def handled_outside(session: Session, lead_id: int, *, now: datetime) -> None:
     try:
         lead = _locked_lead(session, lead_id)
         _close_lead(session, lead, "handled_outside", now)
+        # Kept even with no draft to close: a late "not delivered" mustn't reopen the lead.
+        lead.handled_at = now
         session.commit()
     except Exception:
         session.rollback()

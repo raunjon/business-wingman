@@ -28,9 +28,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from wingman_leads.channels.whatsapp_cloud import delivery_failure
-from wingman_leads.core.delivery import needs_answer_again, record_status
-from wingman_leads.core.worker import NOTIFY_TITLE
+from wingman_leads.core.delivery import Failure, alert, handle_failure, record_status
 
 log = logging.getLogger(__name__)
 
@@ -61,14 +59,6 @@ class _Status:
     at: datetime
     error_code: int | None
     error: str | None
-
-
-@dataclass(frozen=True)
-class _Failure:
-    """A reply that just failed, for the owner's alert once the delivery is stored."""
-
-    lead_id: int
-    lead_name: str
 
 
 @router.get(PATH)
@@ -129,7 +119,7 @@ async def receive(request: Request) -> Response:
     if failures:
         log.warning("WhatsApp webhook: %d reply(ies) not delivered", len(failures))
         # After the commit, and never a reason to make Meta retry: the status is stored.
-        await run_in_threadpool(_alert, deps, failures)
+        await run_in_threadpool(alert, deps.notifier, deps.settings.public_base_url, failures)
     return PlainTextResponse("OK")
 
 
@@ -156,11 +146,11 @@ def _signed(body: bytes, header: str | None, secret: str) -> bool:
     return hmac.compare_digest(expected, match.group(1).lower())
 
 
-def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int, list[_Failure]]:
+def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int, list[Failure]]:
     """Store one delivery in one transaction: return how many messages were new, and the replies
     that this delivery made fail."""
     new = 0
-    failures: list[_Failure] = []
+    failures: list[Failure] = []
     with deps.session_factory() as session:
         for m in messages:
             result = deps.core.receive_inbound(
@@ -181,34 +171,19 @@ def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int
                 external_message_id=st.external_message_id,
                 status=st.status,
                 at=st.at,
+                received_at=deps.clock(),
                 error_code=st.error_code,
                 error=st.error,
             )
             if failed is None:
                 continue
-            needs_answer_again(
-                session,
-                failed,
-                delivery_failure(st.error_code),
-                now=deps.clock(),
-                knowledge_version=deps.holder.current.version,
+            failure = handle_failure(
+                session, failed, now=deps.clock(), knowledge_version=deps.holder.current.version
             )
-            failures.append(_Failure(failed.lead_id, failed.lead.display_name or "a lead"))
+            if failure is not None:
+                failures.append(failure)
         session.commit()
     return new, failures
-
-
-def _alert(deps, failures: list[_Failure]) -> None:
-    base = deps.settings.public_base_url.rstrip("/")
-    for failure in failures:
-        try:
-            deps.notifier.notify(
-                NOTIFY_TITLE,
-                f"Your reply to {failure.lead_name} wasn't delivered; it needs answering again.",
-                f"{base}/leads/{failure.lead_id}",
-            )
-        except Exception as error:
-            log.warning("WhatsApp webhook: alert not sent (%s)", type(error).__name__)
 
 
 def _statuses(data: object, phone_number_id: str, clock) -> list[_Status]:

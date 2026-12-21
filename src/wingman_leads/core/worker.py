@@ -32,13 +32,13 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
-from wingman_leads.core.delivery import NOT_DELIVERED
+from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import CategorySetting, Draft, Lead, Message
 from wingman_leads.knowledge.models import Knowledge
-from wingman_leads.notify.base import Notifier
+from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
 
 if TYPE_CHECKING:
     from wingman_leads.web.app import AppDeps
@@ -58,7 +58,6 @@ _SEND_BROKE = (
     "Sending failed for a reason Wingman doesn't recognise, so it can't tell whether the message "
     "was sent. The details are in the server log; check with the lead before sending it again."
 )
-NOTIFY_TITLE = "Wingman: a reply needs you"
 
 
 @dataclass
@@ -141,6 +140,8 @@ def process_due(
     claim time (`clock()`, never earlier than `now`), so a long pass can't leave a lead with a
     claim that has already expired.
     """
+    _apply_waiting_reports(session, now, knowledge, notifier, base_url)
+
     due_ids = session.scalars(
         select(Lead.id).where(Lead.draft_due_at <= now).order_by(Lead.draft_due_at, Lead.id)
     ).all()
@@ -159,6 +160,20 @@ def process_due(
         if draft_id is not None:
             created.append(draft_id)
     return created
+
+
+def _apply_waiting_reports(
+    session: Session, now: datetime, k: Knowledge, notifier: Notifier, base_url: str
+) -> None:
+    """Delivery reports that arrived before their message was stored; see `core.delivery`."""
+    try:
+        failures = apply_waiting_reports(session, now=now, knowledge_version=k.version)
+        session.commit()
+    except Exception:
+        session.rollback()
+        log.exception("applying waiting delivery reports failed; retried next pass")
+        return
+    alert(notifier, base_url, failures)
 
 
 def _process_lead(

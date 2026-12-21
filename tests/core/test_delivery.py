@@ -4,9 +4,15 @@ import pytest
 from sqlalchemy import select, update
 
 from wingman_leads.channels.simulator import SimulatorChannel
-from wingman_leads.core.delivery import needs_answer_again, record_status
+from wingman_leads.core.actions import handled_outside
+from wingman_leads.core.delivery import (
+    REPORT_TTL,
+    apply_waiting_reports,
+    needs_answer_again,
+    record_status,
+)
 from wingman_leads.core.messaging import MessagingCore
-from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.db.models import DeliveryReport, Draft, Lead, Message
 
 CHANNEL = "whatsapp_cloud"
 
@@ -56,6 +62,7 @@ def status(session, wamid, value, at, code=None, error=None):
         at=at,
         error_code=code,
         error=error,
+        received_at=at,
     )
 
 
@@ -162,12 +169,56 @@ def test_a_failure_committed_meanwhile_is_reported_only_once(core, session, now)
     assert message.delivery_status == "failed"
 
 
-def test_unknown_message_ids_and_statuses_are_ignored(core, session, now):
+def test_unknown_statuses_are_ignored(core, session, now):
     _, message = lead_with_reply(core, session, now)
 
-    assert status(session, "wamid.sent-outside-wingman", "failed", now, 131026, "x") is None
     assert status(session, "wamid.1", "deleted", now) is None
     assert message.delivery_status == "sent"
+    assert session.scalars(select(DeliveryReport)).all() == []
+
+
+# ---------------------------------------------------------------- reports before their message
+
+
+def waiting(session, at):
+    return apply_waiting_reports(session, now=at, knowledge_version="kv")
+
+
+def test_a_report_for_a_message_not_stored_yet_waits(core, session, now):
+    assert status(session, "wamid.1", "failed", now, 131026, "Message undeliverable") is None
+
+    [report] = session.scalars(select(DeliveryReport)).all()
+    assert (report.external_message_id, report.status) == ("wamid.1", "failed")
+
+
+def test_waiting_reports_apply_once_the_send_is_stored(core, session, now):
+    # Meta reported before the sending transaction committed.
+    status(session, "wamid.1", "delivered", now + timedelta(seconds=1))
+    status(session, "wamid.1", "failed", now + timedelta(seconds=2), 131026, "Undeliverable")
+    lead, message = lead_with_reply(core, session, now)
+
+    failures = apply_waiting_reports(
+        session, now=now + timedelta(seconds=3), knowledge_version="kv"
+    )
+
+    assert message.delivery_status == "failed"
+    assert [(f.lead_id, f.lead_name) for f in failures] == [(lead.id, "Asha")]
+    assert session.scalars(select(DeliveryReport)).all() == []
+    [draft] = session.scalars(select(Draft)).all()
+    assert draft.needs_human_reason == "reply not delivered"
+
+
+def test_reports_nobody_claims_are_dropped_after_a_while(core, session, now):
+    status(session, "wamid.sent-outside-wingman", "failed", now, 131026, "x")
+
+    assert (
+        apply_waiting_reports(session, now=now + timedelta(minutes=1), knowledge_version="kv") == []
+    )
+    assert len(session.scalars(select(DeliveryReport)).all()) == 1
+    apply_waiting_reports(
+        session, now=now + REPORT_TTL + timedelta(seconds=1), knowledge_version="kv"
+    )
+    assert session.scalars(select(DeliveryReport)).all() == []
 
 
 def test_status_for_an_inbound_message_is_ignored(core, session, now):
@@ -243,3 +294,27 @@ def test_a_lead_without_a_name_is_not_named_by_number(core, session, now):
 
     assert draft.send_error == "Your reply didn't reach the lead. Gone."
     assert "919812345678" not in draft.send_error
+
+
+def test_a_later_reply_means_the_lead_is_not_reopened(core, session, now):
+    lead, message = lead_with_reply(core, session, now)
+    core.send_text(session, lead_id=lead.id, text="Sorry, ₹1500.", sender="owner", now=now)
+
+    assert needs_answer_again(session, message, "Gone.", now=now, knowledge_version="kv") is None
+    assert session.scalars(select(Draft)).all() == []
+
+
+def test_a_later_failed_reply_does_not_count_as_an_answer(core, session, now):
+    lead, message = lead_with_reply(core, session, now)
+    core.send_text(session, lead_id=lead.id, text="Sorry, ₹1500.", sender="owner", now=now)
+    status(session, "wamid.2", "failed", now, 131026, "x")
+
+    assert needs_answer_again(session, message, "Gone.", now=now, knowledge_version="kv")
+
+
+def test_handled_outside_since_means_the_lead_is_not_reopened(core, session, now):
+    lead, message = lead_with_reply(core, session, now)
+    handled_outside(session, lead.id, now=now + timedelta(minutes=1))
+
+    later = now + timedelta(minutes=2)
+    assert needs_answer_again(session, message, "Gone.", now=later, knowledge_version="kv") is None

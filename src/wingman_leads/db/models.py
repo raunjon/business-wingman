@@ -53,6 +53,8 @@ class Lead(Base):
     draft_claimed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # The newest inbound message that has been answered or dealt with. Never moves backwards.
     resolved_up_to_message_id: Mapped[int | None]
+    # The last time the owner marked the lead handled outside the chat.
+    handled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"
@@ -91,6 +93,23 @@ class Message(Base):
     lead: Mapped[Lead] = relationship(back_populates="messages")
     # Mapped (not just a foreign key) so the unit of work deletes messages before their drafts.
     draft: Mapped["Draft | None"] = relationship(back_populates="messages")
+
+
+class DeliveryReport(Base):
+    """A delivery status for a message not stored yet: the channel can report before the send's
+    transaction commits. Applied by the worker once the message exists; dropped after a while
+    (a message sent outside Wingman never appears)."""
+
+    __tablename__ = "delivery_reports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel: Mapped[str] = mapped_column(String(32))
+    external_message_id: Mapped[str] = mapped_column(String(255), index=True)
+    status: Mapped[DeliveryStatus] = mapped_column(_choice(DeliveryStatus, "report_status"))
+    at: Mapped[datetime] = mapped_column(UTCDateTime)
+    error_code: Mapped[int | None]
+    error: Mapped[str | None] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
 
 
 class Draft(Base):

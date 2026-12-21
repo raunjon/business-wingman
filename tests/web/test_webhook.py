@@ -423,6 +423,7 @@ def replied(world):
     [draft_id] = world.draft(result())
     world.login()
     assert world.client.post(f"/drafts/{draft_id}/send").status_code == 303
+    world.notifier.sent.clear()  # the worker's "a reply needs you" for the draft
     return the_lead(world).id
 
 
@@ -533,3 +534,37 @@ def test_lead_page_shows_why_a_message_failed(world, replied):
 
     assert 'class="delivery delivery-failed"' in page
     assert "Not delivered" in page
+
+
+def test_a_failure_reported_before_the_send_is_stored_still_reopens_the_lead(world):
+    deliver(world, payload("text"))
+    [draft_id] = world.draft(result())
+    world.notifier.sent.clear()
+    # Meta's failure arrives before the sending transaction has stored wamid.out-1.
+    deliver(world, status_payload("wamid.out-1", "failed", 5, UNDELIVERABLE))
+    world.login()
+    world.client.post(f"/drafts/{draft_id}/send")
+    assert outbound(world).delivery_status == "sent"
+
+    world.worker_pass()
+
+    assert outbound(world).delivery_status == "failed"
+    [(_, body, _)] = world.notifier.sent
+    assert "Asha" in body
+    assert (
+        "Your reply didn&#39;t reach Asha." in world.client.get(f"/leads/{the_lead(world).id}").text
+    )
+
+
+def test_a_late_failure_after_a_delivered_replacement_does_not_reopen(world, replied):
+    world.client.post(f"/leads/{replied}/reply", data={"text": "Sorry, ₹1500 it is."})
+    deliver(world, status_payload("wamid.out-2", "delivered", 3))
+
+    deliver(world, status_payload("wamid.out-1", "failed", 5, UNDELIVERABLE))
+
+    assert world.notifier.sent == []
+    with world.factory() as session:
+        assert (
+            session.scalar(select(func.count()).select_from(Draft).where(Draft.status == "pending"))
+            == 0
+        )

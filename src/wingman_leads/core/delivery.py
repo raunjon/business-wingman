@@ -1,21 +1,43 @@
 """Delivery statuses for outbound messages, as a channel reports them after the send.
 
 A status only moves forward (sent → delivered → read); `failed` always wins and is final. A
-reply that failed doesn't count as an answer: the lead goes back in the owner's waiting list.
+reply that failed doesn't count as an answer: unless the lead was answered or handled since,
+it goes back in the owner's waiting list and the owner gets one alert.
+
+A report can arrive before its message is stored (the channel answers the send, and the status
+webhook can race the sending transaction's commit). Such a report waits in `delivery_reports`
+and the worker applies it once the message exists.
 """
 
-from datetime import datetime
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.prompt import PROMPT_VERSION
-from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.channels.whatsapp_cloud import delivery_failure
+from wingman_leads.db.models import DeliveryReport, Draft, Lead, Message
+from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
+
+log = logging.getLogger(__name__)
 
 # The held draft's reason, beside "non-text message" and "drafting failed".
 NOT_DELIVERED = "reply not delivered"
+# A send commits within seconds; a report still unclaimed after this is for a message Wingman
+# never sent (one sent from the WhatsApp app or another tool).
+REPORT_TTL = timedelta(hours=1)
 _ORDER = {"sent": 1, "delivered": 2, "read": 3}
 _MAX_ERROR_CHARS = 500
+
+
+@dataclass(frozen=True)
+class Failure:
+    """A reply that just failed and reopened its lead: the owner's alert, once committed."""
+
+    lead_id: int
+    lead_name: str
 
 
 def record_status(
@@ -25,11 +47,13 @@ def record_status(
     external_message_id: str,
     status: str,
     at: datetime,
+    received_at: datetime,
     error_code: int | None = None,
     error: str | None = None,
 ) -> Message | None:
     """Apply one status report. Return the message if this report is what made it fail (so the
-    caller tells the owner once); otherwise None. Unknown messages and statuses change nothing.
+    caller acts on it once); otherwise None. Unknown statuses change nothing; a report for a
+    message not stored yet waits (see `apply_waiting_reports`).
 
     One conditional UPDATE decides, so two reports for the same message arriving at once can't
     both act on the state they read: the database applies them one after the other, and the
@@ -50,45 +74,144 @@ def record_status(
     else:
         return None
     session.flush()
-    changed = session.execute(
-        update(Message)
-        .where(
-            Message.channel == channel,
-            Message.external_id == external_message_id,
-            Message.direction == "out",
-            allowed,
-        )
-        .values(**values)
-        .execution_options(synchronize_session=False)
+    same_message = (
+        Message.channel == channel,
+        Message.external_id == external_message_id,
+        Message.direction == "out",
     )
-    if changed.rowcount != 1 or status != "failed":
-        if changed.rowcount:
+    # Twice at most: the message can commit between the UPDATE and the check that it exists.
+    for _ in range(2):
+        changed = session.execute(
+            update(Message)
+            .where(*same_message, allowed)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if changed.rowcount == 1:
             session.expire_all()
+            if status != "failed":
+                return None
+            return session.scalars(select(Message).where(*same_message)).one()
+        if session.scalar(select(exists().where(*same_message))):
+            continue
+        session.add(
+            DeliveryReport(
+                channel=channel,
+                external_message_id=external_message_id,
+                status=status,
+                at=at,
+                error_code=error_code,
+                error=error[:_MAX_ERROR_CHARS] if error else None,
+                received_at=received_at,
+            )
+        )
+        session.flush()
         return None
-    return session.scalars(
-        select(Message)
-        .where(Message.channel == channel, Message.external_id == external_message_id)
-        .execution_options(populate_existing=True)
-    ).one()
+    return None  # it exists and this report is no step forward
+
+
+def apply_waiting_reports(
+    session: Session, *, now: datetime, knowledge_version: str
+) -> list[Failure]:
+    """Apply the waiting reports whose message is stored now, oldest first, and drop those
+    nobody claimed within REPORT_TTL. Returns the failures that reopened a lead. Flushes."""
+    claimed = session.scalars(
+        select(DeliveryReport)
+        .where(
+            exists().where(
+                Message.channel == DeliveryReport.channel,
+                Message.external_id == DeliveryReport.external_message_id,
+                Message.direction == "out",
+            )
+        )
+        .order_by(DeliveryReport.at, DeliveryReport.id)
+    ).all()
+    failures: list[Failure] = []
+    for report in claimed:
+        failed = record_status(
+            session,
+            channel=report.channel,
+            external_message_id=report.external_message_id,
+            status=report.status,
+            at=report.at,
+            received_at=report.received_at,
+            error_code=report.error_code,
+            error=report.error,
+        )
+        session.delete(report)
+        if failed is not None:
+            failure = handle_failure(session, failed, now=now, knowledge_version=knowledge_version)
+            if failure is not None:
+                failures.append(failure)
+    session.execute(delete(DeliveryReport).where(DeliveryReport.received_at < now - REPORT_TTL))
+    session.flush()
+    return failures
+
+
+def handle_failure(
+    session: Session, message: Message, *, now: datetime, knowledge_version: str
+) -> Failure | None:
+    """Reopen the lead of a reply that just failed. None if it was answered or handled since."""
+    draft = needs_answer_again(
+        session,
+        message,
+        delivery_failure(message.delivery_error_code),
+        now=now,
+        knowledge_version=knowledge_version,
+    )
+    if draft is None:
+        return None
+    return Failure(message.lead_id, message.lead.display_name or "a lead")
+
+
+def alert(notifier: Notifier, base_url: str, failures: list[Failure]) -> None:
+    """Tell the owner about each failure. Call after the commit; never raises."""
+    base = base_url.rstrip("/")
+    for failure in failures:
+        try:
+            notifier.notify(
+                NOTIFY_TITLE,
+                f"Your reply to {failure.lead_name} wasn't delivered; it needs answering again.",
+                f"{base}/leads/{failure.lead_id}",
+            )
+        except Exception as error:
+            log.warning("not-delivered alert not sent (%s)", type(error).__name__)
 
 
 def needs_answer_again(
     session: Session, message: Message, reason: str, *, now: datetime, knowledge_version: str
-) -> Draft:
+) -> Draft | None:
     """Put the lead of a failed reply back in the waiting list, saying why.
 
     A draft already waiting for the lead carries the warning; otherwise a held draft with no
-    reply is created, so the owner writes again rather than re-sending what failed. Flushes.
+    reply is created, so the owner writes again rather than re-sending what failed. Nothing is
+    reopened (None) if a later reply to the lead hasn't failed, or the owner marked the lead
+    handled outside the chat since. Flushes.
     """
     lead = message.lead
-    # Serialised with the worker publishing a draft for this lead (it takes the same lock), so
-    # one of the two always sees the other's draft: see `_held_failures` in the worker.
+    session.flush()
+    # Serialised with the worker publishing a draft and with the owner's actions for this lead
+    # (they take the same lock), so each sees what the other committed.
     session.execute(
         update(Lead)
         .where(Lead.id == lead.id)
         .values(draft_claimed_at=Lead.draft_claimed_at)
         .execution_options(synchronize_session=False)
     )
+    session.refresh(lead)
+    answered_since = session.scalar(
+        select(
+            exists().where(
+                Message.lead_id == lead.id,
+                Message.direction == "out",
+                Message.id > message.id,
+                or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
+            )
+        )
+    )
+    handled_since = lead.handled_at is not None and lead.handled_at >= message.created_at
+    if answered_since or handled_since:
+        return None
     warning = f"Your reply didn't reach {lead.display_name or 'the lead'}. {reason}"
     draft = session.scalar(
         select(Draft)
