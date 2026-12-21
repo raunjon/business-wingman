@@ -189,14 +189,18 @@ def _local_today(now: datetime, tz: str) -> date:
 class NoYear(date):
     """A date written without a year ("19 Dec"). Its year is a guess: the next one on or
     after today. The checks compare it by day and month only, so a reply about an event that
-    has already happened ("our last mixer was on 19 Dec") is not read as next year's date."""
+    has already happened ("our last mixer was on 19 Dec") is not read as next year's date.
+    See `same_date`."""
 
 
-def same_date(a: date, b: date) -> bool:
-    """Equal dates, or the same day and month when either was written without a year."""
-    if isinstance(a, NoYear) or isinstance(b, NoYear):
-        return (a.month, a.day) == (b.month, b.day)
-    return a == b
+def same_date(stated: date, known: date) -> bool:
+    """Whether a date a reply states agrees with one the knowledge gives. A reply date written
+    without a year agrees on day and month alone; one written with a year must be exact, even
+    against knowledge text that leaves the year out ("Mixer on 19 Dec" in an offering's
+    details), so restating a date can't let a wrong year through."""
+    if isinstance(stated, NoYear):
+        return (stated.month, stated.day) == (known.month, known.day)
+    return stated == known
 
 
 def _next_on_or_after(today: date, month: int, day: int) -> date | None:

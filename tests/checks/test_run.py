@@ -118,6 +118,18 @@ def test_date_with_the_wrong_year_fails(k):
     ]
 
 
+def test_yearless_date_in_cited_text_does_not_allow_a_wrong_year(k):
+    # ev1's details repeat its date without a year; that must not vouch for 2027.
+    ev1 = next(o for o in k.offerings if o.id == "ev1")
+    restated = ev1.model_copy(update={"details": f"{ev1.details} Mixer on 19 Dec."})
+    offerings = [restated if o.id == "ev1" else o for o in k.offerings]
+    k_restated = k.model_copy(update={"offerings": offerings})
+    reply = draft("See you on 19 Dec 2027.")
+
+    assert [f.code for f in run_checks(reply, k_restated, NOW)] == ["date_mismatch"]
+    assert [m.ok for m in mark_facts(reply.reply, ["offering:ev1"], k_restated, NOW)] == [False]
+
+
 def test_weekday_in_an_offering_name_does_not_allow_a_date(k):
     # ev0 is "Friday Mixer, Lower Parel" on Fri 20 Nov; "Friday" must not allow Fri 18 Dec.
     failures = run_checks(
