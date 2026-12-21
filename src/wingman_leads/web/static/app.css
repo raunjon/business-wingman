@@ -917,6 +917,40 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .priority-low { color: var(--muted); }
 .priority-low .priority-label { font-weight: 500; }
 
+/* Chat rows on the Leads and Overview pages (BW-63): one card, a divider between rows. The Desk's
+   list uses .chat-row instead; ".leads" keeps these rules off it. */
+.leads {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.leads li + li { border-top: 1px solid var(--line); }
+.lead-item {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.8rem 1.1rem 0.85rem;
+  color: inherit;
+  text-decoration: none;
+}
+.lead-item:hover { background: var(--canvas); }
+.lead-item:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.lead-row { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; min-width: 0; }
+.lead-row > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lead-row > .muted { white-space: nowrap; }
+.lead-row.small { justify-content: flex-start; flex-wrap: wrap; gap: 0.15rem 0.6rem; }
+.lead-preview { min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.age-text { font-size: 0.8rem; font-weight: 700; color: var(--waiting-ink); white-space: nowrap; }
+.chat-status { font-weight: 700; }
+.chat-waiting { color: var(--waiting-ink); }
+.chat-unanswered { color: var(--alert); }
+.chat-answered { color: var(--muted); font-weight: 500; }
+.lead-item .lead-tags:empty { display: none; }
+.lead-item .priority { margin-top: 0; }
+
 /* What a chat is about: its categories as pills. */
 .lead-tags { display: flex; flex-wrap: wrap; gap: 0.25rem 0.35rem; margin-top: 0.25rem; }
 .lead-tags .pill { font-weight: 600; }
