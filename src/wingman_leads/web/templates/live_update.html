@@ -1,0 +1,25 @@
+{# What /live answers when something changed: a new poller, then each changed part by id. #}
+{% from "_thread.html" import thread_item, meta, delivery_error %}
+{% include "_live.html" %}
+{% set oob = true %}
+{% include "_nav_waiting.html" %}
+{% if list %}{% include "_desk_list.html" %}{% endif %}
+{% if lead %}
+{% include "_desk_head.html" %}
+{# The reply box goes first: replacing it resets the "new message" pill the thread may show. #}
+{% if replace_reply %}
+{% include "_desk_reply.html" %}
+{% include "_desk_info.html" %}
+{% elif warning_changed %}
+{% with warning_oob = true %}{% include "_reply_warning.html" %}{% endwith %}
+{% endif %}
+{% if not replace_reply and notice %}
+<div id="reply-notice" hx-swap-oob="true"><p class="banner" role="status">{{ notice }}{% if notice_link %} <a href="{{ notice_link }}">Use the new suggestion</a> (replaces your text).{% endif %}</p></div>
+{% endif %}
+{% if appended %}
+<ol hx-swap-oob="beforeend:#thread">
+  {% for item in appended %}{{ thread_item(item) }}{% endfor %}
+</ol>
+{% endif %}
+{% for item in ticks %}{{ meta(item, oob=true) }}{{ delivery_error(item, oob=true) }}{% endfor %}
+{% endif %}

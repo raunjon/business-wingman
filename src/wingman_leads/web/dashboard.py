@@ -7,13 +7,16 @@ so a phone's back button or a reload never repeats a send. When an action is ref
 redirect goes to the lead's page with an `error` code that the page turns into plain words.
 """
 
+import math
+import zlib
 from datetime import datetime, timedelta
 from typing import Annotated
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.models import model_label
@@ -22,7 +25,8 @@ from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.checks.run import FactMark, check_reply, mark_facts
 from wingman_leads.core import actions
 from wingman_leads.core.categories import OTHER_LABEL
-from wingman_leads.core.messaging import REPLY_WINDOW, WindowClosed
+from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messages_after
+from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
 from wingman_leads.core.priority import ROUTING_CODES, Priority, chat_priority
 from wingman_leads.core.views import ChatFilter, ChatSummary, LeadView, all_chats, lead_view
 from wingman_leads.db.models import Draft, Lead, Message
@@ -118,7 +122,11 @@ def lead_page(
 ) -> Response:
     """One lead's chat. `messages` is how many of the newest to show ("Show earlier messages");
     `draft` is how Wingman's draft shows: as the reply card, in the composer to edit, or
-    dismissed (BW-51). Plain links, so the card works without JavaScript."""
+    dismissed (BW-51). Plain links, so the card works without JavaScript. Opening it marks
+    the chat read."""
+    with request.app.state.deps.session_factory() as session:
+        mark_seen(session, lead_id)
+        session.commit()
     view = draft if draft in DRAFT_VIEWS else "card"
     return _desk(request, lead_id, mode="lead", error=error, show=messages, draft_view=view)
 
@@ -145,20 +153,9 @@ def _desk(
     deps = request.app.state.deps
     now = deps.clock()
     k = deps.holder.current
-    zone = k.settings.zone
     with deps.session_factory() as session:
-        chats = all_chats(session, filters=ChatFilter(q=q) if q else None)
-        # Waiting chats by priority (BW-42): high is direction C's "Urgent" group. Within a
-        # group, the lead who has waited longest first; everyone else newest activity first.
-        waiting = sorted(
-            ((c, chat_priority(c, k=k, now=now)) for c in chats if c.waiting),
-            key=lambda pair: (pair[0].waiting_since or pair[0].lead.created_at, pair[0].lead.id),
-        )
-        urgent = [(c, p) for c, p in waiting if p.level == "high"]
-        waiting = [(c, p) for c, p in waiting if p.level != "high"]
-        recent = [c for c in chats if not c.waiting]
-        if open_first and (urgent or waiting):
-            selected_id = (urgent or waiting)[0][0].lead.id
+        live_from = cursor(session)
+        context, selected_id = _chat_list(session, k, now, selected_id, q, open_first)
         lead = None
         if selected_id is not None:
             try:
@@ -166,46 +163,342 @@ def _desk(
                 view = lead_view(session, selected_id, now=now, limit=show)
             except LookupError:
                 raise HTTPException(404, "No such lead") from None
-            draft = view.pending_draft
-            card = _card(draft, k, now) if draft else None
-            [chat] = all_chats(session, lead_ids=[view.lead.id])
-            if card:
-                card["quote"] = _quote(view, draft)
-                if not draft.reply:
-                    draft_view = "none"
-            else:
-                draft_view = "none"
-            lead = {
-                "lead_id": view.lead.id,
-                "name": _name(view.lead),
-                "initials": avatar_initials(view.lead.display_name or view.lead.external_id),
-                "colour": view.lead.id % AVATAR_COLOURS,
-                "contact": _contact(view.lead),
-                "window": _window(view.lead, now),
-                "thread": thread(view, now, zone, show),
-                "draft": card,
-                "facts": [_fact(c, k) for c in draft.citations] if draft else [],
-                "window_open": view.window_open,
-                "composer_text": composer_text,
-                "info": _info(view, chat, k, now, zone),
-                "draft_view": draft_view,
-            }
-        context = {
+            lead = _lead(session, view, k, now, show, draft_view)
+            lead["composer_text"] = composer_text
+        context |= {
             "mode": mode,
-            "has_chats": bool(chats) or q is not None,
-            "q": q,
-            "no_match": q is not None and not chats,
-            "urgent_chats": [_chat_row(c, now, zone, selected_id, p) for c, p in urgent],
-            "waiting_chats": [_chat_row(c, now, zone, selected_id, p) for c, p in waiting],
-            "recent_chats": [_chat_row(c, now, zone, selected_id) for c in recent],
             "lead": lead,
             "error": ERRORS.get(error or ""),
-            # Laptops keep the panel open between chats until it is closed; phones ignore this.
-            "info_open": lead is not None and request.cookies.get(INFO_COOKIE) == "open",
+            "info_open": _info_open(request, lead is not None),
+            "live_url": _live_url(live_from, lead, q=q),
         }
     return request.app.state.templates.TemplateResponse(
         request, "desk.html", context, status_code=status_code
     )
+
+
+def _chat_list(
+    session: Session,
+    k: Knowledge,
+    now: datetime,
+    selected_id: int | None,
+    q: str | None,
+    open_first: bool = False,
+) -> tuple[dict, int | None]:
+    """The chat list's part of the page, and which chat is open (the first waiting one, with
+    `open_first`)."""
+    zone = k.settings.zone
+    chats = all_chats(session, filters=ChatFilter(q=q) if q else None)
+    # Waiting chats by priority (BW-42): high is direction C's "Urgent" group. Within a
+    # group, the lead who has waited longest first; everyone else newest activity first.
+    waiting = sorted(
+        ((c, chat_priority(c, k=k, now=now)) for c in chats if c.waiting),
+        key=lambda pair: (pair[0].waiting_since or pair[0].lead.created_at, pair[0].lead.id),
+    )
+    urgent = [(c, p) for c, p in waiting if p.level == "high"]
+    waiting = [(c, p) for c, p in waiting if p.level != "high"]
+    recent = [c for c in chats if not c.waiting]
+    if open_first and (urgent or waiting):
+        selected_id = (urgent or waiting)[0][0].lead.id
+    context = {
+        "has_chats": bool(chats) or q is not None,
+        "q": q,
+        "no_match": q is not None and not chats,
+        "urgent_chats": [_chat_row(c, now, zone, selected_id, p) for c, p in urgent],
+        "waiting_chats": [_chat_row(c, now, zone, selected_id, p) for c, p in waiting],
+        "recent_chats": [_chat_row(c, now, zone, selected_id) for c in recent],
+    }
+    return context, selected_id
+
+
+def _info_open(request: Request, chat_open: bool) -> bool:
+    """Laptops keep the info panel open between chats until it is closed; phones ignore this."""
+    return chat_open and request.cookies.get(INFO_COOKIE) == "open"
+
+
+def _lead(
+    session: Session, view: LeadView, k: Knowledge, now: datetime, show: int, draft_view: str
+) -> dict:
+    """The open chat: header, conversation, the reply card and box, and the info panel."""
+    return {
+        **_head(view.lead, view.pending_draft, k, now),
+        **_reply_parts(session, view, k, now, draft_view),
+        "thread": thread(view, now, k.settings.zone, show),
+        "window_open": view.window_open,
+        # The range of messages on the page, for redrawing their ticks.
+        "first_message_id": view.messages[0].id if view.messages else 0,
+        "last_message_id": view.messages[-1].id if view.messages else 0,
+        "read": _read(view.lead, view.messages[-1].id if view.messages else 0),
+        "composer_text": None,
+    }
+
+
+def _reply_parts(
+    session: Session, view: LeadView, k: Knowledge, now: datetime, draft_view: str
+) -> dict:
+    """What changes with the pending draft: its card (`draft_view` says how it shows, BW-51),
+    the knowledge it used, and the info panel."""
+    draft = view.pending_draft
+    card = _card(draft, k, now) if draft else None
+    if card:
+        card["quote"] = _quote(view, draft)
+        if not draft.reply:
+            draft_view = "none"
+    else:
+        draft_view = "none"
+    [chat] = all_chats(session, lead_ids=[view.lead.id])
+    return {
+        "draft": card,
+        "draft_view": draft_view,
+        "facts": [_fact(c, k) for c in draft.citations] if draft else [],
+        "info": _info(view, chat, k, now, k.settings.zone),
+    }
+
+
+def _read(lead: Lead, newest: int) -> bool:
+    """Whether the owner has seen this chat up to its newest message."""
+    return (lead.owner_seen_up_to_message_id or 0) >= newest
+
+
+def _head(lead: Lead, draft: Draft | None, k: Knowledge, now: datetime) -> dict:
+    return {
+        "lead_id": lead.id,
+        "name": _name(lead),
+        "initials": avatar_initials(lead.display_name or lead.external_id),
+        "colour": lead.id % AVATAR_COLOURS,
+        "contact": _contact(lead),
+        "window": _window(lead, now),
+        # When free text stops being possible, for the poller (it can pass with no new data).
+        "closes": _closes(lead, now),
+        "draft": _card(draft, k, now) if draft else None,
+        "warn": _warning_mark(draft),
+    }
+
+
+def _warning_mark(draft: Draft | None) -> int:
+    """A short mark of the shown draft's send warning (0 for none), so the poller can tell when
+    it changes on the same draft."""
+    if draft is None or not draft.send_error:
+        return 0
+    return zlib.crc32(draft.send_error.encode()) or 1
+
+
+def _closes(lead: Lead, now: datetime) -> int | None:
+    """When the reply window closes, in whole seconds since the epoch; None when it's shut."""
+    if lead.last_inbound_at is None or now - lead.last_inbound_at > REPLY_WINDOW:
+        return None
+    return math.ceil((lead.last_inbound_at + REPLY_WINDOW).timestamp())
+
+
+def _live_url(at: Cursor, lead: dict | None, *, q: str | None, desk: bool = True) -> str:
+    """Where the page's poller asks next: the cursor it has seen and, for an open chat, its
+    newest message and the draft and window its reply box was made for."""
+    params: dict[str, str | int] = {"c": at.encode()}
+    if desk:
+        params["list"] = 1
+        if q:
+            params["q"] = q
+    if lead is not None:
+        params |= {
+            "lead": lead["lead_id"],
+            # The bubble before the first shown: `from` is exclusive like `after`.
+            "from": max(lead["first_message_id"] - 1, 0),
+            "after": lead["last_message_id"],
+            "read": int(lead["read"]),
+            "draft": lead["draft"]["id"] if lead["draft"] else "none",
+            "w": int(lead["window_open"]),
+            "warn": lead["warn"],
+        }
+        if lead["closes"] is not None:
+            params["closes"] = lead["closes"]
+    return f"/live?{urlencode(params)}"
+
+
+def default_live_url(request: Request) -> str:
+    """The poller for a page other than the Desk: it keeps the nav's count and the title."""
+    with request.app.state.deps.session_factory() as session:
+        return _live_url(cursor(session), None, q=None, desk=False)
+
+
+@router.get("/live")
+def live(
+    request: Request,
+    c: str | None = None,
+    lead: int | None = None,
+    first: Annotated[int, Query(alias="from")] = 0,
+    after: int = 0,
+    read: int = 1,
+    draft: str = "none",
+    w: int = 1,
+    closes: int | None = None,
+    warn: int = 0,
+    typed: int = 0,
+    viewing: int = 0,
+    list: int = 0,  # noqa: A002 - the query parameter's name
+    q: str | None = None,
+) -> Response:
+    """What changed since the page's cursor `c`: 204 when nothing did (one query). Otherwise a
+    new poller and the changed parts: the chat list (`list`), the open chat's (`lead`) messages
+    after `after`, delivery ticks that moved, and its reply box, but only when the owner hasn't
+    typed in it (`typed`). Then a notice says what changed and their words stay. While the chat
+    is on screen (`viewing`), what arrives counts as read."""
+    deps = request.app.state.deps
+    seen = Cursor.decode(c)
+    with deps.session_factory() as session:
+        now_at = cursor(session)
+        now = deps.clock()
+        # The reply window closes by the clock alone, with nothing written to the database.
+        window_passed = closes is not None and now.timestamp() >= closes
+        # A chat on screen that the owner hasn't seen yet gets marked read, even when nothing
+        # else changed (`/` opens the first waiting chat without marking it).
+        to_mark = lead is not None and bool(viewing) and not read
+        if seen == now_at and not window_passed and not to_mark:
+            return Response(status_code=204)
+        k = deps.holder.current
+        q = (q or "").strip() or None
+        row = session.get(Lead, lead) if lead is not None else None
+        if row is not None and viewing:
+            mark_seen(session, row.id)
+            session.commit()
+            now_at = cursor(session)
+        context: dict = {
+            "waiting": session.scalar(
+                select(func.count()).select_from(Draft).where(Draft.status == "pending")
+            ),
+            "list": bool(list),
+            "lead": None,
+            "info_open": _info_open(request, row is not None),
+        }
+        if list:
+            context |= _chat_list(session, k, now, row.id if row else None, q)[0]
+        live_lead = None
+        if row is not None:
+            context |= _live_chat(
+                session,
+                row,
+                k,
+                now,
+                seen,
+                now_at,
+                first,
+                after,
+                draft,
+                w,
+                warn,
+                typed,
+                bool(viewing),
+            )
+            live_lead = context["live_lead"]
+        context["live_url"] = _live_url(now_at, live_lead, q=q, desk=bool(list))
+    return request.app.state.templates.TemplateResponse(request, "live_update.html", context)
+
+
+def _live_chat(
+    session: Session,
+    lead: Lead,
+    k: Knowledge,
+    now: datetime,
+    seen: Cursor | None,
+    now_at: Cursor,
+    first: int,
+    after: int,
+    shown_draft: str,
+    shown_window: int,
+    shown_warning: int,
+    typed: int,
+    viewing: bool,
+) -> dict:
+    """The open chat's part of a live update."""
+    zone = k.settings.zone
+    pending = session.scalar(
+        select(Draft)
+        .where(Draft.lead_id == lead.id, Draft.status == "pending")
+        .order_by(Draft.id.desc())
+        .limit(1)
+    )
+    window_open = MessagingCore.window_open(lead, now)
+    new = messages_after(session, lead.id, after)
+    previous = session.get(Message, after) if after else None
+    # The deliveries tally says that a tick moved, not which: redraw those the page shows.
+    moved = seen is None or seen.deliveries != now_at.deliveries
+    ticks = delivered(session, lead.id, first + 1, after) if moved else []
+    current = str(pending.id) if pending else "none"
+    reply_changed = current != shown_draft or int(window_open) != shown_window
+    out = {
+        **_head(lead, pending, k, now),
+        "window_open": window_open,
+        "composer_text": None,
+        "first_message_id": first + 1,
+        "last_message_id": new[-1].id if new else after,
+        # Marked just now when on screen; otherwise as stored (loaded before any marking).
+        "read": viewing or _read(lead, new[-1].id if new else after),
+    }
+    notice = notice_link = None
+    if reply_changed:
+        # Shown instead of the new box when the owner is typing: known here (`typed`), or
+        # found by the page when this answer lands (the box carries it as data-notice).
+        notice, notice_link = _notice(lead, current, shown_draft, window_open)
+        out |= {"notice": notice, "notice_link": notice_link}
+    if reply_changed and not typed:
+        # A new card (shown as a card, whatever the page's `?draft=` asked of the old one).
+        view = lead_view(session, lead.id, now=now, limit=PAGE_OF_MESSAGES)
+        out |= _reply_parts(session, view, k, now, "card")
+    # The poller stays on what the reply box was made for until the box itself is replaced.
+    live_lead = dict(out)
+    if reply_changed and typed:
+        live_lead["draft"] = {"id": shown_draft} if shown_draft != "none" else None
+        live_lead["window_open"] = bool(shown_window)
+        live_lead["warn"] = shown_warning
+    # Same draft, new warning (a delivery failure noted on it): only the warning changes.
+    warning_changed = not reply_changed and out["warn"] != shown_warning
+    return {
+        "lead": out,
+        "live_lead": live_lead,
+        "appended": _appended(new, previous, lead, now, zone),
+        "ticks": [_bubble(m, lead, zone) for m in ticks],
+        "replace_reply": reply_changed and not typed,
+        "warning_changed": warning_changed,
+        "notice": notice,
+        "notice_link": notice_link,
+    }
+
+
+def _notice(
+    lead: Lead, current: str, shown_draft: str, window_open: bool
+) -> tuple[str, str | None]:
+    """What a live update tells an owner who is typing, instead of touching their words."""
+    if not window_open:
+        return (
+            "The 24-hour reply window has closed, so this reply can't be sent. "
+            "Your text is kept so you can copy it.",
+            None,
+        )
+    if current != "none":
+        return "A new suggested reply is ready. Your text is kept.", f"/leads/{lead.id}"
+    if shown_draft != "none":
+        return (
+            f"{_name(lead)} wrote again, so the suggested reply you're editing is out of date. "
+            "Your text is kept; Wingman is writing a new suggestion.",
+            None,
+        )
+    return "The chat changed. Your text is kept.", None
+
+
+def _appended(
+    messages: list[Message], previous: Message | None, lead: Lead, now: datetime, zone: ZoneInfo
+) -> list[dict]:
+    """New messages as they join the end of the conversation: a day separator when the day
+    changes, bubbles grouped by side (the page moves the tail off the bubble before them)."""
+    items: list[dict] = []
+    day = previous.created_at.astimezone(zone).date() if previous else None
+    for m in messages:
+        local_day = m.created_at.astimezone(zone).date()
+        if local_day != day:
+            day = local_day
+            items.append({"type": "day", "label": day_label(m.created_at, now, zone)})
+        items.append(_bubble(m, lead, zone))
+    _tails(items)
+    return items
 
 
 @router.post("/drafts/{draft_id}/send")
@@ -493,6 +786,7 @@ def _chat_row(
         ),
         "selected": lead.id == selected_id,
         "priority": priority,
+        "unread": chat.unread,
     }
 
 
@@ -592,20 +886,26 @@ def thread(
             last_in = max(last_in, m.created_at) if last_in else m.created_at
     if last_in and now > last_in + REPLY_WINDOW and lead_side is None:
         items.append(_window_closed(last_in + REPLY_WINDOW, zone))
-    for item, following in zip(items, [*items[1:], None], strict=True):
+    _tails(items)
+    return items
+
+
+def _tails(items: list[dict]) -> None:
+    """A bubble has the tail when the next line isn't a bubble from the same side."""
+    for item, following in zip(items, [*items[1:], None], strict=False):
         if item["type"] == "message":
             item["tail"] = not (
                 following
                 and following["type"] == "message"
                 and following["direction"] == item["direction"]
             )
-    return items
 
 
 def _bubble(m: Message, lead: Lead, zone: ZoneInfo) -> dict:
     out = m.direction == "out"
     return {
         "type": "message",
+        "id": m.id,
         "direction": m.direction,
         # Who wrote it, as a screen reader says it.
         "who": _who(m.sender) if out else _name(lead),
@@ -626,6 +926,7 @@ def _lead_bubble(m: Message, business: str, zone: ZoneInfo) -> dict:
     mine = m.direction == "in"
     return {
         "type": "message",
+        "id": m.id,
         "direction": "out" if mine else "in",
         "who": "You" if mine else business,
         "media": m.kind != "text",

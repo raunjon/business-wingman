@@ -47,7 +47,7 @@
       hx-get="/simulator/{{ picked.id }}/messages{% if picked.show %}?messages={{ picked.show }}{% endif %}"
       hx-trigger="every 2s" hx-swap="innerHTML"{% endif %}>
     {% if picked %}
-    {% with thread = picked.thread %}{% include "_thread.html" %}{% endwith %}
+    {% with thread = picked.thread %}{% include "_sim_thread.html" %}{% endwith %}
     {% endif %}
   </ol>
 

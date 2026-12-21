@@ -248,5 +248,6 @@ def test_a_thousand_leads_load_within_the_query_budget(world):
 
     assert page.status_code == 200
     assert page.text.count('class="lead-item"') == 50
-    # Per page: the count, the page of chats and the navigation's waiting count.
-    assert len(statements) <= 2 * 3
+    # Per page: the count, the page of chats, the navigation's waiting count and the live
+    # poller's cursor (BW-52).
+    assert len(statements) <= 2 * 4

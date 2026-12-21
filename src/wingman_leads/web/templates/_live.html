@@ -1,0 +1,4 @@
+{# The page's poller (BW-52): every 5 seconds while the tab is visible, and at once when it comes
+   back, it asks /live what changed since its cursor. Nothing changed is a 204 and nothing moves;
+   otherwise the answer is a new poller plus the parts that changed, swapped in by id. #}
+<div id="live" hidden data-waiting="{{ waiting }}" hx-get="{{ live_url }}" hx-trigger="every 5s [document.visibilityState === 'visible'], visibilitychange[document.visibilityState === 'visible'] from:document" hx-swap="outerHTML" hx-vals="js:{typed: window.wingmanTyped ? wingmanTyped() : 0, viewing: window.wingmanViewing ? wingmanViewing() : 0}"></div>

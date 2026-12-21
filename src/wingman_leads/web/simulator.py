@@ -213,5 +213,5 @@ def _thread(request: Request, session: Session, lead: Lead, show: int) -> list[d
 
 def _fragment(request: Request, session: Session, lead: Lead, show: int = 0) -> Response:
     return request.app.state.templates.TemplateResponse(
-        request, "_thread.html", {"thread": _thread(request, session, lead, show)}
+        request, "_sim_thread.html", {"thread": _thread(request, session, lead, show)}
     )

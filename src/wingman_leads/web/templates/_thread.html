@@ -1,24 +1,33 @@
-{# The bubbles of one conversation: the Desk's, and the simulator's seen from the lead's side. #}
-{% for item in thread %}
-{% if item.type == "earlier" %}
-<li class="earlier"><a href="{{ item.href }}" hx-boost="true">Show {{ item.count }} earlier messages</a></li>
-{% elif item.type == "day" %}
-<li class="day" role="separator">{{ item.label }}</li>
-{% elif item.type == "system" %}
-<li class="system">{{ item.text }}</li>
-{% else %}
-<li class="msg msg-{{ item.direction }}{% if item.tail %} tail{% endif %}{% if item.media %} media{% endif %}">
-  {%- if item.by_wingman %}<span class="by" aria-hidden="true">Sent by Wingman</span>{% endif -%}
-  <span class="body"><span class="visually-hidden">{{ item.who }}, {{ item.time }}: </span>{{ item.body }}</span>
-  <span class="meta"><span aria-hidden="true">{{ item.time }}</span>
-    {%- if item.delivery_label %}
-    <span class="delivery delivery-{{ item.delivery }}" role="img" aria-label="{{ item.delivery_label }}" title="{{ item.delivery_label }}">
-      {%- if item.delivery == "sent" %}✓{% elif item.delivery == "failed" %}!{% else %}✓✓{% endif -%}
-    </span>
-    {%- endif %}</span>
-  {%- if item.delivery_error %}
-  <span class="delivery-error">Not delivered. {{ item.delivery_error }}</span>
-  {%- endif %}
-</li>
-{% endif %}
-{% endfor %}
+{# The conversation's lines. A bubble's time-and-ticks and its delivery error have ids, so a live
+   update can replace them alone when a delivery report comes in. #}
+{% macro meta(item, oob=false) -%}
+<span class="meta" id="meta-{{ item.id }}"{% if oob %} hx-swap-oob="true"{% endif %}><span aria-hidden="true">{{ item.time }}</span>
+        {%- if item.delivery_label %}
+        <span class="delivery delivery-{{ item.delivery }}" role="img" aria-label="{{ item.delivery_label }}" title="{{ item.delivery_label }}">
+          {%- if item.delivery == "sent" %}✓{% elif item.delivery == "failed" %}!{% else %}✓✓{% endif -%}
+        </span>
+        {%- endif %}</span>
+{%- endmacro %}
+
+{% macro delivery_error(item, oob=false) -%}
+<span id="error-{{ item.id }}"{% if item.delivery_error %} class="delivery-error"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
+  {%- if item.delivery_error %}Not delivered. {{ item.delivery_error }}{% endif -%}
+</span>
+{%- endmacro %}
+
+{% macro thread_item(item) -%}
+    {% if item.type == "earlier" %}
+    <li class="earlier"><a href="{{ item.href }}" hx-boost="true">Show {{ item.count }} earlier messages</a></li>
+    {% elif item.type == "day" %}
+    <li class="day" role="separator">{{ item.label }}</li>
+    {% elif item.type == "system" %}
+    <li class="system">{{ item.text }}</li>
+    {% else %}
+    <li class="msg msg-{{ item.direction }}{% if item.tail %} tail{% endif %}{% if item.media %} media{% endif %}" id="m-{{ item.id }}" data-direction="{{ item.direction }}">
+      {%- if item.by_wingman %}<span class="by" aria-hidden="true">Sent by Wingman</span>{% endif -%}
+      <span class="body"><span class="visually-hidden">{{ item.who }}, {{ item.time }}: </span>{{ item.body }}</span>
+      {{ meta(item) }}
+      {{- delivery_error(item) }}
+    </li>
+    {% endif %}
+{%- endmacro %}

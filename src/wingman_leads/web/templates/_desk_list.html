@@ -1,0 +1,72 @@
+{% from "_priority.html" import marker %}
+{# The Desk's chat list. With `oob`, a live update replaces the groups of chats in place, never
+   the search box above them. #}
+{% macro chat_row(c) -%}
+    <li>
+      <a href="/leads/{{ c.lead_id }}" class="chat-row"{% if c.selected %} aria-current="true"{% endif %}>
+        <span class="avatar avatar-{{ c.colour }}" aria-hidden="true">{{ c.initials }}</span>
+        <span class="chat-name">{{ c.name }}</span>
+        <span class="chat-when">{{ c.when }}</span>
+        <span class="chat-preview">
+          {%- if c.out %}You: {% if c.delivery_label %}<span class="delivery delivery-{{ c.delivery }}" role="img" aria-label="{{ c.delivery_label }}">{% if c.delivery == "sent" %}✓{% elif c.delivery == "failed" %}!{% else %}✓✓{% endif %}</span> {% endif %}{% endif -%}
+          {{ c.preview }}</span>
+        <span class="chat-marks">{% if c.unread %}<span class="unread" role="img" aria-label="Unread" title="New messages"></span>{% endif %}{% if c.waited %}<span class="waited" title="Waiting for you">{{ c.waited }}</span>{% endif %}</span>
+        {%- if c.priority and c.priority.level == "high" %}
+        <span class="chat-priority">{{ marker(c.priority) }}</span>
+        {%- endif %}
+      </a>
+    </li>
+{%- endmacro %}
+{% macro groups(oob=false) -%}
+<div id="chat-list" class="chat-groups"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if has_chats %}
+  {% if no_match %}
+  <p class="group-empty muted">No chats match “{{ q }}”. <a href="/">Show every chat</a></p>
+  {% else %}
+  {% if urgent_chats %}
+  <h2 class="group-label group-urgent">Urgent <span class="muted">{{ urgent_chats | length }}</span></h2>
+  <ul class="chats">
+    {% for c in urgent_chats %}{{ chat_row(c) }}{% endfor %}
+  </ul>
+  {% endif %}
+  {% if waiting_chats or not urgent_chats %}
+  <h2 class="group-label">Waiting for you <span class="muted">{{ waiting_chats | length }}</span></h2>
+  {% endif %}
+  {% if waiting_chats %}
+  <ul class="chats">
+    {% for c in waiting_chats %}{{ chat_row(c) }}{% endfor %}
+  </ul>
+  {% elif not urgent_chats %}
+  <p class="group-empty muted">{% if q %}Nothing waiting matches.{% else %}Nothing waiting. New messages land here.{% endif %}</p>
+  {% endif %}
+  {% if recent_chats %}
+  <h2 class="group-label">Recent <span class="muted">{{ recent_chats | length }}</span></h2>
+  <ul class="chats">
+    {% for c in recent_chats %}{{ chat_row(c) }}{% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+  {% else %}
+  <div class="empty">
+    <p><strong>No chats yet.</strong> When a lead writes to your number, the chat appears here and Wingman drafts a reply.</p>
+    {% if request.app.state.deps.settings.simulator_enabled %}
+    <p class="muted">Try it: <a href="/simulator">write as a lead in the simulator</a>.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{%- endmacro %}
+{% if oob %}
+{{ groups(oob=true) }}
+{% else %}
+<aside class="pane-list" aria-label="Chats" hx-boost="true">
+  {% if has_chats %}
+  <h1 class="pane-title">Chats</h1>
+  <form class="chat-search" role="search" action="/" method="get">
+    <label class="visually-hidden" for="chat-q">Search chats</label>
+    <input id="chat-q" type="search" name="q" value="{{ q or '' }}" placeholder="Search names, numbers, messages" autocomplete="off">
+  </form>
+  {% endif %}
+  {{ groups() }}
+</aside>
+{% endif %}
