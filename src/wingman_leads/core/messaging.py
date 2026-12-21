@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -374,20 +374,29 @@ def _answered_already(session: Session, lead: Lead, received_at: datetime) -> bo
     # its watermark, so what it answered only looks answered. Until a reply sent after it gets
     # through, or the owner marks the lead handled, nothing late is resolved. Read from the
     # messages, not the waiting draft: a late message supersedes that draft.
-    failed_at = session.scalar(
-        select(func.max(Message.created_at)).where(
+    failed = session.execute(
+        select(Message.id, Message.created_at)
+        .where(
             Message.lead_id == lead.id,
             Message.direction == "out",
             Message.delivery_status == "failed",
         )
-    )
-    if failed_at is not None and not (lead.handled_at is not None and lead.handled_at >= failed_at):
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    ).first()
+    if failed is not None and not (
+        lead.handled_at is not None and lead.handled_at >= failed.created_at
+    ):
+        # Later as `needs_answer_again` counts it: by send time, the id breaking a tie.
         answered_since = session.scalar(
             select(
                 exists().where(
                     Message.lead_id == lead.id,
                     Message.direction == "out",
-                    Message.created_at > failed_at,
+                    or_(
+                        Message.created_at > failed.created_at,
+                        and_(Message.created_at == failed.created_at, Message.id > failed.id),
+                    ),
                     or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
                 )
             )

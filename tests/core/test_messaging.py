@@ -493,6 +493,17 @@ def test_a_failed_reply_answered_again_since_lets_late_messages_resolve(core, se
     assert lead.draft_due_at is None
 
 
+def test_a_replacement_sent_the_same_second_counts_as_answering_again(core, session, now):
+    failed_reply_after_an_answered_one(core, session, now)
+    record(core, session, now + timedelta(minutes=4), message_id="r2-again")
+
+    late = receive(core, session, now, message_id="m-late")
+
+    lead = session.get(Lead, late.lead_id)
+    assert lead.resolved_up_to_message_id == late.message_id
+    assert lead.draft_due_at is None
+
+
 def test_a_new_reply_closes_the_not_delivered_draft_of_a_lead_who_never_wrote(core, session, now):
     first = record(core, session, now, message_id="out-template")
     draft = make_draft(session, first.lead_id, covers=0)
