@@ -154,6 +154,40 @@ def test_unknown_timezone_is_reported(eventco_copy: Path):
     assert "settings.yaml" in exc.value.errors[0] and "timezone" in exc.value.errors[0]
 
 
+def test_priority_thresholds_are_read(eventco_copy: Path):
+    path = eventco_copy / "settings.yaml"
+    path.write_text(path.read_text().replace("slow_minutes: 60", "slow_minutes: 30"))
+
+    rules = load_knowledge(eventco_copy).settings.priority
+
+    assert (rules.window_warning_hours, rules.slow_minutes) == (4, 30)
+
+
+def test_priority_thresholds_default_when_left_out(eventco_copy: Path):
+    path = eventco_copy / "settings.yaml"
+    path.write_text(path.read_text().split("# When an open chat")[0])
+
+    rules = load_knowledge(eventco_copy).settings.priority
+
+    assert (rules.window_warning_hours, rules.slow_minutes) == (4, 60)
+
+
+@pytest.mark.parametrize(
+    ("line", "field"),
+    [("slow_minutes: 0", "slow_minutes"), ("window_warning_hours: 30", "window_warning_hours")],
+)
+def test_bad_priority_thresholds_are_reported(eventco_copy: Path, line: str, field: str):
+    path = eventco_copy / "settings.yaml"
+    old = "slow_minutes: 60" if field == "slow_minutes" else "window_warning_hours: 4"
+    path.write_text(path.read_text().replace(old, line))
+
+    with pytest.raises(KnowledgeError) as exc:
+        load_knowledge(eventco_copy)
+
+    assert len(exc.value.errors) == 1
+    assert "settings.yaml" in exc.value.errors[0] and field in exc.value.errors[0]
+
+
 def test_duplicate_ids_are_reported(eventco_copy: Path):
     path = eventco_copy / "faqs.yaml"
     path.write_text(path.read_text() + "\n- id: parking\n  question: Again?\n  answer: Yes.\n")

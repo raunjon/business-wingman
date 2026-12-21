@@ -8,3 +8,9 @@ currency_symbols: ["₹", "Rs", "Rs.", "INR"]
 bot_disclosure: "Hi! I'm ShopCo Bakes' order assistant. The baker checks every order."
 # Seconds to wait for a customer to finish typing before replying to a burst of messages.
 debounce_seconds: 20
+# When an open chat is marked high priority on the dashboard.
+priority:
+  # The 24-hour reply window closes within this many hours and nobody has replied.
+  window_warning_hours: 4
+  # A lead has waited this many minutes for an answer.
+  slow_minutes: 60

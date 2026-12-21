@@ -61,3 +61,18 @@ def test_answered_chat_still_listed_but_not_in_the_queue(world):
 def test_nav_marks_leads_current(world):
     page = world.client.get("/leads").text
     assert '<a href="/leads" class="nav-link" aria-current="page">Leads</a>' in page
+
+
+def test_rows_show_priority_and_reasons(world):
+    world.inbound("Is it safe to come alone?", lead="lead-1", name="Asha")
+    world.draft(result(categories=["safety"], reply="Many guests come alone."))
+    ben = world.inbound("Where is it?", lead="lead-2", name="Ben")
+    [ben_draft] = world.draft(result(reply="At the Rooftop."))
+    world.client.post(f"/drafts/{ben_draft}/send")
+
+    page = world.client.get("/leads").text
+
+    assert "High priority" in page
+    assert "It&#39;s about a sensitive topic" in page
+    ben_row = page[page.index(f'href="/leads/{ben}"') :]
+    assert "Low priority" in ben_row and "Answered" in ben_row
