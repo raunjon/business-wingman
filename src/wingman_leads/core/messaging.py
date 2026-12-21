@@ -275,13 +275,18 @@ class MessagingCore:
         # A channel that honours an idempotency key answers a repeat with the id it gave the
         # first time: that reply is already stored, so this send changes nothing.
         already = session.execute(
-            select(Message.id, Message.lead_id, Message.direction).where(
+            select(Message.id, Message.lead_id, Message.direction, Message.delivery_status).where(
                 Message.channel == lead.channel, Message.external_id == external_id
             )
         ).first()
         if already is not None:
             if already.lead_id != lead.id or already.direction != "out":
                 log.warning("%s answered a message id already used elsewhere", lead.channel)
+                raise ChannelError("relay_unclear" if lead.channel == "relay" else "unclear")
+            if already.delivery_status == "failed":
+                # The system answered with a reply it already reported failed: nothing new went
+                # out, so this is no success (the lead stays waiting).
+                log.warning("%s answered a reply already reported failed", lead.channel)
                 raise ChannelError("relay_unclear" if lead.channel == "relay" else "unclear")
             return already.id
         message = Message(
@@ -381,9 +386,20 @@ def _answered_already(session: Session, lead: Lead, received_at: datetime) -> bo
 
 def _idempotency_key(session: Session, lead_id: int, draft_id: int | None, text: str) -> str:
     """The same for a retry of the same reply: same lead, same newest lead message (the reply
-    answers the same thing), same draft and same text. An edit or a new lead message changes it."""
+    answers the same thing), same draft and same text. An edit or a new lead message changes it,
+    and so does a reply to this lead reported failed: sending again after a failure is a new
+    attempt, not a repeat of the one that failed."""
     latest_inbound = session.scalar(
         select(func.max(Message.id)).where(Message.lead_id == lead_id, Message.direction == "in")
     )
-    seed = f"{lead_id}:{latest_inbound or 0}:{draft_id or ''}:{text}"
+    failed = session.scalar(
+        select(func.count())
+        .select_from(Message)
+        .where(
+            Message.lead_id == lead_id,
+            Message.direction == "out",
+            Message.delivery_status == "failed",
+        )
+    )
+    seed = f"{lead_id}:{latest_inbound or 0}:{draft_id or ''}:{failed}:{text}"
     return hashlib.sha256(seed.encode()).hexdigest()[:40]

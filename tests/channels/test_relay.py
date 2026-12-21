@@ -332,3 +332,32 @@ def test_an_id_already_used_for_another_lead_is_unclear(session, now):
 
     assert caught.value.reason == "relay_unclear"
     assert session.query(Message).filter_by(direction="out").count() == 1
+
+
+def test_sending_again_after_a_failure_is_a_new_attempt(session, now):
+    requests: list[httpx.Request] = []
+    core = core_with(relay(honouring_keys(requests)))
+    lead_id = inbound(core, session, "relay", now).lead_id
+    first = core.send_text(session, lead_id=lead_id, text="Sure", sender="owner", now=now)
+    session.get(Message, first).delivery_status = "failed"
+    session.flush()
+
+    again = core.send_text(session, lead_id=lead_id, text="Sure", sender="owner", now=now)
+
+    keys = [json.loads(r.content)["idempotency_key"] for r in requests]
+    assert keys[0] != keys[1]
+    assert again != first
+
+
+def test_a_failed_reply_answered_again_is_not_a_success(session, now):
+    core = core_with(relay(accepted))
+    lead_id = inbound(core, session, "relay", now).lead_id
+    first = core.send_text(session, lead_id=lead_id, text="Sure", sender="owner", now=now)
+    session.get(Message, first).delivery_status = "failed"
+    session.flush()
+
+    # A receiver that ignores the new key and answers the failed reply's id.
+    with pytest.raises(ChannelError) as caught:
+        core.send_text(session, lead_id=lead_id, text="Sure", sender="owner", now=now)
+
+    assert caught.value.reason == "relay_unclear"
