@@ -20,3 +20,22 @@
   document.addEventListener("DOMContentLoaded", restore);
   document.addEventListener("htmx:afterSettle", restore);
 })();
+
+// A chat opens at its newest message (BW-50), unless the owner asked for earlier ones.
+(function () {
+  "use strict";
+
+  function toNewest() {
+    var thread = document.getElementById("thread");
+    if (!thread || !thread.offsetParent) return; // no chat open, or a phone showing the list
+    if (/[?&]messages=/.test(location.search)) return;
+    var pane = thread.closest(".pane-chat");
+    requestAnimationFrame(function () {
+      if (pane && getComputedStyle(pane).overflowY === "auto") pane.scrollTop = pane.scrollHeight;
+      else window.scrollTo(0, document.documentElement.scrollHeight);
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", toNewest);
+  document.addEventListener("htmx:afterSettle", toNewest);
+})();
