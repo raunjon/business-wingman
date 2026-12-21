@@ -11,6 +11,10 @@ alone and is reported. A refresh refetches only the offerings; the files stay th
 live version, so a half-finished edit on disk never goes live without Reload. Each accepted
 response is saved, and a start with the API down uses that saved copy.
 
+``save()`` is the dashboard editor's way in (BW-58): one edited file, combined with the other
+files of the live version, passes the same checks before it is written to disk; only then is it
+written (through a temp file and a rename) and made live. A failed check or write changes nothing.
+
 Readers take ``holder.current`` once and use that object for the whole draft. The
 swap is a single reference assignment and ``Knowledge`` objects are not changed
 after loading, so a draft in progress keeps one consistent version even if a reload
@@ -18,16 +22,22 @@ lands halfway through.
 """
 
 import logging
+import os
+import tempfile
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from wingman_leads.knowledge.check import check_knowledge
 from wingman_leads.knowledge.loader import (
+    FILES,
     OFFERINGS_API,
+    OFFERINGS_FILE,
     FolderFiles,
     build_knowledge,
+    file_version,
     offerings_url,
     read_folder,
 )
@@ -35,6 +45,15 @@ from wingman_leads.knowledge.models import Knowledge, KnowledgeError
 from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError
 
 log = logging.getLogger(__name__)
+
+CHANGED_SINCE_OPENED = (
+    "This file changed since you opened it, so your edit was not saved. "
+    "Copy your changes, open the file again and reapply them."
+)
+OFFERINGS_FROM_API = (
+    f"{OFFERINGS_FILE}: the offerings come from offerings_url in settings.yaml, "
+    "so they are changed there, not here"
+)
 
 
 @dataclass(frozen=True)
@@ -83,6 +102,76 @@ class KnowledgeHolder:
             files = read_folder(self.folder)
             return self._try(files, offerings_url(files))
 
+    @property
+    def offerings_url(self) -> str | None:
+        """Where the live version's offerings come from, or None when they are offerings.yaml."""
+        return offerings_url(self._files)
+
+    def read_file(self, name: str) -> tuple[bytes | None, str]:
+        """One knowledge file as it is on disk now (None if missing), with its `file_version`."""
+        if name not in FILES:
+            raise ValueError(f"{name!r} is not a knowledge file")
+        try:
+            content = (self.folder / name).read_bytes()
+        except FileNotFoundError:
+            content = None
+        return content, file_version(content)
+
+    def save(self, name: str, content: bytes, opened: str) -> ReloadResult:
+        """Make `content` the new `name`, if the folder with it passes the checks.
+
+        `opened` is the `file_version` of the file the edit started from; if the file on disk
+        has changed since, the save is refused so nobody's edit is silently overwritten."""
+        if name not in FILES:
+            return self._refused([f"{name!r} is not one of the knowledge files"])
+        with self._lock:
+            if name == OFFERINGS_FILE and self.offerings_url is not None:
+                return self._refused([OFFERINGS_FROM_API])
+            try:
+                on_disk = (self.folder / name).read_bytes()
+            except FileNotFoundError:
+                on_disk = None
+            except OSError as exc:
+                return self._refused([f"{name}: could not be read ({exc.strerror})"])
+            if file_version(on_disk) != opened:
+                return self._refused([CHANGED_SINCE_OPENED])
+
+            live = self._files
+            files = FolderFiles(
+                folder=live.folder,
+                raw={**live.raw, name: content},
+                missing=tuple(m for m in live.missing if m != name),
+            )
+            before = self._current.version
+            result = self._try(
+                files, offerings_url(files), before_live=lambda: self._write(name, content)
+            )
+            if result.ok:
+                log.info(
+                    "%s saved from the dashboard: version %s -> %s", name, before, result.version
+                )
+            return result
+
+    def _refused(self, errors: list[str]) -> ReloadResult:
+        return ReloadResult(ok=False, version=self._current.version, errors=errors)
+
+    def _write(self, name: str, content: bytes) -> None:
+        """Write through a temp file in the same folder and rename it over the file, so a reader
+        sees the old file or the new one, never half of one."""
+        fd, temp = tempfile.mkstemp(dir=self.folder, prefix=f".{name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp, self.folder / name)
+        except BaseException:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
+            raise
+
     def refresh(self) -> ReloadResult:
         """Fetch the offerings again, keeping the live files. Does nothing without an API."""
         with self._lock:
@@ -91,7 +180,16 @@ class KnowledgeHolder:
                 return ReloadResult(ok=True, version=self._current.version)
             return self._try(self._files, url)
 
-    def _try(self, files: FolderFiles, url: str | None) -> ReloadResult:
+    def _try(
+        self,
+        files: FolderFiles,
+        url: str | None,
+        before_live: Callable[[], None] | None = None,
+    ) -> ReloadResult:
+        """Check `files` (with offerings fetched from `url`) and make them live if they pass.
+
+        `before_live` runs after the checks pass and before anything changes; if it raises
+        OSError (a save that could not be written), the live version stays."""
         body = None
         try:
             if url is not None:
@@ -105,6 +203,13 @@ class KnowledgeHolder:
                 self._note(url, api_errors)
                 log.warning("offerings not updated; version %s stays live", self._current.version)
             return ReloadResult(ok=False, version=self._current.version, errors=errors)
+
+        if before_live is not None:
+            try:
+                before_live()
+            except OSError as exc:
+                log.warning("knowledge file not written: %s", exc.strerror)
+                return self._refused([f"the file could not be written ({exc.strerror})"])
 
         if url is not None:
             self._api.save(url, body)

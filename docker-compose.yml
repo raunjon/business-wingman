@@ -34,7 +34,8 @@ services:
       DATABASE_URL: postgresql+psycopg://wingman:wingman@db/wingman
       KNOWLEDGE_DIR: /app/knowledge
     volumes:
-      - ${KNOWLEDGE_DIR:-./examples/eventco}:/app/knowledge:ro
+      # Writable: the dashboard's knowledge editor saves into this folder (BW-58).
+      - ${KNOWLEDGE_DIR:-./examples/eventco}:/app/knowledge
       # The saved copy of offerings fetched from an offerings_url, kept across restarts.
       - appdata:/data
     ports:
