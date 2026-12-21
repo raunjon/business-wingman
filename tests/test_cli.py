@@ -177,7 +177,7 @@ def test_serve_without_whatsapp_settings_uses_the_simulator_only(serve_env):
 
     assert result.exit_code == 0, result.output
     ((web_app, _),) = calls
-    assert set(web_app.state.deps.core.channels) == {"simulator"}
+    assert set(web_app.state.deps.core.channels) == {"simulator", "relay"}
 
 
 def test_serve_with_whatsapp_settings_registers_the_cloud_channel(serve_env, monkeypatch):
@@ -192,7 +192,7 @@ def test_serve_with_whatsapp_settings_registers_the_cloud_channel(serve_env, mon
     assert result.exit_code == 0, result.output
     ((web_app, _),) = calls
     channels = web_app.state.deps.core.channels
-    assert set(channels) == {"simulator", "whatsapp_cloud"}
+    assert set(channels) == {"simulator", "relay", "whatsapp_cloud"}
     assert isinstance(channels["whatsapp_cloud"], WhatsAppCloudChannel)
     assert "EAAG-secret" not in result.output
 

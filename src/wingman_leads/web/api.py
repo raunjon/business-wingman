@@ -1,0 +1,402 @@
+"""The messaging API, for a business that runs its own system in front of its WhatsApp number.
+
+That system passes each lead message it receives to `POST /api/messages/inbound`, and tells
+Wingman about every message it sent the lead itself (a template, a flow, a person in its own
+chat) with `POST /api/messages/outbound`. Leads passed in this way live on the `relay` channel.
+The OpenAPI document is at `/api/openapi.json`.
+
+Every `/api/` route needs `Authorization: Bearer <WINGMAN_API_KEY>`, checked in constant time
+before the request body is read. With no key set the API isn't mounted at all (404). The key
+never opens the dashboard, and a dashboard login never opens the API.
+
+Errors are JSON: `{"error": {"code": ..., "message": ...}}`, with `problems` for an invalid
+body. Nothing here logs message text, lead ids, the body or the key.
+"""
+
+import logging
+import secrets
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse, Response
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+)
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from wingman_leads.core.messaging import InboundResult
+from wingman_leads.db.models import Lead, Message
+
+log = logging.getLogger(__name__)
+
+PREFIX = "/api"
+CHANNEL = "relay"
+# WhatsApp's own limit for a text message.
+MAX_TEXT = 4096
+
+ExternalId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str, headers: dict | None = None):
+        self.status, self.code, self.message, self.headers = status, code, message, headers
+        super().__init__(message)
+
+
+class ErrorDetail(BaseModel):
+    code: str = Field(description="A stable code, e.g. `unauthorized` or `invalid_request`.")
+    message: str = Field(description="What went wrong, in a plain sentence.")
+    problems: list[dict[str, str]] | None = Field(
+        None, description="For `invalid_request`: each field and what is wrong with it."
+    )
+
+
+class ErrorBody(BaseModel):
+    error: ErrorDetail
+
+
+class InboundMessage(BaseModel):
+    """A message a lead sent, as the business's system received it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    external_lead_id: ExternalId = Field(
+        description="The lead's id in your system, e.g. their WhatsApp number. One lead per id."
+    )
+    external_message_id: ExternalId = Field(
+        description="Your system's id for this message (e.g. Meta's `wamid`). Sending the same "
+        "id again changes nothing and answers `duplicate: true`."
+    )
+    kind: Literal["text", "other"] = Field(
+        "text",
+        description="`text` for words the lead typed or tapped; `other` for anything else (an "
+        "image, a voice note), which a person answers.",
+    )
+    body: str | None = Field(
+        None, max_length=MAX_TEXT, validate_default=True, description="The text; needed for `text`."
+    )
+    label: str | None = Field(
+        None,
+        pattern=r"^[a-z_]{1,32}$",
+        description="For `other`: what it was, e.g. `image` or `audio`.",
+    )
+    sent_at: AwareDatetime | None = Field(
+        None,
+        description="When the lead sent it, with a time zone. Defaults to now; a time in the "
+        "future counts as now.",
+    )
+    display_name: Name | None = Field(None, description="The lead's name, if your system has one.")
+
+    @field_validator("body")
+    @classmethod
+    def _text_needs_body(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if info.data.get("kind", "text") == "text" and (value is None or not value.strip()):
+            raise ValueError("a text message needs a body that isn't blank")
+        return value
+
+
+class OutboundMessage(BaseModel):
+    """A message the business's system sent the lead itself, not through Wingman."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    external_lead_id: ExternalId = Field(description="The lead's id in your system.")
+    external_message_id: ExternalId = Field(
+        description="Your system's id for this message. Sending the same id again changes "
+        "nothing and answers `duplicate: true`."
+    )
+    text: str = Field(
+        min_length=1,
+        max_length=MAX_TEXT,
+        description="What the lead saw: the text, or a template's rendered text.",
+    )
+    template: Name | None = Field(None, description="The template's name, if it was one.")
+    sent_at: AwareDatetime | None = Field(
+        None, description="When it was sent, with a time zone. Defaults to now."
+    )
+    display_name: Name | None = Field(
+        None, description="The lead's name, used only if Wingman doesn't have one yet."
+    )
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("the text can't be blank")
+        return value
+
+
+class Stored(BaseModel):
+    lead_id: int = Field(description="Wingman's id for the lead.")
+    message_id: int = Field(description="Wingman's id for the message.")
+    duplicate: bool = Field(description="True when this message id was already stored.")
+
+
+_ERRORS: dict[int | str, dict[str, Any]] = {
+    401: {"model": ErrorBody, "description": "Missing or wrong API key."},
+    409: {"model": ErrorBody, "description": "The message id is already used differently."},
+    422: {"model": ErrorBody, "description": "The body is not valid."},
+}
+
+router = APIRouter(prefix=PREFIX)
+
+
+@router.post(
+    "/messages/inbound",
+    response_model=Stored,
+    responses=_ERRORS,
+    summary="Pass in a message a lead sent",
+    description="Stores the message on the lead (created on first contact) and schedules a "
+    "draft once the lead stops typing. A new message supersedes a draft still waiting.",
+)
+def inbound(message: InboundMessage, request: Request) -> Stored:
+    deps = request.app.state.deps
+    if message.kind == "text":
+        kind, body = "text", message.body
+    else:
+        kind, body = "other", f"[{message.label or 'message'}]"
+    with deps.session_factory() as session:
+        result = _store(
+            session,
+            "in",
+            message.external_lead_id,
+            message.external_message_id,
+            lambda: deps.core.receive_inbound(
+                session,
+                channel=CHANNEL,
+                external_lead_id=message.external_lead_id,
+                external_message_id=message.external_message_id,
+                kind=kind,
+                body=body,
+                received_at=_at(message.sent_at, deps.clock()),
+                display_name=message.display_name or None,
+            ),
+        )
+    log.info("API: inbound message for lead %d (duplicate: %s)", result.lead_id, result.duplicate)
+    return Stored(**vars(result))
+
+
+@router.post(
+    "/messages/outbound",
+    response_model=Stored,
+    responses=_ERRORS,
+    summary="Record a message your system sent itself",
+    description="Stores the message on the lead and counts it as the owner replying: a draft "
+    "waiting for the owner is closed as replied, and no draft is written for what the lead "
+    "said before it. Nothing is sent.",
+)
+def outbound(message: OutboundMessage, request: Request) -> Stored:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        result = _store(
+            session,
+            "out",
+            message.external_lead_id,
+            message.external_message_id,
+            lambda: deps.core.record_outbound(
+                session,
+                channel=CHANNEL,
+                external_lead_id=message.external_lead_id,
+                external_message_id=message.external_message_id,
+                text=message.text,
+                template=message.template or None,
+                sent_at=_at(message.sent_at, deps.clock()),
+                display_name=message.display_name or None,
+            ),
+        )
+    log.info("API: outbound record for lead %d (duplicate: %s)", result.lead_id, result.duplicate)
+    return Stored(**vars(result))
+
+
+def install(app: FastAPI, api_key: str) -> None:
+    """Mount the API on `app`, guarded by `api_key`."""
+    expected = api_key.encode()
+
+    @app.middleware("http")
+    async def require_api_key(request: Request, call_next) -> Response:
+        if _is_api(request) and not _key_matches(request, expected):
+            return _error(
+                ApiError(
+                    401,
+                    "unauthorized",
+                    "Missing or wrong API key. Send it as 'Authorization: Bearer <key>', with "
+                    "the key set as WINGMAN_API_KEY.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            )
+        return await call_next(request)
+
+    document = _openapi()
+
+    @app.get(f"{PREFIX}/openapi.json", include_in_schema=False)
+    def openapi() -> dict:
+        return document
+
+    app.include_router(router)
+    app.add_exception_handler(ApiError, lambda request, exc: _error(exc))
+    app.add_exception_handler(RequestValidationError, _invalid)
+    app.add_exception_handler(StarletteHTTPException, _http_error)
+
+
+def _store(
+    session: Session, direction: str, external_lead_id: str, external_message_id: str, store
+) -> InboundResult:
+    """Run `store` in one transaction. A message id already stored must be the same message
+    (same lead, same direction), else 409 before anything is written."""
+    try:
+        stored = session.execute(
+            select(Message.direction, Lead.external_id)
+            .join(Lead, Lead.id == Message.lead_id)
+            .where(Message.channel == CHANNEL, Message.external_id == external_message_id)
+        ).first()
+        if stored is not None and (
+            stored.direction != direction or stored.external_id != external_lead_id
+        ):
+            raise _conflict()
+        result = store()
+        if result.duplicate:
+            # Again under the lead's lock: a concurrent request may have stored this id between
+            # the check above and now (on Postgres both can pass it).
+            stored = session.execute(
+                select(Message.direction, Lead.external_id)
+                .join(Lead, Lead.id == Message.lead_id)
+                .where(Message.id == result.message_id)
+            ).one()
+            if stored.direction != direction or stored.external_id != external_lead_id:
+                raise _conflict()
+        session.commit()
+        return result
+    except ApiError:
+        session.rollback()
+        raise
+    except IntegrityError:
+        session.rollback()
+        # A concurrent request for another lead stored this id first (each held its own lead's
+        # lock, so both passed the checks): the unique (channel, external_id) refused this one.
+        stored = session.execute(
+            select(Message.direction, Lead.external_id)
+            .join(Lead, Lead.id == Message.lead_id)
+            .where(Message.channel == CHANNEL, Message.external_id == external_message_id)
+        ).first()
+        if stored is not None and (
+            stored.direction != direction or stored.external_id != external_lead_id
+        ):
+            raise _conflict() from None
+        log.error("API: storing failed (IntegrityError)")
+        raise ApiError(
+            500, "storage_failed", "Wingman couldn't store this message. Try again."
+        ) from None
+    except Exception as error:
+        session.rollback()
+        # Only the type: a database error's text can carry the message being stored.
+        log.error("API: storing failed (%s)", type(error).__name__)
+        raise ApiError(
+            500, "storage_failed", "Wingman couldn't store this message. Try again."
+        ) from None
+
+
+def _conflict() -> ApiError:
+    return ApiError(
+        409,
+        "message_id_conflict",
+        "This external_message_id is already stored for another lead or as a message in the "
+        "other direction. Each message needs its own id.",
+    )
+
+
+def _at(sent_at: datetime | None, now: datetime) -> datetime:
+    """The message's own time, but never later than now (a clock ahead would delay drafting)."""
+    if sent_at is None:
+        return now
+    return min(sent_at.astimezone(UTC), now)
+
+
+def _is_api(request: Request) -> bool:
+    """Whether the request is for the API, judged on the path inside this app: mounted under a
+    prefix (`root_path`, e.g. /wingman), the full path starts with the prefix instead."""
+    path = request.scope.get("path", "")
+    root = request.scope.get("root_path", "")
+    if root and path.startswith(root):
+        path = path[len(root) :]
+    return path == PREFIX or path.startswith(f"{PREFIX}/")
+
+
+def _key_matches(request: Request, expected: bytes) -> bool:
+    scheme, _, given = request.headers.get("Authorization", "").partition(" ")
+    return scheme.lower() == "bearer" and secrets.compare_digest(given.strip().encode(), expected)
+
+
+def _error(error: ApiError, problems: list[dict[str, str]] | None = None) -> JSONResponse:
+    detail: dict[str, Any] = {"code": error.code, "message": error.message}
+    if problems is not None:
+        detail["problems"] = problems
+    return JSONResponse({"error": detail}, status_code=error.status, headers=error.headers)
+
+
+async def _invalid(request: Request, exc: RequestValidationError) -> Response:
+    if not _is_api(request):
+        return await request_validation_exception_handler(request, exc)
+    problems = [
+        {"field": _field(e.get("loc", ())), "problem": str(e.get("msg", "is not valid"))}
+        for e in exc.errors()
+    ]
+    summary = "; ".join(f"{p['field']}: {p['problem']}" for p in problems)
+    return _error(
+        ApiError(422, "invalid_request", f"The request is not valid. {summary}"), problems
+    )
+
+
+def _field(loc: tuple | list) -> str:
+    """`("body", "sent_at")` → `sent_at`; the whole body (e.g. unreadable JSON) → `(body)`."""
+    parts = [str(part) for part in loc]
+    if parts and parts[0] == "body":
+        parts = parts[1:]
+    # JSON decoding errors name a character position, not a field.
+    if not parts or parts[0].isdigit():
+        return "(body)"
+    return ".".join(parts)
+
+
+async def _http_error(request: Request, exc: StarletteHTTPException) -> Response:
+    if not _is_api(request):
+        return await http_exception_handler(request, exc)
+    codes = {404: "not_found", 405: "method_not_allowed"}
+    message = {404: "There is no such API route.", 405: "That method isn't allowed here."}
+    return _error(
+        ApiError(
+            exc.status_code,
+            codes.get(exc.status_code, "error"),
+            message.get(exc.status_code, str(exc.detail)),
+        )
+    )
+
+
+def _openapi() -> dict:
+    document = get_openapi(
+        title="Wingman messaging API",
+        version="1",
+        description=__doc__,
+        routes=router.routes,
+    )
+    document.setdefault("components", {})["securitySchemes"] = {
+        "apiKey": {"type": "http", "scheme": "bearer", "description": "WINGMAN_API_KEY"}
+    }
+    document["security"] = [{"apiKey": []}]
+    return document

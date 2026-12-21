@@ -40,7 +40,7 @@
   <ol class="conversation">
     {% for m in lead.messages %}
     <li class="bubble bubble-{{ m.direction }}">
-      <span class="bubble-meta">{{ m.who }} · {{ m.at }}
+      <span class="bubble-meta">{{ m.who }}{% if m.template %} · template {{ m.template }}{% endif %} · {{ m.at }}
         {%- if m.delivery_label %}
         <span class="delivery delivery-{{ m.delivery }}" role="img" aria-label="{{ m.delivery_label }}" title="{{ m.delivery_label }}">
           {%- if m.delivery == "sent" %}✓{% elif m.delivery == "failed" %}!{% else %}✓✓{% endif -%}
