@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
-from wingman_leads.checks.run import FactMark, mark_facts
+from wingman_leads.checks.run import FactMark, check_reply, mark_facts
 from wingman_leads.core import actions
 from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.messaging import REPLY_WINDOW, WindowClosed
@@ -136,8 +136,8 @@ def _desk(
 ) -> Response:
     """The Desk: the chat list, one lead's conversation with its reply box, and the knowledge
     its draft used. `mode` says which pane a phone shows ("list" or "lead"). `composer_text`
-    puts the owner's own words back in the box after a refused send; with a draft pending,
-    that opens the draft in the composer, since those words are the owner's edit of it. With
+    puts the owner's own words back in the box after a refused send; `draft_view` says which
+    box: "edit" for an edit of Wingman's draft, "card" for the owner's own reply. With
     `open_first`, the first waiting chat in the list is opened (on wide screens; a phone shows
     the list)."""
     deps = request.app.state.deps
@@ -169,8 +169,6 @@ def _desk(
             [chat] = all_chats(session, lead_ids=[view.lead.id])
             if card:
                 card["quote"] = _quote(view, draft)
-                if composer_text is not None:
-                    draft_view = "edit"
                 if not draft.reply:
                     draft_view = "none"
             else:
@@ -244,6 +242,7 @@ def send_draft(
                     error=code,
                     composer_text=final_text,
                     status_code=409,
+                    draft_view="edit",
                 )
             return _refused(lead_id, code)
         except WindowClosed:
@@ -253,7 +252,7 @@ def send_draft(
             # in the composer: their edit, or the draft itself when they sent it as drafted.
             if final_text is None:
                 final_text = session.scalar(select(Draft.reply).where(Draft.id == draft_id))
-            return _send_failed(request, lead_id, failed, final_text)
+            return _send_failed(request, lead_id, failed, final_text, draft_view="edit")
         except ValueError:
             return _refused(lead_id, "empty")
     return RedirectResponse("/", status_code=303)
@@ -272,7 +271,8 @@ def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> 
         except WindowClosed:
             return _refused(lead_id, "window_closed")
         except ChannelError as failed:
-            return _send_failed(request, lead_id, failed, text)
+            # Still the owner's own reply: the box must not turn into an edit of the draft.
+            return _send_failed(request, lead_id, failed, text, draft_view="card")
     return RedirectResponse("/", status_code=303)
 
 
@@ -291,10 +291,10 @@ def _require_lead(session: Session, lead_id: int) -> None:
 
 
 def _send_failed(
-    request: Request, lead_id: int, failed: ChannelError, text: str | None
+    request: Request, lead_id: int, failed: ChannelError, text: str | None, *, draft_view: str
 ) -> Response:
     """The lead page again, with why the channel didn't send and the owner's words kept in the
-    box (`None` keeps the draft's own text). Not a redirect, which would lose those words."""
+    box that sent them (`draft_view`). Not a redirect, which would lose those words."""
     return _desk(
         request,
         lead_id,
@@ -302,6 +302,7 @@ def _send_failed(
         error=f"send_{failed.reason}",
         composer_text=text,
         status_code=502,
+        draft_view=draft_view,
     )
 
 
@@ -319,9 +320,19 @@ def _not_pending_code(status: str) -> str:
 
 def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
     """What the lead page shows about one pending draft: the reply card (BW-51)."""
-    # Judged as the checks judged it: against the knowledge now, at the draft's own time.
-    marks = mark_facts(draft.reply, draft.citations, k, draft.created_at) if draft.reply else []
-    notes_and_alerts = _notes_and_alerts(draft)
+    # Judged as the checks judged it, at the draft's own time, but against the knowledge now:
+    # the marks and the verdict must agree even if the knowledge changed since it was drafted.
+    if draft.reply:
+        marks = mark_facts(draft.reply, draft.citations, k, draft.created_at)
+        failures = [
+            f.to_dict()
+            for f in check_reply(
+                draft.reply, draft.citations, draft.categories, k, draft.created_at
+            )
+        ]
+    else:
+        marks, failures = [], draft.check_failures
+    notes_and_alerts = _notes_and_alerts(draft, failures)
     return {
         "id": draft.id,
         "lead_id": draft.lead_id,
@@ -429,14 +440,17 @@ def _quote(view, draft: Draft) -> str:
     return last.body if last.kind == "text" else _NOT_TEXT_SHORT
 
 
-def _notes_and_alerts(draft: Draft) -> dict[str, list[str]]:
+def _notes_and_alerts(
+    draft: Draft, failures: list[dict[str, str]] | None = None
+) -> dict[str, list[str]]:
     """Why a draft needs the owner, split by severity: `alerts` could make the reply wrong,
-    `notes` only explain why a person decides. Each check detail is already a plain sentence."""
+    `notes` only explain why a person decides. Each check detail is already a plain sentence.
+    `failures` replaces the stored check failures (the card re-checks against knowledge now)."""
     alerts: list[str] = []
     notes: list[str] = [draft.needs_human_reason] if draft.needs_human_reason else []
     if draft.error:
         alerts.append(f"The assistant couldn't write a reply ({draft.error}).")
-    for f in draft.check_failures:
+    for f in draft.check_failures if failures is None else failures:
         text = f.get("detail") or f.get("code", "")
         (notes if f.get("code") in ROUTING_CODES else alerts).append(text)
     return {"alerts": alerts, "notes": notes}

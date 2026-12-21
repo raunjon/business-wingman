@@ -55,10 +55,18 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
     Failures come in a fixed order: citations, categories, then price, date, time, link
     and phone, each wrong value once.
     """
+    return check_reply(draft.reply, draft.citations, draft.categories, k, now)
+
+
+def check_reply(
+    reply: str, citations: list[str], categories: list[str], k: Knowledge, now: datetime
+) -> list[CheckFailure]:
+    """`run_checks` on a draft's parts: how the reply card re-judges a stored draft against
+    the knowledge as it is now, so its verdict agrees with its fact marks."""
     failures: list[CheckFailure] = []
 
     cited: list[Entry] = []
-    for entry_id in _unique(draft.citations):
+    for entry_id in _unique(citations):
         entry = k.entry(entry_id)
         if entry is None:
             failures.append(
@@ -69,7 +77,7 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
         else:
             cited.append(entry)
 
-    for category_id in _unique(draft.categories):
+    for category_id in _unique(categories):
         category = k.category(category_id)
         if category is None:
             failures.append(
@@ -94,22 +102,20 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
     prices, dates, times = _cited_values(cited, k, now)
     failures += _mismatches(
         PRICE_MISMATCH,
-        extract_amounts(draft.reply, symbols),
+        extract_amounts(reply, symbols),
         prices,
         same=_same_price,
         show=show_price,
     )
     failures += _mismatches(
-        DATE_MISMATCH, extract_dates(draft.reply, now, tz), dates, same=_same, show=_show_date
+        DATE_MISMATCH, extract_dates(reply, now, tz), dates, same=_same, show=_show_date
     )
-    failures += _mismatches(
-        TIME_MISMATCH, extract_times(draft.reply), times, same=_same, show=_show_time
-    )
+    failures += _mismatches(TIME_MISMATCH, extract_times(reply), times, same=_same, show=_show_time)
 
-    for url in _unique(extract_urls(draft.reply), key=_url_key):
+    for url in _unique(extract_urls(reply), key=_url_key):
         if not _known_url(url, k):
             failures.append(CheckFailure(UNKNOWN_URL, f"{url} isn't in the knowledge files"))
-    for phone in _unique(extract_phones(draft.reply)):
+    for phone in _unique(extract_phones(reply)):
         if not _known_phone(phone, k):
             failures.append(CheckFailure(UNKNOWN_PHONE, f"{phone} isn't in the knowledge files"))
 

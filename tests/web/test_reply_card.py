@@ -1,10 +1,13 @@
 """The reply card under the lead's question, and the composer below it (BW-51)."""
 
 import re
+import shutil
 from datetime import timedelta
 
 import pytest
-from world import REPLY, World, result
+from world import EVENTCO, REPLY, World, result
+
+from wingman_leads.knowledge.holder import KnowledgeHolder
 
 
 @pytest.fixture
@@ -174,6 +177,66 @@ def test_refused_edit_comes_back_in_the_composer(world, waiting):
     assert response.status_code == 502
     assert 'name="final_text" rows="1" required>Edited, ₹1500</textarea>' in response.text
     assert '<article class="reply-card' not in response.text
+
+
+def test_failed_own_reply_stays_an_own_reply(world, waiting):
+    lead_id, draft_id = waiting
+    world.channel.fail_with = "timeout"
+
+    response = world.client.post(f"/leads/{lead_id}/reply", data={"text": "My own words"})
+
+    # The box still sends as the owner's own reply, not as an edit of Wingman's draft.
+    assert response.status_code == 502
+    assert f'action="/leads/{lead_id}/reply" class="composer"' in response.text
+    assert ">My own words</textarea>" in response.text
+    assert f'action="/drafts/{draft_id}/send" class="composer' not in response.text
+
+
+# ---------------------------------------------------------------- knowledge changed since
+
+
+@pytest.fixture
+def changing(tmp_path):
+    folder = tmp_path / "knowledge"
+    shutil.copytree(EVENTCO, folder)
+    w = World(tmp_path, holder=KnowledgeHolder(folder))
+    w.login()
+    yield w, folder
+    w.engine.dispose()
+
+
+def _set_mixer_price(folder, price):
+    offerings = folder / "offerings.yaml"
+    offerings.write_text(offerings.read_text().replace("price: 1500", f"price: {price}", 1))
+
+
+def test_a_price_changed_since_drafting_fails_the_card_too(changing):
+    world, folder = changing
+    lead_id = world.inbound()
+    world.draft(result())
+    _set_mixer_price(folder, 1800)
+    assert world.holder.reload().ok
+
+    card = _card(world.client.get(f"/leads/{lead_id}").text)
+
+    # The marks and the verdict judge the draft against the same knowledge.
+    assert [m[2] for m in _marks(card) if m[0] == "bad"] == ["₹1500"]
+    assert "✓ Checks passed" not in card
+    assert "Checks failed. One price doesn&#39;t match the knowledge" in card
+
+
+def test_a_price_corrected_since_drafting_passes_the_card(changing):
+    world, folder = changing
+    lead_id = world.inbound()
+    world.draft(result(reply="Tickets are ₹1200 per person."))
+    _set_mixer_price(folder, 1200)
+    assert world.holder.reload().ok
+
+    card = _card(world.client.get(f"/leads/{lead_id}").text)
+
+    assert [m[0] for m in _marks(card)] == ["ok"]
+    assert "✓ Checks passed" in card
+    assert "Checks failed" not in card
 
 
 # ---------------------------------------------------------------- closed window, no draft
