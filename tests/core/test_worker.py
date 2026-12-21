@@ -13,6 +13,7 @@ from wingman_leads.channels.base import ChannelError
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core import worker
 from wingman_leads.core.actions import handled_outside, reply_myself
+from wingman_leads.core.delivery import needs_answer_again
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, process_due
 from wingman_leads.db.base import Base, make_engine, make_session_factory
@@ -726,3 +727,50 @@ def test_publish_holds_the_write_lock_before_reading_the_lead(
 
     assert attempts == ["locked"]
     assert len(created) == 1
+
+
+# ---------------------------------------------------------------- a failed reply (BW-31)
+
+
+def failed_reply_while_lead_writes_again(session, k, core, now):
+    """The owner answered, the lead wrote again (drafting scheduled), then Meta reported the
+    owner's answer as failed: a held 'not delivered' draft now waits beside the scheduled work."""
+    first = inbound(core, session, now)
+    message_id = core.send_text(
+        session, lead_id=first.lead_id, text="₹1500.", sender="owner", now=now
+    )
+    session.commit()
+    inbound(core, session, now + timedelta(seconds=5), message_id="m2", body="And Sunday?")
+    held = needs_answer_again(
+        session,
+        session.get(Message, message_id),
+        "This number can't receive the message.",
+        now=now + timedelta(seconds=6),
+        knowledge_version=k.version,
+    )
+    session.commit()
+    return first.lead_id, held
+
+
+def test_a_new_draft_replaces_a_held_failure_draft(session, k, core, notifier, now):
+    lead_id, held = failed_reply_while_lead_writes_again(session, k, core, now)
+
+    run(session, k, FakeDrafter([clean()]), core, notifier, due(now + timedelta(seconds=5)))
+
+    session.expire_all()
+    pending = [d for d in drafts(session) if d.status == "pending"]
+    assert [d.id for d in pending] != [held.id] and len(pending) == 1
+    assert held.status == "superseded"
+    # The owner still learns the earlier answer never arrived.
+    assert pending[0].send_error.startswith("Your reply didn't reach the lead.")
+
+
+def test_an_automatic_answer_also_closes_the_held_draft(session, k, core, notifier, now):
+    set_auto(session, "price")
+    lead_id, held = failed_reply_while_lead_writes_again(session, k, core, now)
+
+    run(session, k, FakeDrafter([clean()]), core, notifier, due(now + timedelta(seconds=5)))
+
+    session.expire_all()
+    assert held.status == "superseded"
+    assert [d.status for d in drafts(session) if d.id != held.id] == ["auto_sent"]

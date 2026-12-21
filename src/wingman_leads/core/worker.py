@@ -32,6 +32,7 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
+from wingman_leads.core.delivery import NOT_DELIVERED
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
 from wingman_leads.db.base import utcnow
@@ -316,6 +317,8 @@ def _publish(
         log.info("draft %d for lead %d superseded during drafting", draft.id, lead.id)
         return draft, None
 
+    held = _held_failures(session, lead.id, covers)
+
     route = None
     if outcome is not None and outcome.result is not None:
         modes = {
@@ -351,11 +354,33 @@ def _publish(
             lead.resolved_up_to_message_id = covers
     if draft.status != "auto_sent":
         draft.status = "pending"
+    # A held "reply not delivered" draft for messages this draft answers is replaced by it, so
+    # the lead stays one pending draft. Its warning moves over unless this draft went out.
+    for old in held:
+        old.status = "superseded"
+        old.decided_at = now
+        if draft.status == "pending" and draft.send_error is None:
+            draft.send_error = old.send_error
 
     _finish(lead, work.due_at, now)
     session.commit()
     log.info("draft %d for lead %d: %s", draft.id, lead.id, draft.status)
     return draft, route
+
+
+def _held_failures(session: Session, lead_id: int, covers: int) -> list[Draft]:
+    """Pending drafts held only because a reply wasn't delivered, for messages up to `covers`.
+    Read under the lead's lock, which `needs_answer_again` takes too."""
+    return list(
+        session.scalars(
+            select(Draft).where(
+                Draft.lead_id == lead_id,
+                Draft.status == "pending",
+                Draft.needs_human_reason == NOT_DELIVERED,
+                Draft.covers_up_to_message_id <= covers,
+            )
+        )
+    )
 
 
 def _new_draft(

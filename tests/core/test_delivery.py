@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core.delivery import needs_answer_again, record_status
@@ -130,6 +130,36 @@ def test_a_repeated_status_changes_nothing(core, session, now):
 
     assert status(session, "wamid.1", "delivered", now + timedelta(seconds=7)) is None
     assert message.delivery_status_at == now + timedelta(seconds=2)
+
+
+def committed_elsewhere(session, **values):
+    """Another request's committed change, which this session's loaded objects don't see."""
+    session.execute(
+        update(Message)
+        .where(Message.external_id == "wamid.1")
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def test_a_newer_status_committed_meanwhile_is_not_overwritten(core, session, now):
+    _, message = lead_with_reply(core, session, now)
+    committed_elsewhere(session, delivery_status="read", delivery_status_at=now)
+
+    status(session, "wamid.1", "delivered", now + timedelta(seconds=2))
+
+    session.expire_all()
+    assert message.delivery_status == "read"
+
+
+def test_a_failure_committed_meanwhile_is_reported_only_once(core, session, now):
+    _, message = lead_with_reply(core, session, now)
+    committed_elsewhere(session, delivery_status="failed", delivery_error_code=131026)
+
+    assert status(session, "wamid.1", "failed", now, 131026, "Message undeliverable") is None
+    assert status(session, "wamid.1", "delivered", now) is None
+    session.expire_all()
+    assert message.delivery_status == "failed"
 
 
 def test_unknown_message_ids_and_statuses_are_ignored(core, session, now):
