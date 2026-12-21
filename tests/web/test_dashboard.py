@@ -59,7 +59,7 @@ def test_requires_login(tmp_path):
 def test_empty_queue(world):
     response = world.client.get("/")
     assert response.status_code == 200
-    assert "Nothing waiting" in response.text
+    assert "No chats yet" in response.text
 
 
 def test_queue_shows_pending_draft(world, waiting):
@@ -269,7 +269,10 @@ def test_send_from_dashboard(world, waiting):
     assert world.draft_row(draft_id).status == "sent"
     assert [m.body for m in world.outbound()] == [REPLY]
     assert world.channel.sent == [("lead-1", REPLY)]
-    assert "Asha" not in world.client.get("/").text
+    # Answered: off the waiting group, still in the list under Recent.
+    page = world.client.get("/").text
+    assert "Nothing waiting" in page
+    assert page.index("Recent") < page.index("Asha", page.index("Recent"))
 
 
 def test_edit_from_dashboard(world, waiting):
@@ -389,7 +392,7 @@ def test_nav_shows_waiting_count(world, waiting):
     knowledge = world.client.get("/knowledge").text
 
     assert '<span class="count">1</span>' in settings
-    assert '<a href="/" class="nav-link">Waiting' in knowledge
+    assert '<a href="/" class="nav-link">Chats' in knowledge
 
 
 def test_nav_marks_the_current_page(world):
@@ -546,7 +549,7 @@ def test_queue_opens_the_oldest_lead(world):
 def test_empty_queue_points_to_the_simulator(world):
     text = world.client.get("/").text
 
-    assert "Nothing waiting" in text
+    assert "No chats yet" in text
     assert 'href="/simulator"' in text
 
 

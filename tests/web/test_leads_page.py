@@ -49,12 +49,14 @@ def test_lists_every_chat_newest_first_with_status(world):
     assert "Answered" in page
 
 
-def test_answered_chat_still_listed_but_not_in_the_queue(world):
+def test_answered_chat_still_listed_but_not_as_waiting(world):
     lead_id = world.inbound()
     [draft_id] = world.draft(result())
     world.client.post(f"/drafts/{draft_id}/send")
 
-    assert f'href="/leads/{lead_id}"' not in world.client.get("/").text
+    desk = world.client.get("/").text
+    # The Desk lists every chat since BW-49: an answered one under Recent, not waiting.
+    assert desk.index("Recent") < desk.index(f'href="/leads/{lead_id}"')
     assert f'href="/leads/{lead_id}"' in world.client.get("/leads").text
 
 
