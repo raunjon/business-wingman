@@ -209,3 +209,18 @@ def test_the_page_script_reconnects_and_catches_up(world):
     errored = re.search(error, script, re.S)
     assert "wingmanPushed = false" in errored.group(1)
     assert "setTimeout(connect" in errored.group(1)
+
+
+def test_the_page_asks_when_the_reply_window_closes_and_for_an_unread_chat_on_screen(world):
+    # Neither is a database write, so no event announces it; BW-52's /live answers both when asked.
+    script = world.client.get("/static/desk.js").text
+    due = re.search(r"function askWhenDue\(\) \{(.*?)\n  \}", script, re.S).group(1)
+    assert 'params.get("closes")' in due and "setTimeout(changed" in due
+    assert 'params.get("read") === "0"' in due and "wingmanViewing()" in due
+    assert 'elt.id === "live") askWhenDue()' in script
+
+    # The poller the page gets carries both.
+    lead_id = world.inbound("Hi")
+    page = world.client.get(f"/leads/{lead_id}").text
+    url = re.search(r'<div id="live"[^>]*hx-get="([^"]+)"', page).group(1)
+    assert "closes=" in url and "read=" in url

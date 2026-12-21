@@ -391,7 +391,35 @@
     });
   }
 
+  // Two things change with no write to announce them, and BW-52's poller answers both only when
+  // asked: the reply window closing by the clock, and a chat on screen that isn't marked read
+  // yet. Polling would ask within 5 seconds; while the stream is up, ask at those moments.
+  var deadline = null;
+
+  function poller() {
+    var live = document.getElementById("live");
+    return live && new URL(live.getAttribute("hx-get"), location.href).searchParams;
+  }
+
+  function askWhenDue() {
+    var params = poller();
+    if (!params) return;
+    clearTimeout(deadline);
+    var closes = Number(params.get("closes"));
+    if (closes) {
+      // A second late, so the server's clock is past it too. Timers in a hidden tab may fire
+      // late; coming back into view asks anyway.
+      var wait = Math.min(closes * 1000 - Date.now() + 1000, 2147483647);
+      deadline = setTimeout(changed, Math.max(wait, 0));
+    }
+    if (window.wingmanPushed && params.get("read") === "0" && wingmanViewing()) changed();
+  }
+
   document.addEventListener("DOMContentLoaded", connect);
   // A boosted link from the login page brings the poller in without a page load.
   document.addEventListener("htmx:afterSettle", connect);
+  document.addEventListener("DOMContentLoaded", askWhenDue);
+  document.addEventListener("htmx:load", function (event) {
+    if (event.detail.elt && event.detail.elt.id === "live") askWhenDue();
+  });
 })();
