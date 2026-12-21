@@ -444,3 +444,12 @@ def test_a_reply_reported_failed_answers_no_late_message(core, session, now):
     lead = session.get(Lead, late.lead_id)
     assert lead.resolved_up_to_message_id != late.message_id
     assert lead.draft_due_at is not None
+
+
+def test_a_new_reply_closes_the_not_delivered_draft_of_a_lead_who_never_wrote(core, session, now):
+    first = record(core, session, now, message_id="out-template")
+    draft = make_draft(session, first.lead_id, covers=0)
+
+    record(core, session, now + timedelta(minutes=5), message_id="out-again")
+
+    assert draft.status == "replied_by_owner"

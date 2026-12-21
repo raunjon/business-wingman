@@ -207,21 +207,23 @@ class MessagingCore:
                 *([Message.id < first_after] if first_after is not None else []),
             )
         )
-        if answered is not None:
-            # A pending draft covers the lead's newest message; if that came after this one,
-            # the draft answers something the system didn't, so it stays.
-            pending = session.scalars(
-                select(Draft).where(
-                    Draft.lead_id == lead.id,
-                    Draft.status == "pending",
-                    Draft.covers_up_to_message_id <= answered,
-                )
+        # A pending draft covers the lead's newest message; if that came after this one, the
+        # draft answers something the system didn't, so it stays. One that covers no message at
+        # all (a "not delivered" draft for a lead who never wrote) is replaced by this reply.
+        pending = session.scalars(
+            select(Draft).where(
+                Draft.lead_id == lead.id,
+                Draft.status == "pending",
+                Draft.covers_up_to_message_id <= (answered or 0),
             )
-            for draft in pending:
-                draft.status = "replied_by_owner"
-                draft.decided_at = sent_at
-            if lead.resolved_up_to_message_id is None or answered > lead.resolved_up_to_message_id:
-                lead.resolved_up_to_message_id = answered
+        )
+        for draft in pending:
+            draft.status = "replied_by_owner"
+            draft.decided_at = sent_at
+        if answered is not None and (
+            lead.resolved_up_to_message_id is None or answered > lead.resolved_up_to_message_id
+        ):
+            lead.resolved_up_to_message_id = answered
         if first_after is None:
             # Cancels a scheduled draft; a worker drafting right now sees the watermark and
             # discards what it wrote.
