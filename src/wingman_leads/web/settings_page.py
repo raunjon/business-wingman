@@ -1,17 +1,27 @@
-"""The settings page: the drafting model, per-category stats and modes, and live knowledge reload.
+"""The settings page: the drafting model, the WhatsApp connection, per-category stats and modes,
+and live knowledge reload.
 
 Needs a logged-in session, like every dashboard page.
 """
 
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse, Response
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
+from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
 from wingman_leads.core.automation import category_stats, set_mode
 from wingman_leads.core.drafting import current_choice, save_choice
+from wingman_leads.db.models import DeliveryReport, Message
 from wingman_leads.knowledge.holder import ReloadResult
+from wingman_leads.settings import Settings
+from wingman_leads.web import webhooks
 from wingman_leads.web.auth import require_login
 
 router = APIRouter(dependencies=[Depends(require_login)])
@@ -55,11 +65,60 @@ def reload_knowledge(request: Request) -> Response:
     return _render(request, reload=result, status_code=200 if result.ok else 422)
 
 
+@router.post("/settings/whatsapp/check")
+async def check_whatsapp(request: Request) -> Response:
+    channel = request.app.state.deps.core.channels.get(webhooks.CHANNEL)
+    if channel is None:
+        error = "WhatsApp isn't connected, so there is nothing to check."
+        return _render(request, error=error, status_code=400)
+    # A network call to Meta: off the event loop, like the webhook's work.
+    try:
+        number = await run_in_threadpool(channel.check_number)
+    except CheckError as failed:
+        return _render(request, whatsapp_check=str(failed), status_code=502)
+    return _render(request, whatsapp_check=number)
+
+
+@dataclass(frozen=True)
+class WhatsAppStatus:
+    """The panel's facts. Never a token or a secret: only ids, a URL and times."""
+
+    phone_number_id: str
+    business_account_id: str | None
+    graph_version: str
+    webhook_url: str
+    last_inbound_at: datetime | None
+    last_report_at: datetime | None
+
+
+def whatsapp_status(session: Session, settings: Settings) -> WhatsAppStatus | None:
+    """How WhatsApp is connected, or None when it isn't (the simulator only)."""
+    if not settings.whatsapp_configured:
+        return None
+    return WhatsAppStatus(
+        phone_number_id=settings.whatsapp_phone_number_id,
+        business_account_id=settings.whatsapp_business_account_id,
+        graph_version=settings.whatsapp_graph_version,
+        webhook_url=settings.public_base_url.rstrip("/") + webhooks.PATH,
+        last_inbound_at=session.scalar(
+            select(func.max(Message.created_at)).where(
+                Message.channel == webhooks.CHANNEL, Message.direction == "in"
+            )
+        ),
+        last_report_at=session.scalar(
+            select(func.max(DeliveryReport.received_at)).where(
+                DeliveryReport.channel == webhooks.CHANNEL
+            )
+        ),
+    )
+
+
 def _render(
     request: Request,
     *,
     error: str | None = None,
     reload: ReloadResult | None = None,
+    whatsapp_check: NumberCheck | str | None = None,
     status_code: int = 200,
 ) -> Response:
     deps = request.app.state.deps
@@ -72,6 +131,7 @@ def _render(
             min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
         )
         choice = current_choice(session, deps.settings)
+        whatsapp = whatsapp_status(session, deps.settings)
     return request.app.state.templates.TemplateResponse(
         request,
         "settings.html",
@@ -88,6 +148,10 @@ def _render(
             "drafting_saved": request.query_params.get("saved") == "drafting",
             "offerings": deps.holder.offerings_status,
             "refresh_seconds": deps.settings.offerings_refresh_seconds,
+            "whatsapp": whatsapp,
+            # A `NumberCheck` when Meta answered, the sentence saying why when it didn't.
+            "whatsapp_number": whatsapp_check if isinstance(whatsapp_check, NumberCheck) else None,
+            "whatsapp_check_error": whatsapp_check if isinstance(whatsapp_check, str) else None,
         },
         status_code=status_code,
     )

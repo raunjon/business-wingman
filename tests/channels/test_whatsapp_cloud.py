@@ -6,7 +6,12 @@ import pytest
 from sqlalchemy import select
 
 from wingman_leads.channels.base import SEND_FAILURES, Channel, ChannelError
-from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
+from wingman_leads.channels.whatsapp_cloud import (
+    CHECK_FAILURES,
+    CheckError,
+    NumberCheck,
+    WhatsAppCloudChannel,
+)
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.db.models import Message
 
@@ -276,3 +281,74 @@ def test_core_stores_nothing_when_meta_refuses(session, now, core_with):
         core.send_text(session, lead_id=lead_id, text="₹1500", sender="owner", now=now)
 
     assert session.scalars(select(Message).where(Message.direction == "out")).all() == []
+
+
+# The settings page's "Check connection": ask Meta about the configured number.
+
+
+def number_info(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "display_phone_number": "+91 98100 00000",
+            "verified_name": "EventCo",
+            "quality_rating": "GREEN",
+            "id": PHONE_ID,
+        },
+    )
+
+
+def test_check_asks_meta_about_the_number():
+    requests = []
+
+    number = channel(number_info, requests).check_number()
+
+    assert number == NumberCheck(
+        display_phone_number="+91 98100 00000", verified_name="EventCo", quality_rating="GREEN"
+    )
+    (request,) = requests
+    assert request.method == "GET"
+    assert request.url.path == f"/v23.0/{PHONE_ID}"
+    assert request.url.params["fields"] == "display_phone_number,verified_name,quality_rating"
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert TOKEN not in str(request.url)
+
+
+def test_check_tolerates_missing_fields():
+    number = channel(lambda r: httpx.Response(200, json={"id": PHONE_ID})).check_number()
+
+    assert number == NumberCheck(display_phone_number=None, verified_name=None, quality_rating=None)
+
+
+@pytest.mark.parametrize(
+    ("handler", "reason"),
+    [
+        (meta_error(190, status=401), "token"),
+        (meta_error(100), "refused"),  # wrong phone number id, or no access to it
+        (meta_error(4), "rate_limited"),
+        (lambda r: httpx.Response(503, text="down"), "unreachable"),
+        (lambda r: httpx.Response(200, text="not json"), "unreachable"),
+    ],
+)
+def test_check_failures(handler, reason):
+    with pytest.raises(CheckError) as raised:
+        channel(handler).check_number()
+
+    assert raised.value.reason == reason
+    assert str(raised.value) == CHECK_FAILURES[reason]
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("no"), httpx.ReadTimeout("slow")])
+def test_check_transport_errors_are_unreachable(error):
+    def handler(request):
+        raise error
+
+    with pytest.raises(CheckError) as raised:
+        channel(handler).check_number()
+
+    assert raised.value.reason == "unreachable"
+
+
+def test_every_check_reason_has_a_sentence_without_secrets():
+    for sentence in CHECK_FAILURES.values():
+        assert sentence and TOKEN not in sentence
