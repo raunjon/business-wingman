@@ -556,7 +556,7 @@ def send_draft(
             return _send_failed(request, lead_id, failed, final_text, draft_view="edit")
         except ValueError:
             return _refused(lead_id, "empty")
-    return RedirectResponse("/", status_code=303)
+    return _sent(lead_id)
 
 
 @router.post("/leads/{lead_id}/reply")
@@ -576,7 +576,7 @@ def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> 
         except ChannelError as failed:
             # Still the owner's own reply: the box must not turn into an edit of the draft.
             return _send_failed(request, lead_id, failed, text, draft_view="card")
-    return RedirectResponse("/", status_code=303)
+    return _sent(lead_id)
 
 
 @router.post("/leads/{lead_id}/handled")
@@ -607,6 +607,13 @@ def _send_failed(
         status_code=502,
         draft_view=draft_view,
     )
+
+
+def _sent(lead_id: int) -> Response:
+    """Back to the chat the owner sent from, opened at the newest message, so they see the
+    reply go out and can carry on, as in a messaging app (BW-62). "Handled outside" still goes
+    to the list: nothing was sent, and the chat no longer needs them."""
+    return RedirectResponse(f"/leads/{lead_id}", status_code=303)
 
 
 def _refused(lead_id: int, code: str) -> Response:
