@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_priority.html" import marker %}
 {% block title %}{% if lead %}{{ lead.name }} · {% endif %}Wingman{% endblock %}
-{% block main_class %}desk mode-{{ mode }}{% endblock %}
+{% block main_class %}desk mode-{{ mode }}{% if info_open %} info-open{% endif %}{% endblock %}
 {% block content %}
 {% macro chat_row(c) -%}
     <li>
@@ -81,6 +81,7 @@
       </form>
     </details>
     {% endif %}
+    <button type="button" class="iconbtn info-toggle" id="info-toggle" aria-controls="chat-info" aria-expanded="{{ 'true' if info_open else 'false' }}" aria-label="Chat info" title="Chat info">ⓘ</button>
   </header>
 
   <ol class="thread" id="thread" aria-label="Messages with {{ lead.name }}">
@@ -136,7 +137,6 @@
       {% else %}
       <p class="card-pass good">✓ Checks passed</p>
       {% endif %}
-      {% if draft.citations %}<p class="card-based muted">Based on {{ draft.citations | join(", ") }}.</p>{% endif %}
       {% if lead.window_open %}
       <div class="card-actions">
         <a href="{{ here }}?draft=dismiss" class="card-button" hx-boost="true">Dismiss</a>
@@ -188,27 +188,73 @@
   {% endif %}
 </section>
 
-<aside class="pane-facts" aria-label="What Wingman used">
-  {% if lead and lead.draft %}
-  {% set draft = lead.draft %}
-  <h2 class="pane-title">What Wingman used</h2>
-  {% for f in lead.facts %}
-  <div class="fact">
-    <strong>{{ f.title }}</strong>
-    {% for line in f.lines %}<span>{{ line }}</span>{% endfor %}
+{% if lead %}
+{% set info = lead.info %}
+<aside class="pane-info" id="chat-info" aria-labelledby="chat-info-title">
+  <div class="info-head">
+    <h2 class="pane-title" id="chat-info-title" tabindex="-1">Chat info</h2>
+    <button type="button" class="iconbtn info-close" aria-label="Close chat info" title="Close">✕</button>
   </div>
-  {% else %}
-  <p class="muted small">No knowledge cited.</p>
-  {% endfor %}
-  {% if draft.alerts %}
-  <p class="bad"><strong>Checks failed: read the draft carefully before sending.</strong></p>
-  <ul class="alert">{% for a in draft.alerts %}<li>{{ a }}</li>{% endfor %}</ul>
-  {% elif draft.reply %}
-  <p class="good">✓ Checks passed: prices, dates, links and phone numbers match the knowledge.</p>
+  <div class="info-lead">
+    <span class="avatar avatar-{{ lead.colour }}" aria-hidden="true">{{ lead.initials }}</span>
+    <strong>{{ lead.name }}</strong>
+  </div>
+
+  <section>
+    <h3>Lead</h3>
+    <dl class="kv">
+      {% for label, value in info.rows %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      <dt>Reply window</dt><dd><span class="window window-{{ lead.window.state }}">{{ lead.window.text }}</span></dd>
+    </dl>
+  </section>
+
+  {% if lead.draft %}
+  {% set draft = lead.draft %}
+  <section>
+    <h3>This reply</h3>
+    {% for f in lead.facts %}
+    <div class="fact">
+      <strong>{{ f.title }}</strong>
+      {% for line in f.lines %}<span>{{ line }}</span>{% endfor %}
+    </div>
+    {% else %}
+    <p class="muted small">No knowledge cited.</p>
+    {% endfor %}
+    {% if draft.alerts %}
+    <p class="bad"><strong>Checks failed: read the draft carefully before sending.</strong></p>
+    <ul class="alert">{% for a in draft.alerts %}<li>{{ a }}</li>{% endfor %}</ul>
+    {% elif draft.reply %}
+    <p class="good">✓ Checks passed: prices, dates, links and phone numbers match the knowledge.</p>
+    {% endif %}
+    {% if draft.model %}
+    <p class="muted small" id="draft-model">Written by {{ draft.model_label }} <code>{{ draft.model }}</code></p>
+    {% endif %}
+  </section>
   {% endif %}
-  {% if draft.model %}
-  <p class="muted small" id="draft-model">Written by {{ draft.model_label }} <code>{{ draft.model }}</code></p>
+
+  {% if info.categories or info.priority %}
+  <section>
+    <h3>About this chat</h3>
+    <dl class="kv">
+      {% if info.categories %}<dt>Asking about</dt><dd>{{ info.categories | join(", ") }}</dd>{% endif %}
+      {% if info.priority %}<dt>Priority</dt><dd>{{ info.priority.level | capitalize }}{% if info.priority.reasons %}<span class="muted">: {{ info.priority.reasons | join("; ") }}</span>{% endif %}</dd>{% endif %}
+    </dl>
+  </section>
   {% endif %}
-  {% endif %}
+
+  <section>
+    <h3>Past drafts</h3>
+    {% if info.past %}
+    <ol class="history">
+      {% for d in info.past %}
+      <li class="history-{{ d.status }}"><span class="outcome">{{ d.outcome }}</span> <time datetime="{{ d.iso }}">{{ d.when }}</time>
+        {%- if d.text %}<span class="history-text">{{ d.text }}</span>{% endif %}</li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="muted small">{% if info.any_drafts %}No earlier drafts.{% else %}No drafts yet.{% endif %}</p>
+    {% endif %}
+  </section>
 </aside>
+{% endif %}
 {% endblock %}

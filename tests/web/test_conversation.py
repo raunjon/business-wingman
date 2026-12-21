@@ -122,6 +122,18 @@ def test_a_closed_window_is_a_line_where_it_closed(world):
     assert "Window closed" in page
 
 
+def test_a_late_delivered_older_message_does_not_close_the_window(world):
+    world.inbound("Newer", n=1)  # 15:30 on 16 Dec in Mumbai
+    world.clock.at -= timedelta(hours=24)
+    lead_id = world.inbound("Older, delivered late", n=2)  # 15:30 on 15 Dec, after "Newer"
+    world.clock.at += timedelta(hours=25)  # an hour after "Newer"
+
+    page = world.client.get(f"/leads/{lead_id}").text
+
+    assert "Reply window closed" not in _thread(page)
+    assert "Window closes in 23 h" in page
+
+
 def test_the_header_says_how_long_the_window_has_left(world):
     lead_id = world.inbound()
     world.clock.at += timedelta(hours=21)

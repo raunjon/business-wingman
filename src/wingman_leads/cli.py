@@ -1,4 +1,5 @@
-"""The `wingman` command: `serve` runs Wingman, `check` checks a knowledge folder."""
+"""The `wingman` command: `serve` runs Wingman, `check` checks a knowledge folder, `copy-db`
+copies a database for a PR preview."""
 
 import logging
 from pathlib import Path
@@ -9,6 +10,7 @@ import uvicorn
 from pydantic import ValidationError
 
 from wingman_leads import __version__
+from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
 from wingman_leads.knowledge.check import check_knowledge
 from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, offerings_url, read_folder
@@ -99,6 +101,22 @@ def serve(
     upgrade_to_head(settings.database_url)
     typer.echo(f"Knowledge {holder.current.version}; database migrated. Serving on {host}:{port}")
     uvicorn.run(create_app(build_deps(settings, holder)), host=host, port=port)
+
+
+@app.command("copy-db")
+def copy_db(
+    source: Annotated[Path, typer.Argument(help="The SQLite database to copy (read only).")],
+    target: Annotated[Path, typer.Argument(help="Where the copy goes; must not hold data yet.")],
+) -> None:
+    """Copy a Wingman database, e.g. staging's into a new PR preview. Exits 3, having copied
+    nothing, when there's no source, the target already has data, or this build doesn't know the
+    source's schema."""
+    try:
+        revision = copy_database(source, target)
+    except CopySkipped as exc:
+        typer.echo(f"Not copied: {exc}")
+        raise typer.Exit(code=3) from None
+    typer.echo(f"Copied {source} to {target} (schema {revision})")
 
 
 def _configure_logging() -> None:

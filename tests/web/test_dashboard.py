@@ -561,7 +561,7 @@ def test_desk_shows_facts_used(world, waiting):
 
     text = world.client.get(f"/leads/{lead_id}").text
 
-    assert "What Wingman used" in text
+    assert ">This reply</h3>" in text
     assert "Saturday Mixer, Bandra" in text
     assert "Sat 19 Dec, 7 PM" in text
     assert "₹1500" in text

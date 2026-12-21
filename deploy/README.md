@@ -11,6 +11,18 @@ Both are skipped until the branch has a `Dockerfile` (BW-23). Each container get
 Docker volume: a preview's is deleted with it, master's survives redeploys. All of them read one `.env` on the
 server (fake drafter by default) and serve `wingman serve` on port 8000, with `/healthz` as the health check.
 
+**A new preview starts from a copy of master's data.** When a preview gets a fresh volume (its first deploy, or
+another branch taking over its slot), `preview.sh` copies master's `wingman.db` into it before it starts, with
+`wingman copy-db` run from the preview's own image: a consistent snapshot, master's file opened read-only. Later
+pushes keep the preview's own data. The copy is the preview's alone: its migrations, worker and fake drafts never
+reach master's database, and previews never hold master's WhatsApp secrets, so nothing they do reaches a lead.
+It starts empty instead when master has no data yet, when master's schema is newer than the branch knows (a branch
+behind master: rebase it, then close and reopen the PR or remove the preview, to get a fresh copy), or for a
+branch from before this change. Set `PREVIEW_COPY_STAGING_DATA=no` in `.env` to keep previews empty.
+
+The copy holds master's real leads (names, numbers, messages), so every preview shows them, behind the dashboard
+password.
+
 ## On the server
 
 ```
