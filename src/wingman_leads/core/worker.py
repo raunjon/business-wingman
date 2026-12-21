@@ -32,12 +32,13 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
+from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import CategorySetting, Draft, Lead, Message
 from wingman_leads.knowledge.models import Knowledge
-from wingman_leads.notify.base import Notifier
+from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
 
 if TYPE_CHECKING:
     from wingman_leads.web.app import AppDeps
@@ -57,7 +58,6 @@ _SEND_BROKE = (
     "Sending failed for a reason Wingman doesn't recognise, so it can't tell whether the message "
     "was sent. The details are in the server log; check with the lead before sending it again."
 )
-NOTIFY_TITLE = "Wingman: a reply needs you"
 
 
 @dataclass
@@ -140,6 +140,8 @@ def process_due(
     claim time (`clock()`, never earlier than `now`), so a long pass can't leave a lead with a
     claim that has already expired.
     """
+    _apply_waiting_reports(session, now, knowledge, notifier, base_url)
+
     due_ids = session.scalars(
         select(Lead.id).where(Lead.draft_due_at <= now).order_by(Lead.draft_due_at, Lead.id)
     ).all()
@@ -158,6 +160,20 @@ def process_due(
         if draft_id is not None:
             created.append(draft_id)
     return created
+
+
+def _apply_waiting_reports(
+    session: Session, now: datetime, k: Knowledge, notifier: Notifier, base_url: str
+) -> None:
+    """Delivery reports that arrived before their message was stored; see `core.delivery`."""
+    try:
+        failures = apply_waiting_reports(session, now=now, knowledge_version=k.version)
+        session.commit()
+    except Exception:
+        session.rollback()
+        log.exception("applying waiting delivery reports failed; retried next pass")
+        return
+    alert(notifier, base_url, failures)
 
 
 def _process_lead(
@@ -316,6 +332,8 @@ def _publish(
         log.info("draft %d for lead %d superseded during drafting", draft.id, lead.id)
         return draft, None
 
+    held = _held_failures(session, lead.id, covers)
+
     route = None
     if outcome is not None and outcome.result is not None:
         modes = {
@@ -351,11 +369,33 @@ def _publish(
             lead.resolved_up_to_message_id = covers
     if draft.status != "auto_sent":
         draft.status = "pending"
+    # A held "reply not delivered" draft for messages this draft answers is replaced by it, so
+    # the lead stays one pending draft. Its warning moves over unless this draft went out.
+    for old in held:
+        old.status = "superseded"
+        old.decided_at = now
+        if draft.status == "pending" and draft.send_error is None:
+            draft.send_error = old.send_error
 
     _finish(lead, work.due_at, now)
     session.commit()
     log.info("draft %d for lead %d: %s", draft.id, lead.id, draft.status)
     return draft, route
+
+
+def _held_failures(session: Session, lead_id: int, covers: int) -> list[Draft]:
+    """Pending drafts held only because a reply wasn't delivered, for messages up to `covers`.
+    Read under the lead's lock, which `needs_answer_again` takes too."""
+    return list(
+        session.scalars(
+            select(Draft).where(
+                Draft.lead_id == lead_id,
+                Draft.status == "pending",
+                Draft.needs_human_reason == NOT_DELIVERED,
+                Draft.covers_up_to_message_id <= covers,
+            )
+        )
+    )
 
 
 def _new_draft(

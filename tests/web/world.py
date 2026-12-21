@@ -19,7 +19,6 @@ from wingman_leads.core.worker import process_due
 from wingman_leads.db.base import Base, make_engine, make_session_factory
 from wingman_leads.db.models import CategorySetting, Draft, Message
 from wingman_leads.knowledge.holder import KnowledgeHolder
-from wingman_leads.notify.base import NullNotifier
 from wingman_leads.settings import Settings
 from wingman_leads.web.app import AppDeps, create_app
 
@@ -53,6 +52,24 @@ class RecordingChannel(SimulatorChannel):
             raise ChannelError(self.fail_with)
         self.sent.append((to, text))
         return super().send_text(to, text)
+
+
+class WhatsAppRecordingChannel(RecordingChannel):
+    """Like the Cloud API: returns `wamid`s and reports delivery later through the webhook."""
+
+    reports_delivery = True
+
+    def send_text(self, to: str, text: str) -> str:
+        super().send_text(to, text)
+        return f"wamid.out-{len(self.sent)}"
+
+
+class RecordingNotifier:
+    def __init__(self):
+        self.sent: list[tuple[str, str, str]] = []
+
+    def notify(self, title: str, body: str, url: str) -> None:
+        self.sent.append((title, body, url))
 
 
 class Clock:
@@ -92,7 +109,9 @@ class World:
         Base.metadata.create_all(engine)
         self.engine = engine
         self.factory = make_session_factory(engine)
-        self.channel = RecordingChannel()
+        self.channel = WhatsAppRecordingChannel() if whatsapp else RecordingChannel()
+        # What the app (not the worker) tells the owner, e.g. a reply that wasn't delivered.
+        self.notifier = RecordingNotifier()
         channels = {"simulator": self.channel}
         if whatsapp:
             # Replies to WhatsApp leads are recorded on the same channel.
@@ -115,7 +134,7 @@ class World:
             core=self.core,
             session_factory=self.factory,
             drafter=self.drafter,
-            notifier=NullNotifier(),
+            notifier=self.notifier,
             clock=self.clock,
         )
         self.client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
@@ -153,6 +172,10 @@ class World:
         """Run the worker past the debounce with the given drafter results."""
         self.queue_drafts(*results)
         self.clock.at += timedelta(seconds=DEBOUNCE + 1)
+        return self.worker_pass()
+
+    def worker_pass(self) -> list[int]:
+        """One worker pass at the current time; its alerts go to `self.notifier`."""
         with self.factory() as session:
             return process_due(
                 session,
@@ -160,7 +183,7 @@ class World:
                 knowledge=self.holder.current,
                 drafter=self.drafter,
                 core=self.core,
-                notifier=NullNotifier(),
+                notifier=self.notifier,
                 base_url="https://wingman.example.com",
                 clock=self.clock,
             )

@@ -10,6 +10,9 @@ import httpx
 
 from wingman_leads.notify.ntfy import NtfyNotifier
 
+# The title of every "something needs you" notification.
+NOTIFY_TITLE = "Wingman: a reply needs you"
+
 
 class Notifier(Protocol):
     def notify(self, title: str, body: str, url: str) -> None:

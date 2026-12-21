@@ -297,6 +297,10 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 }
 .bubble .body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble-meta { font-size: 0.75rem; color: var(--muted); }
+.delivery { margin-left: 0.25rem; letter-spacing: -0.15em; }
+.delivery-read { color: var(--primary); }
+.delivery-failed { color: var(--alert); font-weight: 700; letter-spacing: 0; }
+.delivery-error { display: block; margin-top: 0.25rem; font-size: 0.8rem; color: var(--alert); }
 .bubble-in { justify-self: start; border-top-left-radius: 4px; }
 .bubble-out { justify-self: end; background: var(--primary-soft); border-color: transparent; border-top-right-radius: 4px; }
 
