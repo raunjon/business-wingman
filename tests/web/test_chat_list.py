@@ -242,3 +242,27 @@ def test_only_chats_with_a_waiting_draft_show_a_wait(world):
     page = world.client.get("/").text
 
     assert 'class="waited"' not in page
+
+
+# ---------------------------------------------------------------- search
+
+
+def test_search_narrows_the_list_by_name_number_or_message(world):
+    asha = world.inbound("Is parking free?", lead="lead-1", name="Asha")
+    ben = world.inbound("Hello", lead="lead-2", name="Ben")
+
+    page = world.client.get("/?q=PARKING").text
+
+    assert 'role="search"' in page
+    assert 'value="PARKING"' in page
+    assert f'href="/leads/{asha}"' in page
+    assert f'href="/leads/{ben}"' not in page
+
+
+def test_a_search_with_no_match_says_so(world):
+    world.inbound(lead="lead-1", name="Asha")
+
+    page = world.client.get("/?q=zebra").text
+
+    assert "No chats match “zebra”" in page
+    assert "No chats yet" not in page

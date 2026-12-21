@@ -21,7 +21,7 @@ from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.core.priority import ROUTING_CODES, Priority, chat_priority
-from wingman_leads.core.views import ChatSummary, all_chats, lead_view
+from wingman_leads.core.views import ChatFilter, ChatSummary, all_chats, lead_view
 from wingman_leads.db.models import Draft, Lead
 from wingman_leads.knowledge.models import Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
@@ -57,9 +57,10 @@ _DELIVERY = {"sent": "Sent", "delivered": "Delivered", "read": "Read", "failed":
 
 
 @router.get("/")
-def queue(request: Request) -> Response:
-    """The chat list, with the most urgent waiting lead open beside it on wide screens."""
-    return _desk(request, None, mode="list", open_first=True)
+def queue(request: Request, q: str | None = None) -> Response:
+    """The chat list, with the most urgent waiting lead open beside it on wide screens. `q`
+    narrows the list to chats whose name, number or messages contain it (BW-45's search)."""
+    return _desk(request, None, mode="list", open_first=True, q=(q or "").strip() or None)
 
 
 @router.get("/leads/{lead_id}")
@@ -76,6 +77,7 @@ def _desk(
     composer_text: str | None = None,
     status_code: int = 200,
     open_first: bool = False,
+    q: str | None = None,
 ) -> Response:
     """The Desk: the chat list, one lead's conversation with its reply box, and the knowledge
     its draft used. `mode` says which pane a phone shows ("list" or "lead"). `composer_text`
@@ -86,7 +88,7 @@ def _desk(
     k = deps.holder.current
     zone = k.settings.zone
     with deps.session_factory() as session:
-        chats = all_chats(session)
+        chats = all_chats(session, filters=ChatFilter(q=q) if q else None)
         # Waiting chats by priority (BW-42): high is direction C's "Urgent" group. Within a
         # group, the lead who has waited longest first; everyone else newest activity first.
         waiting = sorted(
@@ -132,7 +134,9 @@ def _desk(
             }
         context = {
             "mode": mode,
-            "has_chats": bool(chats),
+            "has_chats": bool(chats) or q is not None,
+            "q": q,
+            "no_match": q is not None and not chats,
             "urgent_chats": [_chat_row(c, now, zone, selected_id, p) for c, p in urgent],
             "waiting_chats": [_chat_row(c, now, zone, selected_id, p) for c, p in waiting],
             "recent_chats": [_chat_row(c, now, zone, selected_id) for c in recent],

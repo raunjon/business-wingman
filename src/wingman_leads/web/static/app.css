@@ -382,6 +382,17 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .chat-marks { display: flex; justify-content: flex-end; gap: 0.3rem; }
 .chat-priority { grid-column: 2 / -1; min-width: 0; font-size: 0.8rem; }
 .group-urgent { color: var(--alert); }
+.chat-search { padding: 0.25rem 1.1rem 0.5rem; }
+.chat-search input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 0.9rem;
+  font: inherit;
+  color: var(--ink);
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
 .waited {
   padding: 0.05rem 0.45rem;
   border-radius: 6px;
