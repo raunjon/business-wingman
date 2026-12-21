@@ -22,6 +22,7 @@ DOMAIN=ranwinlabs.com
 NETWORK=rwlabs-staging_default
 TRAEFIK_CONTAINER=rwlabs-staging-traefik-1
 ENV_FILE=$PWD/.env                 # DASHBOARD_PASSWORD, SESSION_SECRET, DRAFTER, ... shared by every container
+MASTER_ENV_FILE=$PWD/master.env    # if present, read by master only, after .env: the WhatsApp number's secrets
 KNOWLEDGE_DIR=$PWD/knowledge       # if present, master reads it (read-only) instead of the image's eventco example
 APP_PORT=8000                      # `wingman serve` default
 HEALTH_PATH=/healthz
@@ -149,6 +150,7 @@ build_and_run() {
   local labels=("$@")
   local container image host volume
   local knowledge_mount=()
+  local env_files=(--env-file "$ENV_FILE")
   container=$(container_for "$key")
   image=$(image_for "$key")
   volume=$(volume_for "$key")
@@ -156,6 +158,10 @@ build_and_run() {
 
   [ -f "$source_dir/Dockerfile" ] || die "$source_dir has no Dockerfile; nothing to deploy."
   [ -f "$ENV_FILE" ] || die "Missing $ENV_FILE (copy deploy/preview.env.example there and fill it in)."
+  # Previews never get master's secrets: a PR's code must not hold the number's token.
+  if [ "$key" = "$STAGING_KEY" ] && [ -f "$MASTER_ENV_FILE" ]; then
+    env_files+=(--env-file "$MASTER_ENV_FILE")
+  fi
 
   echo "==> Building $image from $source_dir"
   run docker build "${labels[@]}" -t "$image" "$source_dir"
@@ -164,7 +170,7 @@ build_and_run() {
     knowledge_mount=(-v "$knowledge_dir:/app/knowledge:ro")
     echo "==> Checking $knowledge_dir"
     # With the .env, so a knowledge folder whose offerings come from an API can send OFFERINGS_API_TOKEN.
-    run docker run --rm --env-file "$ENV_FILE" "${knowledge_mount[@]}" "$image" wingman check /app/knowledge ||
+    run docker run --rm "${env_files[@]}" "${knowledge_mount[@]}" "$image" wingman check /app/knowledge ||
       die "wingman check failed on $knowledge_dir; $container was left as it was."
   fi
 
@@ -174,7 +180,7 @@ build_and_run() {
     run docker volume rm "$volume" >/dev/null 2>&1 || true
   fi
   run docker run -d --name "$container" --network "$NETWORK" --restart unless-stopped \
-    --env-file "$ENV_FILE" \
+    "${env_files[@]}" \
     -e "DATABASE_URL=sqlite:////data/wingman.db" \
     -e "PUBLIC_BASE_URL=https://$host" \
     -v "$volume:/data" \

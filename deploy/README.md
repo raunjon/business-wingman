@@ -17,6 +17,7 @@ server (fake drafter by default) and serve `wingman serve` on port 8000, with `/
 /var/www/docker/wingman/
 ├── preview.sh     copy of deploy/preview.sh
 ├── .env           from deploy/preview.env.example (chmod 600)
+├── master.env     optional: master's own secrets, e.g. the WhatsApp number (chmod 600; previews never read it)
 └── knowledge/     optional: the knowledge folder master runs on (never in this repo)
 ~/actions-runners/wingman/   self-hosted runner for raunjon/business-wingman, label wingman-staging
 ```
@@ -28,6 +29,21 @@ fails. To change it, replace the files and press **Reload** on the Settings page
 If its `settings.yaml` sets `offerings_url`, the offerings are fetched from that API (with `OFFERINGS_API_TOKEN`
 from `.env`) on start, on Reload and every five minutes, and the deploy check fetches them too; the last
 accepted copy is kept on master's data volume.
+
+**WhatsApp.** The staging number's settings go in `master.env`, never in `.env` (every preview reads `.env`,
+and a pull request's code must not hold the number's token) and never in this repo:
+
+```
+WHATSAPP_ACCESS_TOKEN=...
+WHATSAPP_PHONE_NUMBER_ID=...
+WHATSAPP_BUSINESS_ACCOUNT_ID=...
+WHATSAPP_APP_SECRET=...
+WHATSAPP_VERIFY_TOKEN=...
+```
+
+Meta's webhook is `https://wingman.ranwinlabs.com/webhooks/whatsapp`; the rest of the setup is the README's
+"Connect WhatsApp". After changing `master.env`, redeploy master (re-run the latest *Deploy staging* workflow) or
+run `./preview.sh staging <checkout>` on the server; `docker restart` keeps the old settings.
 
 ```
 cd /var/www/docker/wingman

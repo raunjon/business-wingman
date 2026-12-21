@@ -4,7 +4,7 @@
 
 Wingman is an open-source, self-hosted lead assistant for businesses that sell over WhatsApp. It drafts replies from your own knowledge files, cites the entry behind every fact, and checks every price, date and link before anything goes out. A person approves each reply until that kind of question has earned automatic sending.
 
-> Status: phase 1 of 6. The core assistant works end to end with a built-in simulator that plays the lead in your browser. Real WhatsApp comes in phase 2.
+> Status: phase 2 of 6: real WhatsApp. Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
 
 | Simulator: you play the lead | Lead page: the conversation, the draft and your choices |
 |---|---|
@@ -98,6 +98,38 @@ The endpoint returns a JSON list with the same fields as `offerings.yaml` (`id`,
 
 Wingman fetches the offerings on start, on **Reload** and every `OFFERINGS_REFRESH_SECONDS` (5 minutes by default), so a price change reaches the next draft without anyone pressing Reload. They are checked like the file (`wingman check` fetches them too), and the knowledge version includes them, so every draft records exactly which offerings it was checked against. If a fetch fails (no answer within 5 seconds, an answer other than 200, invalid JSON, or offerings that fail a check), the previous version stays live and the Settings page shows why. Each accepted answer is saved (`OFFERINGS_SAVED_COPY`), so Wingman also starts while your API is down; with neither the API nor a saved copy, `wingman serve` won't start. Having both `offerings_url` and `offerings.yaml` is an error. Leave `offerings_url` out (or blank) to keep using `offerings.yaml`.
 
+## Connect WhatsApp
+
+Wingman talks to WhatsApp through Meta's official Cloud API. You need a Meta (Facebook) account, a phone number that isn't already on the WhatsApp or WhatsApp Business app, and Wingman running at a public **HTTPS** address (Meta won't call plain HTTP or `localhost`). Start with Meta's free test number; adding your own number later changes only the phone number ID.
+
+Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsapp) can do steps 1 to 4 for you from Claude. Wingman itself never depends on it: at runtime it uses its own Cloud API client.
+
+1. **Create the app.** At [developers.facebook.com](https://developers.facebook.com/apps) create an app of type *Business*, connect it to your business portfolio and add the **WhatsApp** product. Meta gives you a test number.
+2. **Note the IDs.** On *WhatsApp > API Setup*, copy the **Phone number ID** and the **WhatsApp Business Account ID**. While you use the test number, add the phones you'll test from under *To*: a test number can only message numbers on that list.
+3. **Make a permanent token.** The token on *API Setup* expires after a day. In [Business settings](https://business.facebook.com/settings) > *Users > System users*, add a system user (role *Admin*), assign it your app and your WhatsApp account (full control), then **Generate new token** for the app with the permissions `whatsapp_business_messaging` and `whatsapp_business_management` and expiry *Never*. Copy it now; Meta shows it once.
+4. **Copy the app secret.** *App settings > Basic > App secret*. Wingman uses it to check that every webhook call really comes from Meta.
+5. **Fill in `.env`** and restart Wingman (`docker compose up -d`, or stop and start `wingman serve`):
+
+   ```
+   PUBLIC_BASE_URL=https://wingman.example.com
+   WHATSAPP_ACCESS_TOKEN=...        # the system user's token
+   WHATSAPP_PHONE_NUMBER_ID=...
+   WHATSAPP_BUSINESS_ACCOUNT_ID=...
+   WHATSAPP_APP_SECRET=...
+   WHATSAPP_VERIFY_TOKEN=...        # any long random value: openssl rand -hex 24
+   ```
+
+   Set all four of token, phone number ID, app secret and verify token, or none: with only some of them `wingman serve` stops and says which are missing.
+6. **Point Meta's webhook at Wingman.** On *WhatsApp > Configuration*, set the callback URL to `PUBLIC_BASE_URL` + `/webhooks/whatsapp` (for example `https://wingman.example.com/webhooks/whatsapp`) and the verify token to the same value as `WHATSAPP_VERIFY_TOKEN`, then **Verify and save**. Under *Webhook fields*, subscribe to **messages**.
+7. **Try it.** Send a message from a phone on your list to the test number. Within a few seconds the lead appears in Wingman with a draft; press **Send** and the reply reaches the phone, with ticks on the lead page as WhatsApp reports it delivered and read.
+
+**When nothing arrives:**
+
+- *Verify and save fails:* Wingman isn't reachable over public HTTPS at that URL, isn't running with the WhatsApp settings (the route exists only when all four are set), or the verify token differs. `curl https://wingman.example.com/healthz` should answer from outside your network.
+- *Verified, but messages don't show up:* the **messages** field isn't subscribed, or the app secret is wrong (Wingman logs `missing or wrong signature` and refuses the call). If you added your own number, make sure the app is subscribed to its WhatsApp account: `curl -X POST "https://graph.facebook.com/v23.0/<business-account-id>/subscribed_apps" -H "Authorization: Bearer <token>"`.
+- *Messages arrive but replies fail:* the lead page says why in a sentence. *Access token refused*: the token expired or lacks a permission (step 3). *Test number can only message numbers on its allowed list*: add the phone under *To* (step 2). *Reply window has closed*: the lead's last message is more than 24 hours old, so only an approved template can reach them.
+- *Logs:* Wingman never logs message text, phone numbers or secrets, so the log line tells you which check failed, not what was sent.
+
 ## Configuration
 
 All settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
@@ -127,7 +159,7 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 
 ## How it works
 
-1. A lead writes (in phase 1, through the simulator). Wingman waits until they stop typing, then drafts one reply to everything they said.
+1. A lead writes on WhatsApp (or through the simulator). Wingman waits until they stop typing, then drafts one reply to everything they said.
 2. Claude writes the draft from the knowledge folder, labels the question's categories and cites each entry it used.
 3. Checks run before you see it. Every price, date and link in the draft must match the entry it cites. A draft that fails a check, or touches a sensitive category, is marked as needing a person, with the reason.
 4. You decide in the dashboard. Each category starts in approval mode. Once you have sent enough of its drafts unedited, the Settings page offers to send that category's replies automatically. You can switch it back at any time.
@@ -137,7 +169,7 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 ## Coming next
 
 1. ~~**Core with the simulator.**~~ Done.
-2. **WhatsApp Cloud API**, a messaging API and webhooks for your own systems, sending by hand from the dashboard.
+2. **WhatsApp Cloud API**: ~~receiving, sending and delivery status~~ done. Still to come: a messaging API and webhooks for your own systems.
 3. **Setup agent:** reads your WhatsApp templates and proposes your conversion path and the templates you are missing.
 4. **Conversion path:** facts every lead must see, interest levels, a call list and briefs for hand-offs, conversion tracking.
 5. **Evals, metrics and learning** from what converted.
