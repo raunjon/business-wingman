@@ -21,6 +21,8 @@ from wingman_leads.web.auth import require_login
 router = APIRouter(dependencies=[Depends(require_login)])
 
 _NOT_TEXT = "Photo, voice note or file"
+# How each channel is named to the owner; `relay` leads come through the business's own system.
+_CHANNELS = {"whatsapp_cloud": "WhatsApp", "relay": "Your system"}
 
 STATUSES = {
     "open": "Open",
@@ -141,7 +143,7 @@ def _url(chosen: dict[str, str | None], *, without: str | None = None, page: int
 
 
 def _channel_label(channel: str) -> str:
-    return "WhatsApp" if channel == "whatsapp_cloud" else channel.capitalize()
+    return _CHANNELS.get(channel, channel.capitalize())
 
 
 def _row(chat: ChatSummary, zone) -> dict:

@@ -13,6 +13,7 @@ from sqlalchemy import select
 from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.assistant.schema import DraftResult
 from wingman_leads.channels.base import ChannelError
+from wingman_leads.channels.relay import RelayChannel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
 from wingman_leads.core.messaging import MessagingCore
@@ -40,6 +41,11 @@ WHATSAPP_SETTINGS = {
     "whatsapp_app_secret": WHATSAPP_APP_SECRET,
     "whatsapp_verify_token": WHATSAPP_VERIFY_TOKEN,
 }
+
+
+EVENTS_URL = "https://operator.example.com/wingman/events"
+EVENTS_SECRET = "events-secret-0123456789abcdef01234567"
+EVENTS_SETTINGS = {"events_url": EVENTS_URL, "events_secret": EVENTS_SECRET}
 
 
 class RecordingChannel(SimulatorChannel):
@@ -120,11 +126,15 @@ class World:
         simulator_enabled: bool = True,
         holder: KnowledgeHolder | None = None,
         whatsapp: bool = False,
+        api_key: str | None = None,
+        relay: RelayChannel | None = None,
+        events: bool = False,
     ):
         engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
         Base.metadata.create_all(engine)
         self.engine = engine
-        self.factory = make_session_factory(engine)
+        # With `events`, every change also writes its events (EVENTS_URL is set).
+        self.factory = make_session_factory(engine, events=events)
         self.channel = WhatsAppRecordingChannel() if whatsapp else RecordingChannel()
         # What the app (not the worker) tells the owner, e.g. a reply that wasn't delivered.
         self.notifier = RecordingNotifier()
@@ -132,6 +142,9 @@ class World:
         if whatsapp:
             # Replies to WhatsApp leads are recorded on the same channel.
             channels["whatsapp_cloud"] = self.channel
+        # Leads a business's own system passes in through the API. Unconfigured by default:
+        # replies to them are refused with a sentence.
+        channels["relay"] = relay if relay is not None else RelayChannel(None, None)
         self.core = MessagingCore(channels, lambda: DEBOUNCE)
         self.holder = holder if holder is not None else KnowledgeHolder(EVENTCO)
         self.clock = Clock(START)
@@ -142,6 +155,8 @@ class World:
             session_secret="test",
             simulator_enabled=simulator_enabled,
             _env_file=None,
+            wingman_api_key=api_key,
+            **(EVENTS_SETTINGS if events else {}),
             **(WHATSAPP_SETTINGS if whatsapp else {}),
         )
         deps = AppDeps(

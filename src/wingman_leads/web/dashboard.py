@@ -23,7 +23,7 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.checks.run import FactMark, check_reply, mark_facts
-from wingman_leads.core import actions
+from wingman_leads.core import actions, signals
 from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messages_after
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
@@ -251,6 +251,7 @@ def _reply_parts(
         "draft": card,
         "draft_view": draft_view,
         "facts": [_fact(c, k) for c in draft.citations] if draft else [],
+        "signals": [_signal(sig) for sig in signals.current(session, view.lead.id)],
         "info": _info(view, chat, k, now, k.settings.zone),
     }
 
@@ -912,6 +913,7 @@ def _bubble(m: Message, lead: Lead, zone: ZoneInfo) -> dict:
         "by_wingman": out and m.sender == "assistant",
         "media": m.kind != "text",
         "body": m.body if m.kind == "text" else _MEDIA,
+        "template": m.template,
         "time": m.created_at.astimezone(zone).strftime("%H:%M"),
         "delivery": m.delivery_status,
         "delivery_label": _DELIVERY.get(m.delivery_status or ""),
@@ -978,7 +980,7 @@ def _name(lead: Lead) -> str:
 
 
 def _who(sender: str) -> str:
-    names = {"lead": "Lead", "assistant": "Wingman", "owner": "You", "api": "API"}
+    names = {"lead": "Lead", "assistant": "Wingman", "owner": "You", "api": "Your system"}
     return names.get(sender, sender)
 
 
@@ -1004,3 +1006,25 @@ def _waiting(age: timedelta) -> str:
     if hours < 24:
         return f"{hours} h {minutes} min" if minutes else f"{hours} h"
     return f"{hours // 24} d {hours % 24} h"
+
+
+_SIGNAL_LABELS = {
+    "interested": "Interested",
+    "ready_to_book": "Ready to book",
+    "objection": "Objection",
+    "not_interested": "Not interested",
+    "asked_for_a_person": "Asked for a person",
+    "wants_a_call": "Wants a call",
+}
+
+
+def _signal(signal) -> dict:
+    label = _SIGNAL_LABELS.get(signal.type, signal.type)
+    if signal.objection:
+        label += f": {signal.objection}"
+    return {
+        "type": signal.type,
+        "label": label,
+        "strength": signal.strength,
+        "quote": signal.quote,
+    }

@@ -99,7 +99,7 @@ def test_request_uses_caching_fallbacks_effort_and_schema(k):
     assert call["output_config"]["effort"] == "medium"
     assert call["output_config"]["format"] == {
         "type": "json_schema",
-        "schema": DraftResult.model_json_schema(),
+        "schema": DraftResult.request_schema(),
     }
     [message] = call["messages"]
     assert message["role"] == "user"

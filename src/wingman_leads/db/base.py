@@ -83,5 +83,12 @@ def make_engine(url: str) -> Engine:
     return engine
 
 
-def make_session_factory(engine: Engine) -> sessionmaker[Session]:
-    return sessionmaker(engine, expire_on_commit=False)
+def make_session_factory(engine: Engine, *, events: bool = False) -> sessionmaker[Session]:
+    """Sessions for `engine`. With `events`, every commit also writes its events for the
+    business's own system (`core.events`)."""
+    factory = sessionmaker(engine, expire_on_commit=False)
+    if events:
+        from wingman_leads.core.events import watch  # the models import this module
+
+        watch(factory)
+    return factory

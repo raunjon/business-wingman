@@ -13,11 +13,12 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
+from wingman_leads.core.events import emit, message_data
 from wingman_leads.db.models import DeliveryReport, Draft, Lead, Message
 from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
 
@@ -89,9 +90,21 @@ def record_status(
         )
         if changed.rowcount == 1:
             session.expire_all()
-            if status != "failed":
-                return None
-            return session.scalars(select(Message).where(*same_message)).one()
+            message = session.scalars(select(Message).where(*same_message)).one()
+            emit(
+                session,
+                "message.status_changed",
+                message.lead,
+                {
+                    "message": message_data(message),
+                    "status": status,
+                    "error_code": error_code,
+                    "error": message.delivery_error,
+                    "at": at.isoformat(),
+                },
+                at,
+            )
+            return message if status == "failed" else None
         if session.scalar(select(exists().where(*same_message))):
             continue
         session.add(
@@ -199,12 +212,17 @@ def needs_answer_again(
         .execution_options(synchronize_session=False)
     )
     session.refresh(lead)
+    # Later by send time, not by id: the business's system may record an older reply after
+    # this one (`record_outbound`). The id only breaks a tie between equal times.
     answered_since = session.scalar(
         select(
             exists().where(
                 Message.lead_id == lead.id,
                 Message.direction == "out",
-                Message.id > message.id,
+                or_(
+                    Message.created_at > message.created_at,
+                    and_(Message.created_at == message.created_at, Message.id > message.id),
+                ),
                 or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
             )
         )

@@ -25,6 +25,7 @@
     {% else %}
     <li class="msg msg-{{ item.direction }}{% if item.tail %} tail{% endif %}{% if item.media %} media{% endif %}" id="m-{{ item.id }}" data-direction="{{ item.direction }}">
       {%- if item.by_wingman %}<span class="by" aria-hidden="true">Sent by Wingman</span>{% endif -%}
+      {%- if item.template %}<span class="by">Template {{ item.template }}</span>{% endif -%}
       <span class="body"><span class="visually-hidden">{{ item.who }}, {{ item.time }}: </span>{{ item.body }}</span>
       {{ meta(item) }}
       {{- delivery_error(item) }}

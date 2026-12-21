@@ -2,7 +2,8 @@
 
 Pages are server-rendered with Jinja; htmx (vendored in ``static/``) adds partial
 updates where a page needs them. Every route except ``/healthz``, ``/login``,
-``/static`` and Meta's ``/webhooks/whatsapp`` needs a logged-in session.
+``/static``, Meta's ``/webhooks/whatsapp`` and the messaging API (``/api/``, which needs
+``WINGMAN_API_KEY`` instead) needs a logged-in session.
 """
 
 import hashlib
@@ -25,9 +26,11 @@ from starlette.middleware.sessions import SessionMiddleware
 from wingman_leads.assistant.drafter import ClaudeDrafter, Drafter, FakeDrafter
 from wingman_leads.assistant.models import DraftingChoice
 from wingman_leads.channels.base import Channel
+from wingman_leads.channels.relay import RelayChannel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
 from wingman_leads.core.drafting import current_choice
+from wingman_leads.core.event_sender import EventSender, EventThread
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
@@ -38,6 +41,7 @@ from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import Settings
 from wingman_leads.web import (
+    api,
     auth,
     dashboard,
     knowledge_page,
@@ -72,7 +76,9 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
     """Everything a running Wingman needs, from its settings. Loading the knowledge raises
     ``KnowledgeError`` if the folder has problems; pass an already loaded ``holder`` to skip."""
     holder = holder if holder is not None else make_holder(settings)
-    session_factory = make_session_factory(make_engine(settings.database_url))
+    session_factory = make_session_factory(
+        make_engine(settings.database_url), events=settings.events_configured
+    )
     if settings.drafter == "fake":
         drafter: Drafter = FakeDrafter([])
     else:
@@ -97,8 +103,18 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
 
 
 def make_channels(settings: Settings) -> dict[str, Channel]:
-    """The simulator always; the WhatsApp Cloud API when its token and phone number id are set."""
-    channels: dict[str, Channel] = {"simulator": SimulatorChannel()}
+    """The simulator and the relay (leads passed in through the messaging API) always; the
+    WhatsApp Cloud API when its token and phone number id are set."""
+    relay = (
+        RelayChannel(
+            settings.relay_send_url,
+            settings.relay_secret.get_secret_value(),
+            client=httpx.Client(),
+        )
+        if settings.relay_configured
+        else RelayChannel(None, None)
+    )
+    channels: dict[str, Channel] = {"simulator": SimulatorChannel(), "relay": relay}
     if settings.whatsapp_configured:
         channels["whatsapp_cloud"] = WhatsAppCloudChannel(
             settings.whatsapp_access_token.get_secret_value(),
@@ -135,7 +151,19 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        worker = refresher = None
+        worker = refresher = sender = None
+        if start_worker and deps.settings.events_configured:
+            sender = EventThread(
+                EventSender(
+                    deps.settings.events_url,
+                    deps.settings.events_secret.get_secret_value(),
+                    client=httpx.Client(),
+                ),
+                deps.session_factory,
+                deps.clock,
+                deps.settings.events_interval_seconds,
+            )
+            sender.start()
         if start_worker:
             worker = WorkerThread(deps, interval=deps.settings.worker_interval_seconds)
             worker.start()
@@ -146,6 +174,8 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
         try:
             yield
         finally:
+            if sender is not None:
+                sender.stop()
             if refresher is not None:
                 refresher.stop()
             if worker is not None:
@@ -186,6 +216,9 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     # Meta's webhook: public (Meta has no session), and only there when WhatsApp is set up.
     if deps.settings.whatsapp_configured:
         app.include_router(webhooks.router)
+    # The messaging API for a business's own system: only with a key, and never behind a login.
+    if deps.settings.wingman_api_key is not None:
+        api.install(app, deps.settings.wingman_api_key.get_secret_value())
     # Switched off, the simulator's routes don't exist at all (404), not just hidden.
     if deps.settings.simulator_enabled:
         app.include_router(simulator.router)

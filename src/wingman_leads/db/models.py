@@ -24,6 +24,7 @@ DraftStatus = Literal[
     "expired",
 ]
 CategoryMode = Literal["approval", "auto"]
+EventStatus = Literal["pending", "delivered", "dead"]
 # How far an outbound message got, as the channel reports it. Only moves forward, except that
 # `failed` always wins.
 DeliveryStatus = Literal["sent", "delivered", "read", "failed"]
@@ -82,6 +83,8 @@ class Message(Base):
     kind: Mapped[MessageKind] = mapped_column(_choice(MessageKind, "kind"))
     body: Mapped[str | None] = mapped_column(Text)
     sender: Mapped[Sender] = mapped_column(_choice(Sender, "sender"))
+    # A template the business's own system sent (`body` is its rendered text); None otherwise.
+    template: Mapped[str | None] = mapped_column(String(255))
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
     source: Mapped[str] = mapped_column(String(32), default="live")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -190,3 +193,47 @@ class ReplyWaitSetting(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     seconds: Mapped[int]
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class Event(Base):
+    """One event for the business's own system (EVENTS_URL), written in the transaction that made
+    the change and delivered later, in order per lead. `payload` is exactly the JSON posted."""
+
+    __tablename__ = "events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Unique per event, so the receiver can drop a repeat.
+    event_id: Mapped[str] = mapped_column(String(36), unique=True)
+    type: Mapped[str] = mapped_column(String(40))
+    lead_id: Mapped[int | None] = mapped_column(index=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    status: Mapped[EventStatus] = mapped_column(
+        _choice(EventStatus, "event_status"), default="pending", index=True
+    )
+    attempts: Mapped[int] = mapped_column(default=0)
+    # None: due now. Set after a failed attempt.
+    next_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    first_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    delivered_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Why the last attempt failed: an HTTP status or an error type, never a body.
+    last_error: Mapped[str | None] = mapped_column(String(200))
+
+
+class LeadSignal(Base):
+    """Something the drafter noticed about a lead, with the lead's own words (checked to be in
+    the message it names). Stored only when new or changed: the latest row of each type is the
+    lead's current view."""
+
+    __tablename__ = "lead_signals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    type: Mapped[str] = mapped_column(String(32))
+    strength: Mapped[str] = mapped_column(String(8))
+    objection: Mapped[str | None] = mapped_column(String(16))
+    quote: Mapped[str] = mapped_column(Text)
+    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id"))
+    draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

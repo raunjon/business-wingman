@@ -130,6 +130,122 @@ Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsa
 - *Messages arrive but replies fail:* the lead page says why in a sentence. *Access token refused*: the token expired or lacks a permission (step 3). *Test number can only message numbers on its allowed list*: add the phone under *To* (step 2). *Reply window has closed*: the lead's last message is more than 24 hours old, so only an approved template can reach them.
 - *Logs:* Wingman never logs message text, phone numbers or secrets, so the log line tells you which check failed, not what was sent.
 
+## Use Wingman from your own system
+
+If your business already runs its own system in front of its WhatsApp number (it receives Meta's webhook, sends through a provider, runs flows), Wingman can be the conversation layer behind it: your system passes leads' messages in, Wingman drafts, and you approve in Wingman's Desk.
+
+1. **Turn the API on.** Set a long random key in `.env` and restart Wingman:
+
+   ```
+   WINGMAN_API_KEY=...   # openssl rand -hex 32
+   ```
+
+   Every `/api/` call sends it as `Authorization: Bearer <key>`. Without a key the API is off and its routes answer 404. The key never opens the dashboard.
+2. **Pass in each message a lead sends** (repeats are safe: the same `external_message_id` is stored once and answers `"duplicate": true`):
+
+   ```bash
+   curl -X POST https://wingman.example.com/api/messages/inbound \
+     -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+     -d '{"external_lead_id": "919812345678", "external_message_id": "wamid.HBgM...",
+          "kind": "text", "body": "How much is the Saturday mixer?",
+          "sent_at": "2026-12-21T10:00:00+05:30", "display_name": "Asha"}'
+   # {"lead_id": 12, "message_id": 340, "duplicate": false}
+   ```
+
+   Anything that isn't text (a photo, a voice note) goes as `"kind": "other", "label": "image"`; a person answers it.
+3. **Tell Wingman about messages your system sent itself** (a template, a flow, a person replying in your own chat), so it never drafts an answer to something already answered. A waiting draft is closed as "replied", as if you had replied yourself:
+
+   ```bash
+   curl -X POST https://wingman.example.com/api/messages/outbound \
+     -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+     -d '{"external_lead_id": "919812345678", "external_message_id": "wamid.HBgN...",
+          "text": "Hi Asha! Tickets are ₹1500.", "template": "mixer_offer",
+          "sent_at": "2026-12-21T10:02:00+05:30"}'
+   ```
+
+The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing or wrong key, `409` when a message id is already used for another lead, and `422` for an invalid body.
+
+4. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Set both, then restart:
+
+   ```
+   RELAY_SEND_URL=https://your-system.example.com/wingman/send
+   RELAY_SECRET=...   # openssl rand -hex 32; your system checks signatures with it
+   ```
+
+   Each reply arrives as one `POST`:
+
+   ```
+   X-Wingman-Timestamp: 1766300000
+   X-Wingman-Signature-256: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>" with RELAY_SECRET>
+   Idempotency-Key: 3f9c…
+
+   {"lead": {"external_id": "919812345678", "wingman_id": 12}, "text": "The mixer is ₹1500.",
+    "draft_id": 87, "idempotency_key": "3f9c…"}
+   ```
+
+   Answer `2xx` with `{"message_id": "<your id for it, e.g. Meta's wamid>"}` once you've accepted it. Any other answer, no `message_id`, or no answer within 10 seconds means not sent: the owner sees why in the reply box, and an automatic reply goes to the owner's queue instead. Wingman never retries by itself. If the owner sends the same reply again (same lead, same text, nothing new from the lead), it carries the **same** idempotency key, so treat a key you've already accepted as a repeat and answer the same `message_id` without sending twice.
+
+   Check every call before trusting it, and refuse old ones (a replay):
+
+   ```python
+   import hashlib, hmac, time
+
+
+   def from_wingman(secret: str, body: bytes, timestamp: str, signature: str) -> bool:
+       if abs(time.time() - int(timestamp)) > 300:
+           return False
+       expected = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256)
+       return hmac.compare_digest("sha256=" + expected.hexdigest(), signature)
+   ```
+
+5. **Report how far each reply got.** As your provider tells you, post `sent`, `delivered`, `read` or `failed` to Wingman, by your id (`?by=external_id`) or Wingman's message id:
+
+   ```bash
+   curl -X POST "https://wingman.example.com/api/messages/wamid.HBgO.../status?by=external_id" \
+     -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+     -d '{"status": "failed", "error_code": 131026, "error": "Message undeliverable"}'
+   ```
+
+   Statuses only move forward, and the lead page shows the ticks. A failure puts the lead back in your waiting list and sends one alert; pass Meta's error code when you have it, so the owner sees what it means. Without `RELAY_SEND_URL`, a reply to a lead your system passed in is refused with a note to answer from your own system.
+
+### Events: what happens in Wingman, posted to your system
+
+Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 characters) and Wingman posts each of these as it happens, whatever channel the lead is on:
+
+| Event | When | `data` |
+|---|---|---|
+| `lead.created` | A lead Wingman hadn't seen before | empty |
+| `message.received` | A lead's message is stored | `message` |
+| `message.sent` | A reply is stored: sent by Wingman (`sender` `assistant`), the owner (`owner`) or reported by your system (`api`) | `message`, with `draft_id` |
+| `message.status_changed` | A reply's delivery status moves forward | `message`, `status`, `error_code`, `error`, `at` |
+| `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
+| `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text` |
+| `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `objection`, `quote` (the lead's own words), `message_id`; `previous` |
+
+Each is one JSON POST:
+
+```json
+{
+  "id": "6f1c0b9e-...",
+  "type": "message.received",
+  "created_at": "2026-12-21T10:00:00+00:00",
+  "lead": {"id": 7, "channel": "relay", "external_id": "lead-42", "display_name": "Asha", "source": null},
+  "data": {"message": {"id": 31, "external_id": "msg-9", "direction": "in", "sender": "lead", "text": "Is Saturday free?", "...": "..."}}
+}
+```
+
+with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
+
+### Insights: what Wingman notices about each lead
+
+With each draft, Wingman reports what the lead's messages show about where they are: `interested`, `ready_to_book` (asks how to pay or wants to reserve), `objection` (`price`, `timing`, `safety` or `other`), `not_interested`, `asked_for_a_person` or `wants_a_call`, each `weak` or `clear`, with the lead's own words as the quote. A quote that isn't in the lead's messages is dropped, as a price that isn't in the knowledge fails the checks. The Desk shows the lead's latest signal of each type beside the conversation, and each new or changed signal is sent as a `lead.insight` event, so your system can act on it: for example a flow that waits for `ready_to_book` and then sends the payment link. Wingman itself takes no step on a signal.
+
+To check signals against the real model (costs a few cents; needs Claude credentials):
+
+```bash
+uv run python scripts/eval_signals.py
+```
+
 ## Configuration
 
 All settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
@@ -146,6 +262,10 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `DRAFTER` | `claude` | `claude`, or `fake` to run without an API key. |
 | `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
+| `WINGMAN_API_KEY` | | Turns on the messaging API for your own system (at least 32 characters). Unset, the API is off. |
+| `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. |
+| `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts waiting and decided) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. |
+| `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
 | `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |

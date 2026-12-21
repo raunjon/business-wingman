@@ -26,6 +26,12 @@ def isolated_env(monkeypatch, tmp_path):
         "WHATSAPP_GRAPH_VERSION",
         "WHATSAPP_APP_SECRET",
         "WHATSAPP_VERIFY_TOKEN",
+        "WINGMAN_API_KEY",
+        "RELAY_SEND_URL",
+        "RELAY_SECRET",
+        "EVENTS_URL",
+        "EVENTS_SECRET",
+        "EVENTS_INTERVAL_SECONDS",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -211,3 +217,99 @@ def test_whatsapp_graph_version_must_look_like_one(required, monkeypatch, versio
 
     with pytest.raises(ValidationError):
         get_settings()
+
+
+def test_api_key_unset_or_blank_means_no_api(required, monkeypatch):
+    assert get_settings().wingman_api_key is None
+    monkeypatch.setenv("WINGMAN_API_KEY", "   ")
+    assert get_settings().wingman_api_key is None
+
+
+def test_api_key_is_read(required, monkeypatch):
+    monkeypatch.setenv("WINGMAN_API_KEY", "k" * 32)
+    assert get_settings().wingman_api_key.get_secret_value() == "k" * 32
+
+
+def test_a_short_api_key_is_refused_without_repeating_it(required, monkeypatch):
+    monkeypatch.setenv("WINGMAN_API_KEY", "short-key-1234")
+
+    with pytest.raises(ValidationError) as caught:
+        get_settings()
+
+    assert "WINGMAN_API_KEY" in str(caught.value)
+    assert "short-key-1234" not in str(caught.value)
+
+
+def test_relay_unset_means_no_relay(required):
+    settings = get_settings()
+    assert not settings.relay_configured
+
+
+def test_relay_configured(required, monkeypatch):
+    monkeypatch.setenv("RELAY_SEND_URL", "https://operator.example.com/send")
+    monkeypatch.setenv("RELAY_SECRET", "s" * 32)
+
+    settings = get_settings()
+
+    assert settings.relay_configured
+    assert settings.relay_secret.get_secret_value() == "s" * 32
+
+
+@pytest.mark.parametrize(
+    ("env", "named"),
+    [
+        ({"RELAY_SEND_URL": "https://operator.example.com/send"}, "RELAY_SECRET"),
+        ({"RELAY_SECRET": "s" * 32}, "RELAY_SEND_URL"),
+        ({"RELAY_SEND_URL": "ftp://x", "RELAY_SECRET": "s" * 32}, "RELAY_SEND_URL"),
+        (
+            {"RELAY_SEND_URL": "https://x.example.com", "RELAY_SECRET": "short-secret"},
+            "RELAY_SECRET",
+        ),
+    ],
+)
+def test_half_or_bad_relay_configuration_is_refused(required, monkeypatch, env, named):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError) as caught:
+        get_settings()
+
+    assert named in str(caught.value)
+    assert "short-secret" not in str(caught.value)
+
+
+def test_events_unset_means_off(required):
+    assert not get_settings().events_configured
+
+
+def test_events_configured(required, monkeypatch):
+    monkeypatch.setenv("EVENTS_URL", "https://operator.example.com/events")
+    monkeypatch.setenv("EVENTS_SECRET", "e" * 32)
+
+    settings = get_settings()
+
+    assert settings.events_configured
+    assert settings.events_interval_seconds == 5.0
+
+
+@pytest.mark.parametrize(
+    ("env", "named"),
+    [
+        ({"EVENTS_URL": "https://operator.example.com/events"}, "EVENTS_SECRET"),
+        ({"EVENTS_SECRET": "e" * 32}, "EVENTS_URL"),
+        ({"EVENTS_URL": "ftp://x", "EVENTS_SECRET": "e" * 32}, "EVENTS_URL"),
+        (
+            {"EVENTS_URL": "https://x.example.com", "EVENTS_SECRET": "short-secret"},
+            "EVENTS_SECRET",
+        ),
+    ],
+)
+def test_half_or_bad_events_configuration_is_refused(required, monkeypatch, env, named):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError) as caught:
+        get_settings()
+
+    assert named in str(caught.value)
+    assert "short-secret" not in str(caught.value)

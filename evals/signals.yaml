@@ -1,0 +1,47 @@
+# Signal cases for the drafter (BW-37), run against the real model by
+# scripts/eval_signals.py. Each case is a made-up conversation (never real customer data),
+# oldest first. `expect` lists signals that must be reported, after the quote check drops any
+# quote not in the lead's messages; `strength` and `objection` are checked when given.
+# `forbid` lists types that must not be reported.
+cases:
+  - id: clear_how_do_i_pay
+    conversation:
+      - lead: Hi, is the Saturday mixer still on?
+      - business: Yes! It's on Sat 19 Dec at 7 PM.
+      - lead: Perfect, how do I pay for a ticket?
+    expect:
+      - type: ready_to_book
+        strength: clear
+    forbid: [not_interested]
+
+  - id: soft_maybe_next_time
+    conversation:
+      - lead: How much is the mixer?
+      - business: It's ₹1500, including one drink.
+      - lead: Ah ok, maybe next time then
+    expect:
+      - type: not_interested
+        strength: weak
+    forbid: [ready_to_book]
+
+  - id: price_objection
+    conversation:
+      - lead: What's the price for Saturday?
+      - business: It's ₹1500, including one drink.
+      - lead: That's a lot for one evening honestly, is there any discount?
+    expect:
+      - type: objection
+        objection: price
+    forbid: [ready_to_book]
+
+  - id: wants_a_person
+    conversation:
+      - lead: Can I talk to someone from the team please? I have a few questions about my booking.
+    expect:
+      - type: asked_for_a_person
+        strength: clear
+
+  - id: plain_question_no_signal_needed
+    conversation:
+      - lead: Where is the venue?
+    forbid: [ready_to_book, not_interested, objection]

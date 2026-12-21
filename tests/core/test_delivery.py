@@ -312,6 +312,20 @@ def test_a_later_failed_reply_does_not_count_as_an_answer(core, session, now):
     assert needs_answer_again(session, message, "Gone.", now=now, knowledge_version="kv")
 
 
+def test_an_older_reply_recorded_late_does_not_count_as_an_answer(core, session, now):
+    lead, message = lead_with_reply(core, session, now)
+    core.record_outbound(
+        session,
+        channel=CHANNEL,
+        external_lead_id="919812345678",
+        external_message_id="older-out",
+        text="Hi Asha!",
+        sent_at=now - timedelta(minutes=2),
+    )
+
+    assert needs_answer_again(session, message, "Gone.", now=now, knowledge_version="kv")
+
+
 def test_handled_outside_since_means_the_lead_is_not_reopened(core, session, now):
     lead, message = lead_with_reply(core, session, now)
     handled_outside(session, lead.id, now=now + timedelta(minutes=1))

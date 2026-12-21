@@ -6,20 +6,28 @@ message supersedes any draft still waiting for the owner, so an outdated reply c
 
 Every outbound message goes through `send_text`, which refuses free text outside the 24-hour
 window after the lead's last message. Nothing else may call a channel's `send_text`.
+
+A business's own system can also send to its leads without Wingman (a template, a flow, a person
+in its own chat). `record_outbound` stores such a message on the lead and treats it like the
+owner replying, so Wingman never drafts an answer to something already answered.
 """
 
+import hashlib
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from wingman_leads.channels.base import Channel
+from wingman_leads.channels.base import Channel, ChannelError, SendContext
 from wingman_leads.core.reply_wait import stored_seconds
 from wingman_leads.db.models import Draft, Lead, Message
+
+log = logging.getLogger(__name__)
 
 # Free text may only be sent this long after the lead's last message; after that, only templates.
 REPLY_WINDOW = timedelta(hours=24)
@@ -27,8 +35,10 @@ REPLY_WINDOW = timedelta(hours=24)
 
 @dataclass(frozen=True)
 class InboundResult:
+    """A message stored (or found already stored, `duplicate`): its lead and its own id."""
+
     lead_id: int
-    message_id: int | None
+    message_id: int
     duplicate: bool
 
 
@@ -82,13 +92,9 @@ class MessagingCore:
         # draft for it, take turns, so the duplicate check below can't race.
         lead = self._lock_or_create_lead(session, channel, external_lead_id, display_name, source)
 
-        existing = session.scalar(
-            select(Message.id).where(
-                Message.channel == channel, Message.external_id == external_message_id
-            )
-        )
+        existing = _stored(session, channel, external_message_id)
         if existing is not None:
-            return InboundResult(lead_id=lead.id, message_id=None, duplicate=True)
+            return existing
 
         message = Message(
             lead_id=lead.id,
@@ -108,13 +114,20 @@ class MessagingCore:
             lead.last_inbound_at = received_at
             if display_name:
                 lead.display_name = display_name
-        # The owner's choice on the Settings page, else settings.yaml's debounce_seconds.
-        wait = stored_seconds(session)
-        if wait is None:
-            wait = self._debounce_seconds()
-        due = received_at + timedelta(seconds=wait)
-        if lead.draft_due_at is None or due > lead.draft_due_at:
-            lead.draft_due_at = due
+        session.flush()
+        if _answered_already(session, lead, message):
+            # Delivered late, after the business's system reported a reply sent after it, to a
+            # chat with nothing else open: already answered, so nothing is drafted.
+            lead.resolved_up_to_message_id = message.id
+            lead.draft_due_at = None
+        else:
+            # The owner's choice on the Settings page, else settings.yaml's debounce_seconds.
+            wait = stored_seconds(session)
+            if wait is None:
+                wait = self._debounce_seconds()
+            due = received_at + timedelta(seconds=wait)
+            if lead.draft_due_at is None or due > lead.draft_due_at:
+                lead.draft_due_at = due
 
         pending = session.scalars(
             select(Draft).where(Draft.lead_id == lead.id, Draft.status == "pending")
@@ -122,6 +135,99 @@ class MessagingCore:
         for draft in pending:
             draft.status = "superseded"
             draft.decided_at = received_at
+        session.flush()
+        return InboundResult(lead_id=lead.id, message_id=message.id, duplicate=False)
+
+    def record_outbound(
+        self,
+        session: Session,
+        *,
+        channel: str,
+        external_lead_id: str,
+        external_message_id: str,
+        text: str,
+        sent_at: datetime,
+        template: str | None = None,
+        display_name: str | None = None,
+        source: str = "live",
+    ) -> InboundResult:
+        """Store a message the business's own system sent to a lead itself. Flushes; the caller
+        commits.
+
+        It counts as the owner replying to everything the lead wrote up to `sent_at`: a waiting
+        draft becomes `replied_by_owner`, those messages count as answered, and a draft not yet
+        written is cancelled unless the lead wrote again after it. It never opens or extends the
+        24-hour window, and nothing is sent. A message whose `(channel, external_message_id)`
+        is already stored changes nothing. An unknown lead is created, with no draft scheduled.
+        """
+        if channel not in self.channels:
+            raise ValueError(f"unknown channel '{channel}'")
+        if not text.strip():
+            raise ValueError("an outbound message needs its text")
+
+        lead = self._lock_or_create_lead(session, channel, external_lead_id, display_name, source)
+        existing = _stored(session, channel, external_message_id)
+        if existing is not None:
+            return existing
+        if display_name and not lead.display_name:
+            lead.display_name = display_name
+
+        message = Message(
+            lead_id=lead.id,
+            channel=channel,
+            external_id=external_message_id,
+            direction="out",
+            kind="text",
+            body=text,
+            template=template,
+            sender="api",
+            source=lead.source,
+            created_at=sent_at,
+        )
+        session.add(message)
+
+        # The watermark goes by message id ("every inbound id up to here is answered"), but ids
+        # follow arrival, not sending: a message sent after this one can have arrived first, with
+        # a lower id. So stop just below the first unanswered message the lead sent after this
+        # one (one already answered, below the watermark, needs nothing and blocks nothing).
+        watermark = lead.resolved_up_to_message_id
+        first_after = session.scalar(
+            select(func.min(Message.id)).where(
+                Message.lead_id == lead.id,
+                Message.direction == "in",
+                Message.created_at > sent_at,
+                *([Message.id > watermark] if watermark is not None else []),
+            )
+        )
+        answered = session.scalar(
+            select(func.max(Message.id)).where(
+                Message.lead_id == lead.id,
+                Message.direction == "in",
+                Message.created_at <= sent_at,
+                *([Message.id < first_after] if first_after is not None else []),
+            )
+        )
+        # A pending draft covers the lead's newest message; if that came after this one, the
+        # draft answers something the system didn't, so it stays. One that covers no message at
+        # all (a "not delivered" draft for a lead who never wrote) is replaced by this reply.
+        pending = session.scalars(
+            select(Draft).where(
+                Draft.lead_id == lead.id,
+                Draft.status == "pending",
+                Draft.covers_up_to_message_id <= (answered or 0),
+            )
+        )
+        for draft in pending:
+            draft.status = "replied_by_owner"
+            draft.decided_at = sent_at
+        if answered is not None and (
+            lead.resolved_up_to_message_id is None or answered > lead.resolved_up_to_message_id
+        ):
+            lead.resolved_up_to_message_id = answered
+        if first_after is None:
+            # Cancels a scheduled draft; a worker drafting right now sees the watermark and
+            # discards what it wrote.
+            lead.draft_due_at = None
         session.flush()
         return InboundResult(lead_id=lead.id, message_id=message.id, duplicate=False)
 
@@ -158,7 +264,33 @@ class MessagingCore:
         if channel is None:
             raise ValueError(f"unknown channel '{lead.channel}'")
 
-        external_id = channel.send_text(lead.external_id, text)
+        if getattr(channel, "wants_context", False):
+            context = SendContext(
+                lead_id=lead.id,
+                draft_id=draft_id,
+                idempotency_key=_idempotency_key(session, lead.id, draft_id, text),
+            )
+            external_id = channel.send_text(lead.external_id, text, context=context)
+        else:
+            external_id = channel.send_text(lead.external_id, text)
+
+        # A channel that honours an idempotency key answers a repeat with the id it gave the
+        # first time: that reply is already stored, so this send changes nothing.
+        already = session.execute(
+            select(Message.id, Message.lead_id, Message.direction, Message.delivery_status).where(
+                Message.channel == lead.channel, Message.external_id == external_id
+            )
+        ).first()
+        if already is not None:
+            if already.lead_id != lead.id or already.direction != "out":
+                log.warning("%s answered a message id already used elsewhere", lead.channel)
+                raise ChannelError("relay_unclear" if lead.channel == "relay" else "unclear")
+            if already.delivery_status == "failed":
+                # The system answered with a reply it already reported failed: nothing new went
+                # out, so this is no success (the lead stays waiting).
+                log.warning("%s answered a reply already reported failed", lead.channel)
+                raise ChannelError("relay_unclear" if lead.channel == "relay" else "unclear")
+            return already.id
         message = Message(
             lead_id=lead.id,
             channel=lead.channel,
@@ -219,3 +351,77 @@ class MessagingCore:
             # The session may hold an older copy of this lead; read the locked row afresh.
             .execution_options(populate_existing=True)
         )
+
+
+def _stored(session: Session, channel: str, external_message_id: str) -> InboundResult | None:
+    """The message already stored under this channel id, as a duplicate, or None."""
+    row = session.execute(
+        select(Message.id, Message.lead_id).where(
+            Message.channel == channel, Message.external_id == external_message_id
+        )
+    ).first()
+    if row is None:
+        return None
+    return InboundResult(lead_id=row.lead_id, message_id=row.id, duplicate=True)
+
+
+def _answered_already(session: Session, lead: Lead, message: Message) -> bool:
+    """Whether `message`, delivered late, was already answered: the business's system reported a
+    reply (`record_outbound`) sent at or after it that hasn't failed, and the chat was settled
+    when it arrived. Only the system's replies count: their sender saw the lead's messages first,
+    while Wingman's own were written without a message that hadn't arrived yet.
+
+    Settled is what the Desk shows as not waiting: no draft pending (a failed reply's lead waits
+    on one, `needs_answer_again`), none scheduled, and every earlier message of the lead at or
+    below the watermark. Resolving moves the watermark to this message, which has the highest
+    id, so it marks every message below it answered; in a settled chat they already are."""
+    if lead.draft_due_at is not None:
+        return False
+    if session.scalar(select(exists().where(Draft.lead_id == lead.id, Draft.status == "pending"))):
+        return False
+    if session.scalar(
+        select(
+            exists().where(
+                Message.lead_id == lead.id,
+                Message.direction == "in",
+                Message.id != message.id,
+                Message.id > func.coalesce(lead.resolved_up_to_message_id, 0),
+            )
+        )
+    ):
+        return False
+    # A reply reported failed never reached the lead, so it answers nothing.
+    return bool(
+        session.scalar(
+            select(
+                exists().where(
+                    Message.lead_id == lead.id,
+                    Message.direction == "out",
+                    Message.sender == "api",
+                    Message.created_at >= message.created_at,
+                    or_(Message.delivery_status.is_(None), Message.delivery_status != "failed"),
+                )
+            )
+        )
+    )
+
+
+def _idempotency_key(session: Session, lead_id: int, draft_id: int | None, text: str) -> str:
+    """The same for a retry of the same reply: same lead, same newest lead message (the reply
+    answers the same thing), same draft and same text. An edit or a new lead message changes it,
+    and so does a reply to this lead reported failed: sending again after a failure is a new
+    attempt, not a repeat of the one that failed."""
+    latest_inbound = session.scalar(
+        select(func.max(Message.id)).where(Message.lead_id == lead_id, Message.direction == "in")
+    )
+    failed = session.scalar(
+        select(func.count())
+        .select_from(Message)
+        .where(
+            Message.lead_id == lead_id,
+            Message.direction == "out",
+            Message.delivery_status == "failed",
+        )
+    )
+    seed = f"{lead_id}:{latest_inbound or 0}:{draft_id or ''}:{failed}:{text}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:40]

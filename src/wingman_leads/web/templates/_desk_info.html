@@ -18,6 +18,17 @@
     </dl>
   </section>
 
+  {% if lead.signals %}
+  <section class="signals">
+    <h3>What the lead said</h3>
+    <ul class="signal-list">
+      {% for s in lead.signals %}
+      <li class="signal small"><strong>{{ s.label }}</strong> <span class="muted">({{ s.strength }})</span> <q>{{ s.quote }}</q></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
   {% if lead.draft %}
   {% set draft = lead.draft %}
   <section>
