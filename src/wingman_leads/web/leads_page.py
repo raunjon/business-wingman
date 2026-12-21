@@ -9,9 +9,10 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
 from wingman_leads.core import priority
-from wingman_leads.core.categories import NOT_SORTED, tags
+from wingman_leads.core.categories import NOT_SORTED, OTHER_LABEL, tags
 from wingman_leads.core.priority import chat_priority
 from wingman_leads.core.views import PER_PAGE, ChatFilter, ChatSummary, all_chats, count_chats
+from wingman_leads.knowledge.check import RESERVED_CATEGORY
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web.auth import require_login
 
@@ -56,7 +57,7 @@ def leads(request: Request) -> Response:
     labels = {
         "status": STATUSES,
         "priority": PRIORITIES,
-        "category": {c.id: c.label for c in k.categories},
+        "category": _categories(k),
         "channel": {c: _channel_label(c) for c in channels},
     }
     context = {
@@ -86,7 +87,7 @@ def _chosen(params, k: Knowledge, channels: list[str]) -> dict[str, str | None]:
     known = {
         "status": STATUSES,
         "priority": PRIORITIES,
-        "category": {c.id for c in k.categories},
+        "category": _categories(k),
         "channel": channels,
     }
     chosen: dict[str, str | None] = {}
@@ -96,6 +97,11 @@ def _chosen(params, k: Knowledge, channels: list[str]) -> dict[str, str | None]:
     q = (params.get("q") or "").strip()
     chosen["q"] = q[:200] or None
     return chosen
+
+
+def _categories(k: Knowledge) -> dict[str, str]:
+    """The business's categories by name, then the drafter's own "other"."""
+    return {**{c.id: c.label for c in k.categories}, RESERVED_CATEGORY: OTHER_LABEL}
 
 
 def _page(value: str | None) -> int:

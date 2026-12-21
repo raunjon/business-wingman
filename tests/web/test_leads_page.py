@@ -128,6 +128,16 @@ def test_category_priority_and_channel_filters(world):
     ]
 
 
+def test_category_filter_takes_the_drafters_other(world):
+    lead = world.inbound("Do you sell hats?")
+    world.draft(result(categories=["other"], needs_human=True))
+
+    page = world.client.get("/leads?category=other").text
+
+    assert listed(page, lead) == [lead]
+    assert 'aria-label="Remove filter: Other"' in page
+
+
 def test_search(world):
     asha, ben, cara = _three_chats(world)
     assert listed(world.client.get("/leads?q=DOGS").text, asha, ben, cara) == [cara]
