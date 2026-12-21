@@ -113,3 +113,18 @@ def test_staging_itself_never_copies(server):
     out = server("staging", server.checkout)
 
     assert "copy-db" not in out
+
+
+def test_staging_checks_its_knowledge_read_only_and_runs_with_it_writable(server):
+    """The dashboard's editor saves into staging's knowledge folder (BW-58/59)."""
+    knowledge = server.folder / "knowledge"
+    knowledge.mkdir()
+
+    out = server("staging", server.checkout)
+
+    lines = out.splitlines()
+    check = next(line for line in lines if "wingman check" in line)
+    start = next(line for line in lines if "docker run -d --name wingman-wingman" in line)
+    assert f"-v {knowledge}:/app/knowledge:ro" in check
+    assert f"-v {knowledge}:/app/knowledge " in start
+    assert ":ro" not in start

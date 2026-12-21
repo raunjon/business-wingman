@@ -23,7 +23,8 @@ NETWORK=rwlabs-staging_default
 TRAEFIK_CONTAINER=rwlabs-staging-traefik-1
 ENV_FILE=$PWD/.env                 # DASHBOARD_PASSWORD, SESSION_SECRET, DRAFTER, ... shared by every container
 MASTER_ENV_FILE=$PWD/master.env    # if present, read by master only, after .env: the WhatsApp number's secrets
-KNOWLEDGE_DIR=$PWD/knowledge       # if present, master reads it (read-only) instead of the image's eventco example
+KNOWLEDGE_DIR=$PWD/knowledge       # if present, master uses it instead of the image's eventco example; the
+                                   # dashboard editor saves into it, so user 10001 must be able to write it
 APP_PORT=8000                      # `wingman serve` default
 HEALTH_PATH=/healthz
 STAGING_KEY=wingman
@@ -183,7 +184,7 @@ build_and_run() {
   shift 4
   local labels=("$@")
   local container image host volume
-  local knowledge_mount=()
+  local knowledge_mount=() check_mount=()
   local env_files=(--env-file "$ENV_FILE")
   container=$(container_for "$key")
   image=$(image_for "$key")
@@ -201,10 +202,12 @@ build_and_run() {
   run docker build "${labels[@]}" -t "$image" "$source_dir"
 
   if [ -n "$knowledge_dir" ]; then
-    knowledge_mount=(-v "$knowledge_dir:/app/knowledge:ro")
+    # Writable for the app: the dashboard's knowledge editor saves and restores into it (BW-58/59).
+    knowledge_mount=(-v "$knowledge_dir:/app/knowledge")
+    check_mount=(-v "$knowledge_dir:/app/knowledge:ro")
     echo "==> Checking $knowledge_dir"
     # With the .env, so a knowledge folder whose offerings come from an API can send OFFERINGS_API_TOKEN.
-    run docker run --rm "${env_files[@]}" "${knowledge_mount[@]}" "$image" wingman check /app/knowledge ||
+    run docker run --rm "${env_files[@]}" "${check_mount[@]}" "$image" wingman check /app/knowledge ||
       die "wingman check failed on $knowledge_dir; $container was left as it was."
   fi
 

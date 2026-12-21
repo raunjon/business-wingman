@@ -973,3 +973,32 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .numbers th[scope="row"] { text-align: left; font-weight: 500; color: var(--muted); }
 .numbers thead th { font-size: 0.8rem; color: var(--muted); text-align: right; }
 .numbers td { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Knowledge versions (BW-59) */
+.version-lookup { margin: 1rem 0; }
+.version-lookup label { display: block; font-weight: 600; margin-bottom: 0.25rem; }
+.version-lookup-row { display: flex; gap: 0.5rem; }
+.version-lookup-row input { flex: 1; min-width: 0; min-height: var(--tap); }
+.versions { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.5rem; }
+.version-row { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.6rem 0.85rem; }
+.version-live { border-color: var(--ok); }
+.version-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; min-height: var(--tap); font-weight: 700; }
+.version-how { color: var(--ink); font-weight: 600; }
+.version-meta { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; font-size: 0.85rem; overflow-wrap: anywhere; }
+.version-file { border-top: 1px solid var(--line); padding: 0.5rem 0; min-width: 0; }
+.badge-live { margin-top: 0; color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.version-file summary { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; min-height: var(--tap); cursor: pointer; }
+.diff {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  margin: 0.25rem 0;
+  padding: 0.5rem;
+  background: var(--canvas);
+  border-radius: 6px;
+  overflow-x: auto;
+  max-height: 60vh;
+}
+.diff-add { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.diff-del { color: var(--alert); background: var(--alert-soft); }
+.diff-hunk { color: var(--muted); }

@@ -37,6 +37,7 @@ from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft
 from wingman_leads.knowledge.holder import KnowledgeHolder, RefreshThread
 from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
+from wingman_leads.knowledge.versions import VersionLog
 from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import Settings
@@ -180,6 +181,9 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
                 refresher.stop()
             if worker is not None:
                 worker.stop()
+
+    # Each set of knowledge files that goes live is kept, so it can be seen and restored.
+    deps.holder.keep_versions(VersionLog(deps.session_factory))
 
     app = FastAPI(
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan

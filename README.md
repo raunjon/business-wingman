@@ -88,6 +88,8 @@ It lists every problem it finds, such as a price that isn't a number, a payment 
 
 You can still edit the files in the folder directly. After editing them on disk, press **Reload** on the Settings page. If the new files have errors, Wingman shows them and keeps using the previous version. `wingman serve` won't start on a folder with errors.
 
+Every set of files that goes live (at start, and from an editor save, a Reload or a restore) is kept in the database: **Versions** on the knowledge page lists the newest 50, with when and how each went live, the files it changed and its knowledge version id (the one each draft records, so you can look up what a draft was written from). Open one to compare its files with the live ones, and **Restore** to put them back: they are checked like an editor save and go live as a new version only if they pass. Offerings fetched from `offerings_url` aren't kept; a restore fetches them again.
+
 With docker compose the knowledge folder is mounted writable so the editor can save into it. The app runs as user id 10001: on Linux, let it write the folder (`sudo chown -R 10001 knowledge`), or saves are refused with "could not be written". Docker Desktop on macOS and Windows needs nothing.
 
 ### Offerings from your own system
