@@ -81,8 +81,8 @@ class MessageOut(BaseModel):
     id: int
     direction: Literal["in", "out"]
     sender: str | None
-    kind: str
-    text: str
+    kind: str = Field(description="`text`, or `other` for an image, a voice note and the like.")
+    text: str | None = Field(description="Null for a message with no text (e.g. an image).")
     template: str | None
     draft_id: int | None
     sent_at: datetime

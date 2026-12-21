@@ -169,6 +169,29 @@ def test_detail_shows_only_the_most_recent_messages_oldest_first(world):
     assert messages[0]["text"] == "message 6"
 
 
+def test_detail_shows_a_message_without_text(world):
+    world.inbound()
+    with world.factory() as session:
+        world.core.receive_inbound(
+            session,
+            channel="simulator",
+            external_lead_id="lead-1",
+            external_message_id="lead-1-photo",
+            kind="other",
+            body=None,
+            received_at=world.clock(),
+            display_name="Asha",
+        )
+        session.commit()
+    [draft_id] = world.draft(result())
+
+    response = get(world, f"/api/drafts/{draft_id}")
+
+    assert response.status_code == 200
+    last = response.json()["messages"][-1]
+    assert (last["kind"], last["text"]) == ("other", None)
+
+
 def test_unknown_draft_is_404(world):
     for response in (
         get(world, "/api/drafts/999"),
