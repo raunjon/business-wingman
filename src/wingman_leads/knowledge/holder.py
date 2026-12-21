@@ -56,6 +56,10 @@ OFFERINGS_FROM_API = (
 )
 
 
+class _ChangedOnDisk(Exception):
+    """The file was changed on disk while a dashboard save was being checked."""
+
+
 @dataclass(frozen=True)
 class ReloadResult:
     ok: bool
@@ -144,7 +148,7 @@ class KnowledgeHolder:
             )
             before = self._current.version
             result = self._try(
-                files, offerings_url(files), before_live=lambda: self._write(name, content)
+                files, offerings_url(files), before_live=lambda: self._write(name, content, opened)
             )
             if result.ok:
                 log.info(
@@ -155,16 +159,33 @@ class KnowledgeHolder:
     def _refused(self, errors: list[str]) -> ReloadResult:
         return ReloadResult(ok=False, version=self._current.version, errors=errors)
 
-    def _write(self, name: str, content: bytes) -> None:
+    def _write(self, name: str, content: bytes, opened: str) -> None:
         """Write through a temp file in the same folder and rename it over the file, so a reader
-        sees the old file or the new one, never half of one."""
+        sees the old file or the new one, never half of one.
+
+        The file keeps its permission bits (mkstemp's 0600 would hide it from host-side tools);
+        a new file gets 0644. The checks before this can take a while (an offerings fetch), and
+        the lock doesn't cover edits made directly on disk, so the opened version is checked
+        again just before the rename: raises `_ChangedOnDisk` if someone changed the file."""
+        path = self.folder / name
+        try:
+            mode = path.stat().st_mode & 0o777
+        except FileNotFoundError:
+            mode = 0o644
         fd, temp = tempfile.mkstemp(dir=self.folder, prefix=f".{name}.", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(content)
                 f.flush()
+                os.fchmod(f.fileno(), mode)
                 os.fsync(f.fileno())
-            os.replace(temp, self.folder / name)
+            try:
+                on_disk = path.read_bytes()
+            except FileNotFoundError:
+                on_disk = None
+            if file_version(on_disk) != opened:
+                raise _ChangedOnDisk
+            os.replace(temp, path)
         except BaseException:
             try:
                 os.unlink(temp)
@@ -207,6 +228,8 @@ class KnowledgeHolder:
         if before_live is not None:
             try:
                 before_live()
+            except _ChangedOnDisk:
+                return self._refused([CHANGED_SINCE_OPENED])
             except OSError as exc:
                 log.warning("knowledge file not written: %s", exc.strerror)
                 return self._refused([f"the file could not be written ({exc.strerror})"])

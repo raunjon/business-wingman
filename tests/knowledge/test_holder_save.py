@@ -159,3 +159,49 @@ def test_saving_settings_fetches_the_offerings(api_folder: Path, api: OfferingsA
 
     assert result.ok is True
     assert holder.current.offerings  # fetched again as part of the check
+
+
+def test_an_edit_on_disk_during_the_offerings_fetch_is_not_overwritten(
+    api_folder: Path, api: OfferingsApi, monkeypatch
+):
+    """The fetch runs between the first version check and the write; check again before it."""
+    holder = KnowledgeHolder(api_folder, api)
+    content, opened = _opened(api_folder, "settings.yaml")
+    someone_else = content.replace(b"EventCo", b"EventCo (edited on disk)", 1)
+    real_fetch = api.fetch
+
+    def fetch_while_someone_edits(url):
+        (api_folder / "settings.yaml").write_bytes(someone_else)
+        return real_fetch(url)
+
+    monkeypatch.setattr(api, "fetch", fetch_while_someone_edits)
+    live = holder.current
+
+    result = holder.save("settings.yaml", content.replace(b"EventCo", b"Mine", 1), opened)
+
+    assert result.ok is False
+    assert result.errors == [CHANGED_SINCE_OPENED]
+    assert holder.current is live
+    assert (api_folder / "settings.yaml").read_bytes() == someone_else
+    assert not [p for p in api_folder.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_a_save_keeps_the_files_permissions(folder: Path):
+    holder = KnowledgeHolder(folder)
+    (folder / "faqs.yaml").chmod(0o640)
+    content, opened = _opened(folder, "faqs.yaml")
+
+    assert holder.save("faqs.yaml", content.replace(b"limited", b"some", 1), opened).ok
+
+    assert (folder / "faqs.yaml").stat().st_mode & 0o777 == 0o640
+
+
+def test_a_new_file_is_readable_by_others(folder: Path):
+    """A saved file must stay readable to host-side tools, not get mkstemp's 0600."""
+    holder = KnowledgeHolder(folder)
+    content, opened = _opened(folder, "policies.md")
+    (folder / "policies.md").unlink()
+
+    assert holder.save("policies.md", content, file_version(None)).ok
+
+    assert (folder / "policies.md").stat().st_mode & 0o777 == 0o644
