@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ file }} · Wingman{% endblock %}
+{% block content %}
+<p><a href="/knowledge" class="back">&larr; Knowledge</a></p>
+<h1>Edit knowledge</h1>
+<p>
+  Live version <code>{{ version }}</code>.
+  <strong>Check &amp; save</strong> runs the same checks as Reload; the change goes live only if
+  every file passes. Files changed directly in the folder still need <strong>Reload</strong> on the
+  Settings page.
+</p>
+
+<nav class="file-tabs" aria-label="Knowledge files">
+  {% for name in files %}
+  <a class="nav-link" href="/knowledge/edit?file={{ name }}"{% if name == file %} aria-current="page"{% endif %}>{{ name }}</a>
+  {% endfor %}
+</nav>
+
+<section class="card panel" aria-labelledby="file-heading">
+  <h2 id="file-heading"><code>{{ file }}</code></h2>
+
+  {% if saved %}
+  <p class="success" role="status">Saved. Version {{ saved }} is live.</p>
+  {% endif %}
+
+  {% if failed %}
+  <div class="error" role="alert">
+    {% if changed %}
+    <p><strong>Not saved.</strong> {{ failed.errors[0] }}
+      <a href="/knowledge/edit?file={{ file }}">Open the latest {{ file }}</a>.</p>
+    {% else %}
+    <p><strong>Not saved.</strong> Version {{ failed.version }} is still live. Fix these and save again:</p>
+    <ul>
+      {% for problem in failed.errors %}<li>{{ problem }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if from_api %}
+  <p>
+    The offerings come from <code>{{ from_api }}</code> (<code>offerings_url</code> in
+    settings.yaml), so they are changed there, not here. Wingman fetches them again on Reload
+    and every few minutes.
+  </p>
+  {% else %}
+  <form method="post" action="/knowledge/edit?file={{ file }}" class="stack">
+    <input type="hidden" name="file" value="{{ file }}">
+    <input type="hidden" name="opened" value="{{ opened }}">
+    <label for="content" class="visually-hidden">Contents of {{ file }}</label>
+    <textarea id="content" name="content" class="file-editor" rows="24" spellcheck="false" autocapitalize="off" autocomplete="off">
+{{ text }}</textarea>
+    <div>
+      <button type="submit" class="button">Check &amp; save</button>
+    </div>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

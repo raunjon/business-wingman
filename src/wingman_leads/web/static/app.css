@@ -280,6 +280,20 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .entry { border-top: 1px solid var(--line); padding-top: 0.75rem; margin-top: 0.75rem; }
 .entry h3 { margin: 0 0 0.25rem; font-size: 1rem; }
 .entry-id { font-size: 0.8rem; font-weight: 400; color: var(--muted); }
+/* The editor's file tabs wrap, so every file stays in sight at any width. */
+.file-tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0.75rem 0; }
+.file-tabs .nav-link { flex: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
+.file-editor {
+  min-height: 60vh;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  resize: vertical;
+}
 .prose { white-space: pre-line; margin: 0.25rem 0; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0; }
 .facts dt { color: var(--muted); }

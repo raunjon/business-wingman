@@ -84,7 +84,11 @@ uv run wingman check ./knowledge
 docker compose run --rm app wingman check /app/knowledge
 ```
 
-It lists every problem it finds, such as a price that isn't a number, a payment link that isn't https, or no offering marked `current`. To see what a running Wingman knows, open **View the knowledge base** on the Settings page: every entry with the id drafts cite (such as `offering:ev1`). After editing the files of a running Wingman, press **Reload** on the Settings page. If the new files have errors, Wingman shows them and keeps using the previous version. `wingman serve` won't start on a folder with errors.
+It lists every problem it finds, such as a price that isn't a number, a payment link that isn't https, or no offering marked `current`. To see what a running Wingman knows, open **View the knowledge base** on the Settings page: every entry with the id drafts cite (such as `offering:ev1`). To change the knowledge from anywhere you can open the dashboard, press **Edit the files** on that page: each file opens as text, and **Check & save** runs the same checks as `wingman check` on the folder with your edit. The change is written and goes live only if everything passes; otherwise Wingman shows the problems, keeps your edit in the box and keeps using the previous version. If someone else saved the same file after you opened it, your save is refused rather than overwriting theirs. When the offerings come from `offerings_url`, they are changed at your API, not in the editor.
+
+You can still edit the files in the folder directly. After editing them on disk, press **Reload** on the Settings page. If the new files have errors, Wingman shows them and keeps using the previous version. `wingman serve` won't start on a folder with errors.
+
+With docker compose the knowledge folder is mounted writable so the editor can save into it. The app runs as user id 10001: on Linux, let it write the folder (`sudo chown -R 10001 knowledge`), or saves are refused with "could not be written". Docker Desktop on macOS and Windows needs nothing.
 
 ### Offerings from your own system
 
@@ -256,7 +260,7 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `DASHBOARD_PASSWORD` | *required* | Password for the dashboard. |
 | `SESSION_SECRET` | *required* | Signs the login cookie. Any long random string. |
 | `DATABASE_URL` | `sqlite:///./data/wingman.db` | SQLite or Postgres (`postgresql+psycopg://...`). `docker compose` sets its own Postgres address. |
-| `KNOWLEDGE_DIR` | `./examples/eventco` | The knowledge folder. `docker compose` mounts it into the app read-only. |
+| `KNOWLEDGE_DIR` | `./examples/eventco` | The knowledge folder. `docker compose` mounts it into the app, writable, so the dashboard can save edits. |
 | `WINGMAN_MODEL` | cheapest: `claude-haiku-5-5` | Starting Claude model for drafts: `claude-haiku-5-5`, `claude-sonnet-5-5` or `claude-opus-5-5`. A model chosen on the Settings page is stored in the database and takes over. |
 | `WINGMAN_EFFORT` | `medium` | Starting effort: `low`, `medium` or `high`. Also changeable on the Settings page. |
 | `DRAFTER` | `claude` | `claude`, or `fake` to run without an API key. |

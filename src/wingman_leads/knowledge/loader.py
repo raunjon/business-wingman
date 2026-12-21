@@ -77,6 +77,16 @@ def read_folder(folder: Path) -> FolderFiles:
     return FolderFiles(folder, raw, tuple(missing), tuple(unreadable))
 
 
+def file_version(content: bytes | None) -> str:
+    """A short fingerprint of one file's bytes ("" for a missing file).
+
+    The dashboard editor carries it from the file it opened, so a save can tell whether the file
+    changed on disk in the meantime."""
+    if content is None:
+        return ""
+    return hashlib.sha256(content).hexdigest()[:12]
+
+
 def offerings_url(files: FolderFiles) -> str | None:
     """The `offerings_url` in settings.yaml, or None if there is none or the file doesn't load."""
     try:
