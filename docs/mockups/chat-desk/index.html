@@ -236,7 +236,7 @@ body.only .viewer { grid-template-columns: 1fr; padding: 20px; }
 <script>
 // "Now" is Thu 17 Dec 2026, 11:40 in Mumbai, so the Saturday Mixer (Sat 19 Dec, 7 PM) is still ahead.
 const OPTIONS = {
-  dir: [["A", "A: Thread"], ["B", "B: Draft in the box"], ["C", "C: Checked facts"]],
+  dir: [["A", "A: Thread"], ["B", "B: Draft in the box"], ["C", "C: Checked facts (picked)"]],
   screen: [
     ["list", "Chat list"], ["pass", "Suggestion, checks pass"], ["fail", "Suggestion, checks fail"],
     ["closed", "Window closed"], ["info", "Info panel"], ["empty", "No chats yet"],
@@ -248,7 +248,7 @@ const OPTIONS = {
 const params = new URLSearchParams(location.hash.slice(1));
 if (params.get("only")) document.body.classList.add("only");
 const state = Object.fromEntries(
-  Object.entries({ dir: "A", screen: "pass", device: "phone", theme: "light" }).map(
+  Object.entries({ dir: "C", screen: "pass", device: "phone", theme: "light" }).map(
     ([k, v]) => [k, new URLSearchParams(location.hash.slice(1)).get(k) || v]
   )
 );
