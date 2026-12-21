@@ -177,8 +177,9 @@ class KnowledgeHolder:
             with os.fdopen(fd, "wb") as f:
                 f.write(content)
                 f.flush()
-                os.fchmod(f.fileno(), mode)
                 os.fsync(f.fileno())
+            # By path, not os.fchmod: that one is Unix-only before Python 3.13.
+            os.chmod(temp, mode)
             try:
                 on_disk = path.read_bytes()
             except FileNotFoundError:

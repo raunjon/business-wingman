@@ -205,3 +205,12 @@ def test_a_new_file_is_readable_by_others(folder: Path):
     assert holder.save("policies.md", content, file_version(None)).ok
 
     assert (folder / "policies.md").stat().st_mode & 0o777 == 0o644
+
+
+def test_a_save_works_where_os_has_no_fchmod(folder: Path, monkeypatch):
+    """Windows on Python 3.12 has no os.fchmod; a save must not depend on it."""
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    holder = KnowledgeHolder(folder)
+    content, opened = _opened(folder, "faqs.yaml")
+
+    assert holder.save("faqs.yaml", content.replace(b"limited", b"some", 1), opened).ok
