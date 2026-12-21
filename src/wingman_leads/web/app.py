@@ -29,6 +29,7 @@ from wingman_leads.channels.base import Channel
 from wingman_leads.channels.relay import RelayChannel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
+from wingman_leads.core.changes import ChangeFeed
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.event_sender import EventSender, EventThread
 from wingman_leads.core.messaging import MessagingCore
@@ -45,6 +46,7 @@ from wingman_leads.web import (
     api,
     auth,
     dashboard,
+    events,
     knowledge_page,
     leads_page,
     overview_page,
@@ -71,6 +73,8 @@ class AppDeps:
     notifier: Notifier
     # "Now" for the reply window and waiting times; tests move it.
     clock: Callable[[], datetime] = field(default=utcnow)
+    # Wakes open pages' event streams after every commit that wrote something (BW-55).
+    changes: ChangeFeed = field(default_factory=ChangeFeed)
 
 
 def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> AppDeps:
@@ -189,6 +193,8 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.deps = deps
+    deps.changes.watch(deps.session_factory)
+    app.state.stream_timing = events.StreamTiming()
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
     app.state.templates.env.globals["waiting_count"] = _waiting_count
     app.state.templates.env.globals["default_live_url"] = dashboard.default_live_url
@@ -213,6 +219,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(dashboard.router)
+    app.include_router(events.router)
     app.include_router(leads_page.router)
     app.include_router(overview_page.router)
     app.include_router(settings_page.router)

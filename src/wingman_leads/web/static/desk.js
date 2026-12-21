@@ -358,3 +358,162 @@
     }
   });
 })();
+
+// Push updates (BW-55): one event stream per tab says the moment something changed, and the
+// poller in _live.html asks /live what. While the stream is up the poller doesn't poll on its own
+// (window.wingmanPushed); when it drops, polling every 5 seconds takes over until it's back.
+(function () {
+  "use strict";
+  var RETRY_CLOSED = 30000; // ms: after the browser gives up on the stream (a 401 after logout)
+  var RECHECK = 5000; // ms: asking again while the server says the window is still open
+  var source = null;
+  var ask = null; // the /live request that is out: {xhr, poller, lost}
+  var askAgain = false; // something changed while it was out
+  var WATCHDOG = 1000; // ms: a change dispatched in view must have started an ask by then
+  var watchdog = null;
+  var started = 0; // asks begun so far
+
+  // htmx wires up a swapped-in poller in its settle step, after the swap: a change replayed
+  // sooner would reach no listener and be lost.
+  function settleDelay() {
+    return ((window.htmx && htmx.config.defaultSettleDelay) || 20) + 10;
+  }
+
+  // A change announced while /live is out may be newer than what that answer read, and htmx
+  // would queue the ask on the poller the answer replaces, then drop it. Hold it here instead,
+  // and ask once the answer has landed. Only while it can still land, though: an ask whose
+  // poller has left the page (a boosted page or Back replaced it) answers into nothing.
+  function changed() {
+    if (ask && ask.poller.isConnected && ask.xhr.readyState !== XMLHttpRequest.DONE) {
+      askAgain = true;
+      return;
+    }
+    var before = started;
+    document.dispatchEvent(new CustomEvent("wingman:changed"));
+    // A safety net under every timing gap: in view, the poller asks on this event (often while
+    // it is dispatched). If no ask has started since, a moment later (no poller listening yet,
+    // or one going away), send it again.
+    clearTimeout(watchdog);
+    if (document.visibilityState === "visible" && document.getElementById("live")) {
+      watchdog = setTimeout(function () {
+        if (started === before) changed();
+      }, WATCHDOG);
+    }
+  }
+
+  function isPoller(event) {
+    return event.detail.elt && event.detail.elt.id === "live";
+  }
+
+  // An ask ends by its request's own events, which always fire. htmx's afterRequest doesn't
+  // reliably reach the document once the poller is gone, and waiting on it froze the page.
+  document.addEventListener("htmx:beforeRequest", function (event) {
+    if (!isPoller(event)) return;
+    started += 1;
+    var mine = { xhr: event.detail.xhr, poller: event.detail.elt, lost: false };
+    var xhr = mine.xhr;
+    ask = mine;
+    // Just before htmx handles the answer: with its poller gone, the answer has nowhere to go.
+    xhr.addEventListener("readystatechange", function () {
+      if (xhr.readyState === XMLHttpRequest.DONE && !mine.poller.isConnected) mine.lost = true;
+    });
+    // After htmx has swapped the answer in (or found a 204), or after an error, abort or timeout.
+    xhr.addEventListener("loadend", function () {
+      if (ask !== mine) return; // a newer ask has taken over
+      ask = null;
+      if (!(xhr.status >= 200 && xhr.status < 300)) {
+        // The stream has moved past this change and won't announce it again, and nothing
+        // polls while it is up: ask again shortly.
+        askAgain = false;
+        setTimeout(changed, RECHECK);
+      } else if (askAgain || mine.lost) {
+        askAgain = false;
+        setTimeout(changed, settleDelay());
+      }
+    });
+  });
+
+  function connect() {
+    if (!window.EventSource || source || !document.getElementById("live")) return;
+    source = new EventSource("/events");
+    source.addEventListener("open", function () {
+      // What happened before the stream was up is asked for on the stream's first event, sent
+      // once the server has read the cursor it compares against (events.py).
+      window.wingmanPushed = true;
+    });
+    source.addEventListener("changed", changed);
+    source.addEventListener("error", function () {
+      window.wingmanPushed = false;
+      // The browser reconnects by itself after the stream's `retry`, unless it gave up.
+      if (source.readyState === EventSource.CLOSED) {
+        source = null;
+        setTimeout(connect, RETRY_CLOSED);
+      }
+    });
+  }
+
+  // Two things change with no write to announce them, and BW-52's poller answers both only when
+  // asked: the reply window closing by the clock, and a chat on screen that isn't marked read
+  // yet. Polling would ask within 5 seconds; while the stream is up, ask at those moments.
+  var deadline = null;
+
+  function poller() {
+    var live = document.getElementById("live");
+    return live && new URL(live.getAttribute("hx-get"), location.href).searchParams;
+  }
+
+  function askWhenDue() {
+    var params = poller();
+    if (!params) return;
+    clearTimeout(deadline);
+    var closes = Number(params.get("closes"));
+    if (closes) {
+      // A second late, so the server's clock is past it too. If this browser's clock runs ahead,
+      // the server still says open (a 204, so no new poller): ask again every few seconds until
+      // an answer brings a poller without this deadline, which calls askWhenDue afresh. Timers
+      // in a hidden tab may fire late; coming back into view asks anyway.
+      var wait = Math.min(closes * 1000 - Date.now() + 1000, 2147483647);
+      var due = function () {
+        changed();
+        deadline = setTimeout(due, RECHECK);
+      };
+      deadline = setTimeout(due, Math.max(wait, 0));
+    }
+    if (unreadOnScreen()) changed();
+  }
+
+  function unreadOnScreen() {
+    var params = poller();
+    return !!params && window.wingmanPushed && params.get("read") === "0" && wingmanViewing();
+  }
+
+  // Back after a boosted link brings the page back from htmx's history cache, poller and cursor
+  // as they were when it was left. What changed since was announced while it was away, and
+  // while the stream is up nothing polls: ask now, and set the deadline timer for it again.
+  document.addEventListener("htmx:historyRestore", function () {
+    askWhenDue();
+    changed();
+  });
+
+  // Widening the window (or turning a tablet) can bring a chat on screen that the list hid,
+  // with no visibility change to ask on.
+  var resizing = null;
+  window.addEventListener("resize", function () {
+    clearTimeout(resizing);
+    resizing = setTimeout(function () { if (unreadOnScreen()) changed(); }, 250);
+  });
+
+  document.addEventListener("DOMContentLoaded", connect);
+  document.addEventListener("htmx:afterSettle", function (event) {
+    // A boosted link from the login page brings the poller in without a page load.
+    connect();
+    // Any boosted page comes with the cursor of when the server made it. A change announced
+    // while it was loading was asked for on the page it replaced, and won't be announced again:
+    // ask once more from the new page (a 204 when nothing was missed).
+    if (event.detail.boosted && document.getElementById("live")) changed();
+  });
+  document.addEventListener("DOMContentLoaded", askWhenDue);
+  document.addEventListener("htmx:load", function (event) {
+    if (event.detail.elt && event.detail.elt.id === "live") askWhenDue();
+  });
+})();
