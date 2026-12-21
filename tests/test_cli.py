@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, inspect
 from typer.testing import CliRunner
 
 from wingman_leads import __version__
+from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
 from wingman_leads.cli import app
 from wingman_leads.knowledge.loader import load_knowledge
 from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError
@@ -103,6 +104,8 @@ def serve_env(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
     monkeypatch.setenv("SESSION_SECRET", "secret")
     monkeypatch.setenv("DRAFTER", "fake")
+    for name in ("ACCESS_TOKEN", "PHONE_NUMBER_ID", "BUSINESS_ACCOUNT_ID", "GRAPH_VERSION"):
+        monkeypatch.delenv(f"WHATSAPP_{name}", raising=False)
     calls = []
     monkeypatch.setattr(
         "wingman_leads.cli.uvicorn.run",
@@ -158,6 +161,45 @@ def test_serve_refuses_missing_settings(serve_env, monkeypatch):
     assert result.exit_code == 1
     assert "DASHBOARD_PASSWORD" in result.output
     assert calls == []
+
+
+def test_serve_without_whatsapp_settings_uses_the_simulator_only(serve_env):
+    _, calls = serve_env
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 0, result.output
+    ((web_app, _),) = calls
+    assert set(web_app.state.deps.core.channels) == {"simulator"}
+
+
+def test_serve_with_whatsapp_settings_registers_the_cloud_channel(serve_env, monkeypatch):
+    _, calls = serve_env
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret")
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "1065")
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 0, result.output
+    ((web_app, _),) = calls
+    channels = web_app.state.deps.core.channels
+    assert set(channels) == {"simulator", "whatsapp_cloud"}
+    assert isinstance(channels["whatsapp_cloud"], WhatsAppCloudChannel)
+    assert "EAAG-secret" not in result.output
+
+
+def test_serve_refuses_half_a_whatsapp_configuration(serve_env, monkeypatch):
+    db_file, calls = serve_env
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret")
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 1
+    assert "WhatsApp is half configured" in result.output
+    assert "WHATSAPP_PHONE_NUMBER_ID" in result.output
+    assert "EAAG-secret" not in result.output
+    assert calls == []
+    assert not db_file.exists()
 
 
 def tables(db_file: Path) -> set[str]:

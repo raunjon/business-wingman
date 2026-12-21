@@ -77,8 +77,15 @@ def serve(
     try:
         settings = get_settings()
     except ValidationError as exc:
-        names = sorted({str(error["loc"][0]).upper() for error in exc.errors() if error["loc"]})
-        typer.echo(f"Settings are missing or invalid: {', '.join(names)}. Set them in .env.")
+        errors = exc.errors()
+        names = sorted({str(error["loc"][0]).upper() for error in errors if error["loc"]})
+        if names:
+            typer.echo(f"Settings are missing or invalid: {', '.join(names)}. Set them in .env.")
+        # A rule across several settings (half a WhatsApp configuration) has no single name;
+        # its message says what to set.
+        for error in errors:
+            if not error["loc"]:
+                typer.echo(error["msg"].removeprefix("Value error, "))
         raise typer.Exit(code=1) from None
 
     folder = settings.knowledge_dir

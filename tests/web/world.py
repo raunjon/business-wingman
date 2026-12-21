@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from wingman_leads.assistant.drafter import FakeDrafter
 from wingman_leads.assistant.schema import DraftResult
+from wingman_leads.channels.base import ChannelError
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import process_due
@@ -32,8 +33,12 @@ REPLY = "The Saturday Mixer is ₹1500, one drink included."
 class RecordingChannel(SimulatorChannel):
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
+        # Set to a `ChannelError` reason to make every send fail with it.
+        self.fail_with: str | None = None
 
     def send_text(self, to: str, text: str) -> str:
+        if self.fail_with is not None:
+            raise ChannelError(self.fail_with)
         self.sent.append((to, text))
         return super().send_text(to, text)
 

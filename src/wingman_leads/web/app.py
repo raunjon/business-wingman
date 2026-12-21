@@ -24,7 +24,9 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from wingman_leads.assistant.drafter import ClaudeDrafter, Drafter, FakeDrafter
 from wingman_leads.assistant.models import DraftingChoice
+from wingman_leads.channels.base import Channel
 from wingman_leads.channels.simulator import SimulatorChannel
+from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import WorkerThread
@@ -74,9 +76,7 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         notifier: Notifier = NtfyNotifier(settings.ntfy_url, settings.ntfy_topic, httpx.Client())
     else:
         notifier = NullNotifier()
-    core = MessagingCore(
-        {"simulator": SimulatorChannel()}, lambda: holder.current.settings.debounce_seconds
-    )
+    core = MessagingCore(make_channels(settings), lambda: holder.current.settings.debounce_seconds)
     return AppDeps(
         settings=settings,
         holder=holder,
@@ -85,6 +85,19 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         drafter=drafter,
         notifier=notifier,
     )
+
+
+def make_channels(settings: Settings) -> dict[str, Channel]:
+    """The simulator always; the WhatsApp Cloud API when its token and phone number id are set."""
+    channels: dict[str, Channel] = {"simulator": SimulatorChannel()}
+    if settings.whatsapp_configured:
+        channels["whatsapp_cloud"] = WhatsAppCloudChannel(
+            settings.whatsapp_access_token.get_secret_value(),
+            settings.whatsapp_phone_number_id,
+            version=settings.whatsapp_graph_version,
+            client=httpx.Client(),
+        )
+    return channels
 
 
 def make_holder(settings: Settings) -> KnowledgeHolder:

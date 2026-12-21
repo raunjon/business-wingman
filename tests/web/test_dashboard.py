@@ -6,7 +6,10 @@ Drafts come from the real worker with `FakeDrafter`, sent over a recording simul
 from datetime import timedelta
 
 import pytest
+from markupsafe import escape
 from world import REPLY, World, result
+
+from wingman_leads.channels.base import SEND_FAILURES
 
 
 @pytest.fixture
@@ -405,6 +408,64 @@ def test_superseded_send_keeps_the_owners_text(world, waiting):
     assert "wrote again" in response.text
     assert "Also, is there parking?" in response.text
     assert "My own careful answer</textarea>" in response.text
+
+
+# ---------------------------------------------------------------- channel failures (BW-29)
+
+
+def test_reply_that_whatsapp_refuses_shows_the_sentence_and_keeps_the_text(world, waiting):
+    lead_id, draft_id = waiting
+    world.channel.fail_with = "cannot_receive"
+
+    response = world.client.post(f"/leads/{lead_id}/reply", data={"text": "Call me at 6?"})
+
+    assert response.status_code == 502
+    assert "can&#39;t receive the message" in response.text
+    assert 'role="alert"' in response.text
+    assert "Call me at 6?</textarea>" in response.text
+    assert world.outbound() == []
+    assert world.draft_row(draft_id).status == "pending"
+
+
+def test_draft_send_that_whatsapp_refuses_keeps_the_draft_pending(world, waiting):
+    lead_id, draft_id = waiting
+    world.channel.fail_with = "token"
+
+    response = world.client.post(
+        f"/drafts/{draft_id}/send", data={"final_text": "₹1500, see you Saturday!"}
+    )
+
+    assert response.status_code == 502
+    assert "WHATSAPP_ACCESS_TOKEN" in response.text
+    assert "₹1500, see you Saturday!</textarea>" in response.text
+    assert world.outbound() == []
+    assert world.draft_row(draft_id).status == "pending"
+    # Fixed (say the token renewed), the same draft can still be sent.
+    world.channel.fail_with = None
+    assert world.client.post(f"/drafts/{draft_id}/send").status_code == 303
+    assert world.draft_row(draft_id).status == "sent"
+
+
+def test_draft_sent_as_drafted_that_fails_keeps_the_draft_in_the_box(world, waiting):
+    _, draft_id = waiting
+    world.channel.fail_with = "timeout"
+
+    response = world.client.post(f"/drafts/{draft_id}/send")
+
+    assert response.status_code == 502
+    assert "can&#39;t tell whether the message was sent" in response.text
+    assert f"{REPLY}</textarea>" in response.text
+
+
+@pytest.mark.parametrize("reason", sorted(SEND_FAILURES))
+def test_every_send_failure_reads_as_a_sentence(world, waiting, reason):
+    lead_id, _ = waiting
+    world.channel.fail_with = reason
+
+    response = world.client.post(f"/leads/{lead_id}/reply", data={"text": "Hi"})
+
+    assert response.status_code == 502
+    assert escape(SEND_FAILURES[reason]) in response.text
 
 
 # ---------------------------------------------------------------- desk (BW-27)
