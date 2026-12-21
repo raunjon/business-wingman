@@ -6,6 +6,7 @@ Each row opens the lead's conversation on the Desk. Needs a logged-in session.
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
+from wingman_leads.core.categories import NOT_SORTED, tags
 from wingman_leads.core.priority import chat_priority
 from wingman_leads.core.views import ChatSummary, all_chats
 from wingman_leads.web.auth import require_login
@@ -22,7 +23,12 @@ def leads(request: Request) -> Response:
     now = deps.clock()
     with deps.session_factory() as session:
         chats = [
-            {**_row(c, k.settings.zone), "priority": chat_priority(c, k=k, now=now)}
+            {
+                **_row(c, k.settings.zone),
+                "priority": chat_priority(c, k=k, now=now),
+                "categories": tags(k, c.categories),
+                "not_sorted": NOT_SORTED if c.categories is None else None,
+            }
             for c in all_chats(session)
         ]
     return request.app.state.templates.TemplateResponse(request, "leads.html", {"chats": chats})
