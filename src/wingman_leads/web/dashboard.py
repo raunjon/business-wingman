@@ -23,6 +23,7 @@ from wingman_leads.core.views import lead_view, pending_queue
 from wingman_leads.db.models import Draft, Lead, Message
 from wingman_leads.knowledge.models import Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
+from wingman_leads.web.live import live, token, unchanged
 
 router = APIRouter(dependencies=[Depends(require_login)])
 
@@ -57,18 +58,26 @@ _DELIVERY = {"sent": "Sent", "delivered": "Delivered", "read": "Read", "failed":
 
 
 @router.get("/")
-def queue(request: Request) -> Response:
+def queue(request: Request, v: str | None = None) -> Response:
     """The waiting list, with the oldest waiting lead open beside it on wide screens."""
     deps = request.app.state.deps
     with deps.session_factory() as session:
         oldest = next(iter(pending_queue(session)), None)
         selected = oldest.lead_id if oldest else None
-    return _desk(request, selected, mode="list")
+    return _desk(request, selected, mode="list", version=v)
 
 
 @router.get("/leads/{lead_id}")
-def lead_page(request: Request, lead_id: int, error: str | None = None) -> Response:
-    return _desk(request, lead_id, mode="lead", error=error)
+def lead_page(
+    request: Request,
+    lead_id: int,
+    error: str | None = None,
+    v: str | None = None,
+    draft: str | None = None,
+) -> Response:
+    """`v` and `draft` come from the page's poller: what it showed, and the draft in its reply
+    box (`none` for no draft)."""
+    return _desk(request, lead_id, mode="lead", error=error, version=v, shown_draft=draft)
 
 
 def _desk(
@@ -79,10 +88,16 @@ def _desk(
     error: str | None = None,
     composer_text: str | None = None,
     status_code: int = 200,
+    version: str | None = None,
+    shown_draft: str | None = None,
 ) -> Response:
     """The Desk: the waiting list, one lead's conversation with its reply box, and the
     knowledge its draft used. `mode` says which pane a phone shows ("list" or "lead").
-    `composer_text` puts the owner's own words back in the box after a refused send."""
+    `composer_text` puts the owner's own words back in the box after a refused send.
+
+    A poll (`version` set) answers 204 when nothing it shows changed. Its poller stays on the
+    lead and draft the page was opened with (`shown_draft`), so the conversation never switches
+    under the reply box, and a notice says when that draft is out of date or replaced."""
     deps = request.app.state.deps
     now = deps.clock()
     k = deps.holder.current
@@ -121,12 +136,36 @@ def _desk(
                 "window_open": view.window_open,
                 "composer_text": composer_text,
             }
-        context = {
-            "mode": mode,
-            "items": [_list_item(session, d, now, selected_id) for d in pending],
-            "lead": lead,
-            "error": ERRORS.get(error or ""),
-        }
+        items = [_list_item(session, d, now, selected_id) for d in pending]
+    current = str(lead["draft"]["id"]) if lead and lead["draft"] else "none"
+    shown = shown_draft or current
+    version_now = token(
+        {"items": items, "messages": lead["messages"] if lead else None, "draft": current}
+    )
+    if version is not None and version == version_now:
+        return unchanged()
+    if lead is None:
+        poller = live("/", version_now, "nav-waiting", "waiting-list")
+    else:
+        lead["draft_notice"] = (
+            None if shown == current else ("new" if current != "none" else "stale")
+        )
+        poller = live(
+            f"/leads/{lead['lead_id']}",
+            version_now,
+            "nav-waiting",
+            "waiting-list",
+            "conversation",
+            "draft-notice",
+            draft=shown,
+        )
+    context = {
+        "mode": mode,
+        "items": items,
+        "lead": lead,
+        "error": ERRORS.get(error or ""),
+        "live": poller,
+    }
     return request.app.state.templates.TemplateResponse(
         request, "desk.html", context, status_code=status_code
     )

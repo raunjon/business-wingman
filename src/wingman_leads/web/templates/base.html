@@ -19,7 +19,7 @@
   <header class="topbar">
     <a class="brand" href="/">Wingman</a>
     <nav class="nav" aria-label="Main" hx-boost="true">
-      {% call link("/", "Waiting", path == "/" or path.startswith("/leads/")) %}{% if waiting %} <span class="count">{{ waiting }}</span>{% endif %}{% endcall %}
+      {% call link("/", "Waiting", path == "/" or path.startswith("/leads/")) %}<span id="nav-waiting">{% if waiting %} <span class="count">{{ waiting }}</span>{% endif %}</span>{% endcall %}
       {{ link("/leads", "Leads", path == "/leads") }}
       {{ link("/knowledge", "Knowledge", path.startswith("/knowledge")) }}
       {{ link("/settings", "Settings", path.startswith("/settings")) }}

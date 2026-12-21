@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Leads · Wingman{% endblock %}
 {% block content %}
+<div id="chat-list">
 <h1>Leads <span class="muted">{{ chats | length }}</span></h1>
 {% if chats %}
 <ul class="leads chats" hx-boost="true">
@@ -25,4 +26,6 @@
   {% endif %}
 </div>
 {% endif %}
+</div>
+{% include "_live.html" %}
 {% endblock %}

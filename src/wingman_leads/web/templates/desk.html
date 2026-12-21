@@ -2,7 +2,7 @@
 {% block title %}{% if lead %}{{ lead.name }} · {% endif %}Wingman{% endblock %}
 {% block main_class %}desk mode-{{ mode }}{% endblock %}
 {% block content %}
-<aside class="pane-list" aria-label="Waiting for you" hx-boost="true">
+<aside class="pane-list" id="waiting-list" aria-label="Waiting for you" hx-boost="true">
   <h1 class="pane-title">Waiting <span class="muted">{{ items | length }}</span></h1>
   {% if items %}
   <ul class="leads">
@@ -37,7 +37,7 @@
 
   {% if error %}<p class="banner banner-error" role="alert">{{ error }}</p>{% endif %}
 
-  <ol class="conversation">
+  <ol class="conversation" id="conversation">
     {% for m in lead.messages %}
     <li class="bubble bubble-{{ m.direction }}">
       <span class="bubble-meta">{{ m.who }} · {{ m.at }}
@@ -55,6 +55,13 @@
   </ol>
 
   <div class="reply-area">
+    <div id="draft-notice">
+      {% if lead.draft_notice == "new" %}
+      <p class="banner" role="status">Wingman has a new draft for {{ lead.name }}. <a href="/leads/{{ lead.lead_id }}">Load it</a> (it replaces what's in the box).</p>
+      {% elif lead.draft_notice == "stale" %}
+      <p class="banner" role="status">{{ lead.name }} wrote again, or the chat was dealt with, so the draft below is out of date. A new one will show here.</p>
+      {% endif %}
+    </div>
     {% if draft %}
     {% if draft.send_error %}<p class="banner banner-error" role="alert">{{ draft.send_error }}</p>{% endif %}
     {% if draft.notes %}
@@ -120,4 +127,5 @@
   {% endif %}
   {% endif %}
 </aside>
+{% include "_live.html" %}
 {% endblock %}

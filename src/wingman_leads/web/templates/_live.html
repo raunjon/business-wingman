@@ -1,0 +1,2 @@
+{# The page's poller: see web/live.py. #}
+<div id="live" hidden hx-get="{{ live.url }}" hx-trigger="every {{ live.seconds }}s" hx-select="#live" hx-swap="outerHTML" hx-select-oob="{{ live.oob }}"></div>
