@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from wingman_leads.assistant.schema import DraftResult
-from wingman_leads.checks.run import CheckFailure, run_checks
+from wingman_leads.checks.run import CheckFailure, mark_facts, run_checks
 from wingman_leads.db.models import Draft, Lead
 from wingman_leads.knowledge.loader import load_knowledge
 from wingman_leads.knowledge.models import Faq, Knowledge
@@ -302,3 +302,42 @@ def test_failures_are_stored_on_the_draft(session, k):
 
     stored = session.scalars(select(Draft)).one()
     assert [CheckFailure(**f) for f in stored.check_failures] == failures
+
+
+# ---------------------------------------------------------------- marking facts (BW-51)
+
+
+def test_mark_facts_says_which_facts_match_and_where_they_came_from(k):
+    reply = (
+        "Hi! It's Sat 19 Dec at 7 pm, ₹1200 each. Pay at pay.example.com/ev1 or call 98765 43210."
+    )
+
+    marks = mark_facts(reply, ["offering:ev1"], k, NOW)
+
+    assert [(reply[m.start : m.end], m.kind, m.ok) for m in marks] == [
+        ("19 Dec", "date", True),
+        ("7 pm", "time", True),
+        ("₹1200", "price", False),
+        ("98765 43210", "phone", False),
+    ]
+    date, _, price, phone = marks
+    assert date.note == f"{EV1}: date"
+    assert price.note == f"₹1200 doesn't match the ₹1500 in {EV1}"
+    assert phone.note == "Not in the knowledge files"
+
+
+def test_mark_facts_agrees_with_the_checks(k):
+    reply = "Tickets are ₹1500 at https://pay.example.com/ev1, see you Sat 19 Dec!"
+
+    marks = mark_facts(reply, ["offering:ev1"], k, NOW)
+
+    assert run_checks(draft(reply), k, NOW) == []
+    assert [m.ok for m in marks] == [True, True, True]
+    assert marks[1].note == "In the knowledge files"
+
+
+def test_mark_facts_without_a_citation_marks_every_price_unknown(k):
+    [mark] = mark_facts("It's ₹1500.", [], k, NOW)
+
+    assert not mark.ok
+    assert mark.note == "₹1500 isn't in any cited entry"

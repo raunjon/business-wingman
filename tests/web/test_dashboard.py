@@ -71,7 +71,10 @@ def test_queue_shows_pending_draft(world, waiting):
     assert response.status_code == 200
     assert "Asha" in response.text
     assert "price" in response.text
-    assert REPLY in response.text
+    # The draft, with its price marked as a checked fact (BW-51).
+    assert " Mixer is <mark" in response.text
+    assert ">₹1500<" in response.text
+    assert ", one drink included." in response.text
     assert f'href="/leads/{lead_id}"' in response.text
     assert "5 min" in response.text
 
@@ -134,7 +137,7 @@ def test_queue_shows_a_drafter_error(world):
 
 
 def test_queue_labels_the_suggested_reply(world, waiting):
-    assert "Wingman's draft" in world.client.get("/").text
+    assert "Suggested by Wingman" in world.client.get("/").text
 
 
 def test_queue_without_reply_asks_owner_to_write(world):
@@ -179,7 +182,7 @@ def test_queue_hides_knowledge_version(world, waiting):
 # ---------------------------------------------------------------- lead page
 
 
-def test_lead_page_composer_prefilled_with_draft(world, waiting):
+def test_lead_page_offers_the_draft_as_a_reply_card(world, waiting):
     lead_id, draft_id = waiting
 
     response = world.client.get(f"/leads/{lead_id}")
@@ -190,13 +193,13 @@ def test_lead_page_composer_prefilled_with_draft(world, waiting):
     # The cited entry by its name, not only its id.
     assert "Saturday Mixer, Bandra" in text
     assert "Reply to Asha" in text
+    # One send form, the card's: it sends the draft as drafted, so it carries no text.
     assert text.count(f'action="/drafts/{draft_id}/send"') == 1
-    assert 'name="final_text"' in text
-    assert f">{REPLY}</textarea>" in text
+    assert 'name="final_text"' not in text
+    # The composer below is for the owner's own words, empty.
+    assert f'action="/leads/{lead_id}/reply"' in text
+    assert "></textarea>" in text
     assert f'action="/leads/{lead_id}/handled"' in text
-    assert f'action="/leads/{lead_id}/reply"' not in text
-    assert "Edit" not in text
-    assert "Reply myself" not in text
 
 
 def test_lead_page_composer_without_reply_posts_own_reply(world):

@@ -1,7 +1,9 @@
 """Read the prices, dates, times, links and phone numbers a reply states.
 
 Plain regular expressions, no AI: the same text always gives the same facts. Each function
-returns facts in the order they appear in the text. Links are removed before looking for
+returns facts in the order they appear in the text. The `find_*` functions also say where each
+fact sits (`Found.start` to `Found.end`), so the Desk can mark it in the draft (BW-51); the
+`extract_*` functions return the values alone. Links are removed before looking for
 the other facts, so digits inside a URL are never read as a price, date or phone number.
 
 When unsure, these functions lean towards reading a fact: a fact that wrongly fails a check
@@ -9,9 +11,20 @@ only sends a draft to the owner, while a missed fact could let a wrong reply thr
 """
 
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
+
+
+@dataclass(frozen=True)
+class Found[T]:
+    """One fact and where it sits in the text: `text[start:end]` is how the reply wrote it."""
+
+    start: int
+    end: int
+    value: T
+
 
 # ---------------------------------------------------------------- links
 
@@ -47,10 +60,18 @@ def _clean_url(text: str, m: re.Match[str]) -> str:
     return url
 
 
-def extract_urls(text: str) -> list[str]:
+def find_urls(text: str) -> list[Found[str]]:
     """Links starting with http://, https:// or www., without trailing punctuation or the
     emphasis markers wrapped around them."""
-    return [_clean_url(text, m) for m in _URL.finditer(text)]
+    found = []
+    for m in _URL.finditer(text):
+        url = _clean_url(text, m)
+        found.append(Found(m.start(), m.start() + len(url), url))
+    return found
+
+
+def extract_urls(text: str) -> list[str]:
+    return [f.value for f in find_urls(text)]
 
 
 def _without_urls(text: str) -> str:
@@ -94,6 +115,10 @@ def _to_decimal(num: str, thousands: bool) -> Decimal:
 
 
 def extract_amounts(text: str, symbols: list[str]) -> list[Decimal]:
+    return [f.value for f in find_amounts(text, symbols)]
+
+
+def find_amounts(text: str, symbols: list[str]) -> list[Found[Decimal]]:
     """Amounts written next to a currency symbol, before it (₹1500) or after it (1500 rs).
 
     Matching ignores case, and a dot after the symbol is allowed (Rs. 1500). A number with
@@ -103,7 +128,7 @@ def extract_amounts(text: str, symbols: list[str]) -> list[Decimal]:
         return []
     clean = _without_urls(text)
     before, after = _amount_patterns(symbols)
-    found: list[tuple[int, Decimal]] = []
+    found: list[tuple[int, Found[Decimal]]] = []
     taken: list[tuple[int, int]] = []
     for pattern in (before, after):
         for m in pattern.finditer(clean):
@@ -111,8 +136,10 @@ def extract_amounts(text: str, symbols: list[str]) -> list[Decimal]:
             if any(start < span[1] and span[0] < end for start, end in taken):
                 continue  # "₹500 Rs 600": 500 already belongs to ₹
             taken.append(span)
-            found.append((span[0], _to_decimal(m.group("num"), bool(m.group("k")))))
-    return [value for _, value in sorted(found, key=lambda item: item[0])]
+            value = _to_decimal(m.group("num"), bool(m.group("k")))
+            # The mark covers the symbol too ("₹1200", "1500 rs"); order follows the number.
+            found.append((span[0], Found(m.start(), m.end(), value)))
+    return [f for _, f in sorted(found, key=lambda item: item[0])]
 
 
 # ---------------------------------------------------------------- dates
@@ -183,6 +210,10 @@ def _make_date(today: date, day: int, month: int, year: int | None) -> date | No
 
 
 def extract_dates(text: str, now: datetime, tz: str, relative: bool = True) -> list[date]:
+    return [f.value for f in find_dates(text, now, tz, relative)]
+
+
+def find_dates(text: str, now: datetime, tz: str, relative: bool = True) -> list[Found[date]]:
     """Dates a reply names, resolved in the business's timezone `tz`.
 
     `21 Dec`, `21st December`, `Dec 21`, `December 21, 2026`, `21/12` and `21/12/2026` (day
@@ -239,7 +270,7 @@ def extract_dates(text: str, now: datetime, tz: str, relative: bool = True) -> l
         offset = 1 if m.group("word").lower() == "tomorrow" else 0
         found.append((m.start(), m.end(), today + timedelta(days=offset)))
 
-    return [d for _, _, d in sorted(found, key=lambda item: item[0])]
+    return [Found(start, end, d) for start, end, d in sorted(found, key=lambda item: item[0])]
 
 
 # ---------------------------------------------------------------- times
@@ -252,22 +283,29 @@ _TWENTY_FOUR_HOUR = re.compile(r"(?<![\d.:])(?P<hour>[01]?\d|2[0-3]):(?P<minute>
 
 
 def extract_times(text: str) -> list[time]:
+    return [f.value for f in find_times(text)]
+
+
+def find_times(text: str) -> list[Found[time]]:
     """Times of day: `7 pm`, `7pm`, `7:30 PM`, `7.30 pm`, `10 a.m.` and 24-hour `19:00`."""
     clean = _without_urls(text)
-    found: list[tuple[int, time]] = []
+    found: list[Found[time]] = []
     taken: list[tuple[int, int]] = []
     for m in _TWELVE_HOUR.finditer(clean):
         hour = int(m.group("hour"))
         if not 1 <= hour <= 12:
             continue
         hour = hour % 12 + (12 if m.group("half").lower() == "p" else 0)
-        found.append((m.start(), time(hour, int(m.group("minute") or 0))))
+        # "7:30 PM." ends a sentence; only "p.m." keeps its last dot.
+        written = m.group().lower()
+        end = m.end() - (written.endswith(".") and not written.endswith(".m."))
+        found.append(Found(m.start(), end, time(hour, int(m.group("minute") or 0))))
         taken.append(m.span())
     for m in _TWENTY_FOUR_HOUR.finditer(clean):
         if any(start < m.end() and m.start() < end for start, end in taken):
             continue  # already read as 7:30 PM
-        found.append((m.start(), time(int(m.group("hour")), int(m.group("minute")))))
-    return [t for _, t in sorted(found, key=lambda item: item[0])]
+        found.append(Found(m.start(), m.end(), time(int(m.group("hour")), int(m.group("minute")))))
+    return sorted(found, key=lambda f: f.start)
 
 
 # ---------------------------------------------------------------- phone numbers
@@ -280,6 +318,10 @@ _MIN_PHONE_DIGITS = 10
 
 
 def extract_phones(text: str) -> list[str]:
+    return [f.value for f in find_phones(text)]
+
+
+def find_phones(text: str) -> list[Found[str]]:
     """Phone numbers as bare digit strings (`+91 98765 43210` -> `919876543210`).
 
     A run of digits, single spaces and hyphens counts when it has at least 10 digits.
@@ -288,5 +330,5 @@ def extract_phones(text: str) -> list[str]:
     for m in _PHONE.finditer(_without_urls(text)):
         digits = re.sub(r"\D", "", m.group())
         if len(digits) >= _MIN_PHONE_DIGITS:
-            phones.append(digits)
+            phones.append(Found(m.start(), m.end(), digits))
     return phones
