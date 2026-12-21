@@ -19,10 +19,12 @@ COPY README.md LICENSE ./
 COPY src ./src
 RUN uv sync --locked --no-dev
 
-COPY examples/eventco ./knowledge
-
 RUN useradd --system --uid 10001 --home-dir /app wingman \
     && mkdir /data && chown wingman /data
+
+# Owned by the app's user, so the dashboard editor can save into the example when no folder is mounted
+# over it (BW-58/59). Saves there last only as long as the container: mount a folder to keep them.
+COPY --chown=wingman examples/eventco ./knowledge
 USER wingman
 
 ENV PATH=/app/.venv/bin:$PATH \
