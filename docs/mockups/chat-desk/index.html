@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat-style Desk mockups (BW-48)</title>
+<style>
+/* Mockups for BW-48: three directions for a chat-style Desk. Static: nothing here talks to a server.
+   Colours and type are the app's own (src/wingman_leads/web/static/app.css). */
+@font-face {
+  font-family: Manrope; font-style: normal; font-weight: 400 800; font-display: swap;
+  src: url("fonts/manrope-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: Manrope; font-style: normal; font-weight: 400 800; font-display: swap;
+  src: url("fonts/manrope-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* ---------------------------------------------------------------- the app's tokens */
+.light {
+  --canvas: #f7f8f9; --panel: #ffffff; --ink: #1a2330; --muted: #5e6a78; --line: #d8dce3;
+  --primary: #b82c3a; --primary-hover: #8f1e29; --primary-ink: #ffffff; --primary-soft: #f9ecec;
+  --selected: #eef0f3; --ring: #ef505f; --waiting: #efa700; --waiting-ink: #7a5000;
+  --waiting-soft: #fef4c7; --alert: #c9202f; --alert-soft: #fef1f2; --ok: #0d7349; --ok-soft: #e6f4ee;
+  --chat-bg: #eef0f3;
+}
+.dark {
+  --canvas: #111820; --panel: #1a2330; --ink: #f7f8f9; --muted: #9aa4b2; --line: #2e3844;
+  --primary: #ef505f; --primary-hover: #f37480; --primary-ink: #111820; --primary-soft: #3a1219;
+  --selected: #2e3844; --ring: #ef505f; --waiting: #efa700; --waiting-ink: #f8bc1e;
+  --waiting-soft: #2e1f00; --alert: #f25260; --alert-soft: #310810; --ok: #3dc28e; --ok-soft: #0c2a1f;
+  --chat-bg: #0d131a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 Manrope, ui-sans-serif, system-ui, sans-serif; background: #e4e7ec; color: #1a2330; }
+:focus-visible { outline: 2px solid #ef505f; outline-offset: 2px; }
+button { font: inherit; color: inherit; }
+
+/* ---------------------------------------------------------------- the viewer around the mockups */
+.viewer-bar { position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; align-items: center;
+  padding: 0.75rem 1rem; background: #ffffff; border-bottom: 1px solid #d8dce3; }
+.viewer-bar h1 { font-size: 1rem; margin: 0 0.5rem 0 0; font-weight: 800; }
+.seg { display: inline-flex; border: 1px solid #d8dce3; border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: none; padding: 0.35rem 0.7rem; cursor: pointer; font-size: 0.85rem; font-weight: 600; color: #5e6a78; }
+.seg button + button { border-left: 1px solid #d8dce3; }
+.seg button[aria-pressed="true"] { background: #1a2330; color: #fff; }
+.viewer-bar label { font-size: 0.8rem; color: #5e6a78; font-weight: 600; margin-right: 0.35rem; }
+.viewer { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1.25rem; padding: 1.25rem; align-items: start; }
+@media (max-width: 900px) { .viewer { grid-template-columns: 1fr; } }
+.stage { display: grid; justify-items: center; }
+/* "#...&only=1" shows just the device, for screenshots. */
+body.only .viewer-bar, body.only .notes { display: none; }
+body.only .viewer { grid-template-columns: 1fr; padding: 20px; }
+.notes { background: #fff; border: 1px solid #d8dce3; border-radius: 10px; padding: 1rem 1.1rem; font-size: 0.9rem; }
+.notes h2 { font-size: 1.05rem; margin: 0 0 0.25rem; }
+.notes h3 { font-size: 0.9rem; margin: 1rem 0 0.25rem; }
+.notes p, .notes ul { margin: 0.25rem 0; }
+.notes ul { padding-left: 1.1rem; }
+
+/* Device frames. The laptop is drawn at 1280 x 800 and scaled to fit. */
+.phone { width: 390px; height: 844px; border-radius: 36px; border: 10px solid #1a2330; overflow: hidden; position: relative; box-shadow: 0 20px 50px rgba(26,35,48,0.25); }
+.laptop-wrap { width: 100%; }
+.laptop { width: 1280px; height: 800px; border-radius: 12px; border: 8px solid #1a2330; overflow: hidden; position: relative; transform-origin: top left; box-shadow: 0 20px 50px rgba(26,35,48,0.25); }
+
+/* ---------------------------------------------------------------- the app, inside a frame */
+.app { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--canvas); color: var(--ink); font-size: 15px; }
+.topbar { display: flex; align-items: center; gap: 1rem; height: 52px; padding: 0 1rem; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
+.brand { font-weight: 800; font-size: 1.05rem; }
+.nav { display: flex; gap: 0.25rem; margin-left: auto; }
+.nav > span { padding: 0.35rem 0.7rem; border-radius: 8px; color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+.nav > span.on { background: var(--selected); color: var(--ink); }
+.count { display: inline-grid; place-items: center; min-width: 1.35rem; height: 1.35rem; padding: 0 0.3rem; margin-left: 0.3rem; border-radius: 999px; background: var(--waiting); color: #1a2330; font-size: 0.75rem; font-weight: 800; }
+.body { flex: 1; min-height: 0; display: grid; }
+.laptop .body { grid-template-columns: 340px minmax(0, 1fr); }
+.laptop .body.with-info { grid-template-columns: 340px minmax(0, 1fr) 300px; }
+.phone .tabbar { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); background: var(--panel); padding: 0.3rem 0.3rem 1.1rem; }
+.phone .tabbar span { text-align: center; font-size: 0.78rem; font-weight: 600; color: var(--muted); padding: 0.45rem 0; border-radius: 8px; }
+.phone .tabbar span.on { color: var(--ink); background: var(--selected); }
+
+/* Chat list */
+.list { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.list-head { padding: 0.85rem 1rem 0.5rem; display: grid; gap: 0.6rem; }
+.list-head h2 { margin: 0; font-size: 1.15rem; font-weight: 800; }
+.search { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-radius: 10px; background: var(--canvas); color: var(--muted); font-size: 0.9rem; }
+.tabs { display: flex; gap: 0.35rem; }
+.tabs span { padding: 0.3rem 0.75rem; border-radius: 999px; font-size: 0.85rem; font-weight: 700; color: var(--muted); border: 1px solid var(--line); }
+.tabs span.on { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.rows { overflow: hidden; flex: 1; }
+.group-label { padding: 0.7rem 1rem 0.3rem; font-size: 0.8rem; font-weight: 700; color: var(--muted); display: flex; justify-content: space-between; }
+.row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 0.15rem 0.75rem; padding: 0.65rem 1rem; align-items: center; position: relative; }
+.row + .row::after { content: ""; position: absolute; top: 0; left: 4.75rem; right: 0; border-top: 1px solid var(--line); }
+.row.sel { background: var(--selected); }
+.row.sel::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--primary); }
+.avatar { grid-row: span 2; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 0.95rem; color: #fff; }
+.row .name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .when { font-size: 0.78rem; color: var(--muted); text-align: right; white-space: nowrap; }
+.row .when.wait { color: var(--waiting-ink); font-weight: 800; }
+.row .preview { color: var(--muted); font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.unread .preview { color: var(--ink); font-weight: 600; }
+.row .marks { display: flex; gap: 0.3rem; justify-content: flex-end; align-items: center; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); }
+.flag { font-size: 0.72rem; font-weight: 800; padding: 0.05rem 0.4rem; border-radius: 6px; background: var(--alert-soft); color: var(--alert); white-space: nowrap; }
+.waitpill { font-size: 0.72rem; font-weight: 800; padding: 0.05rem 0.45rem; border-radius: 6px; background: var(--waiting-soft); color: var(--waiting-ink); white-space: nowrap; }
+.row.waiting-edge { box-shadow: inset 4px 0 0 var(--waiting); }
+.ticks { letter-spacing: -0.18em; margin-right: 0.2em; }
+.ticks.read { color: #2f7de1; }
+
+/* Chat */
+.chat { display: flex; flex-direction: column; min-height: 0; background: var(--chat-bg); }
+.chat-head { flex: none; display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 1rem; background: var(--panel); border-bottom: 1px solid var(--line); }
+.chat-head .avatar { width: 38px; height: 38px; font-size: 0.85rem; grid-row: auto; }
+.chat-head .who { display: grid; line-height: 1.25; min-width: 0; }
+.chat-head .who strong { font-size: 1rem; }
+.chat-head .who span { font-size: 0.78rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-head .who span.closing { color: var(--waiting-ink); font-weight: 700; }
+.chat-head .who span.closed { color: var(--alert); font-weight: 700; }
+.chat-head .tools { margin-left: auto; display: flex; gap: 0.25rem; }
+.iconbtn { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; color: var(--muted); font-weight: 800; border: 0; background: none; font-size: 1.05rem; }
+.iconbtn.on { background: var(--selected); color: var(--ink); }
+.back { font-size: 1.6rem; color: var(--ink); width: 28px; }
+.thread { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: 0.2rem; padding: 0.75rem 1rem; }
+.laptop .thread { padding: 1rem 2.5rem; }
+.sep { align-self: center; margin: 0.6rem 0; padding: 0.15rem 0.7rem; border-radius: 8px; background: var(--panel); color: var(--muted); font-size: 0.78rem; font-weight: 700; border: 1px solid var(--line); }
+.sys { align-self: center; margin: 0.5rem 0; font-size: 0.8rem; color: var(--muted); text-align: center; }
+.earlier { align-self: center; margin: 0.25rem 0 0.5rem; padding: 0.35rem 0.9rem; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 0.82rem; font-weight: 700; color: var(--ink); }
+.msg { max-width: 78%; padding: 0.4rem 0.7rem 0.3rem; border-radius: 14px; background: var(--panel); position: relative; box-shadow: 0 1px 0 rgba(26,35,48,0.06); }
+.laptop .msg { max-width: 62%; }
+.msg.in { align-self: flex-start; }
+.msg.out { align-self: flex-end; background: var(--primary-soft); }
+.msg.in.tail { border-bottom-left-radius: 4px; }
+.msg.out.tail { border-bottom-right-radius: 4px; }
+.msg.tail { margin-bottom: 0.45rem; }
+.msg .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg .meta { float: right; margin: 0.35rem 0 -0.15rem 0.75rem; font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
+.msg .by { display: block; font-size: 0.72rem; font-weight: 700; color: var(--primary); margin-bottom: 0.1rem; }
+.msg.media .text { color: var(--muted); font-style: normal; }
+.msg .fail { display: block; clear: both; font-size: 0.78rem; color: var(--alert); padding-top: 0.2rem; }
+
+/* Composer */
+.dock { flex: none; padding: 0.5rem 0.75rem 0.75rem; display: grid; gap: 0.5rem; }
+.laptop .dock { padding: 0.5rem 2.5rem 1rem; }
+.composer { display: flex; align-items: flex-end; gap: 0.5rem; }
+.input { flex: 1; min-height: 44px; padding: 0.6rem 1rem; border-radius: 22px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
+.send { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--primary); color: var(--primary-ink); font-weight: 800; border: 0; flex: none; }
+.send.off { background: var(--line); color: var(--muted); }
+.note { padding: 0.5rem 0.75rem; border-radius: 10px; background: var(--waiting-soft); color: var(--ink); font-size: 0.85rem; border-left: 3px solid var(--waiting); }
+.note strong { color: var(--waiting-ink); }
+.banner { padding: 0.6rem 0.85rem; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 0.88rem; }
+.banner.closed { border-color: transparent; background: var(--alert-soft); color: var(--ink); }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 0.9rem; border-radius: 999px; font-weight: 700; font-size: 0.88rem; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+.btn.primary { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); }
+.btn.quiet { border-color: transparent; background: none; color: var(--muted); }
+.checks { font-size: 0.8rem; font-weight: 700; }
+.checks.ok { color: var(--ok); }
+.checks.bad { color: var(--alert); }
+.failures { margin: 0.25rem 0 0; padding-left: 1.1rem; font-size: 0.82rem; color: var(--alert); }
+
+/* Direction A: the suggestion is a dashed bubble on our side, above the composer */
+.suggest-a { align-self: flex-end; max-width: 85%; display: grid; gap: 0.4rem; }
+.laptop .suggest-a { max-width: 62%; }
+.suggest-a .bubble { padding: 0.5rem 0.75rem; border-radius: 14px 14px 4px 14px; border: 1.5px dashed var(--primary); background: var(--panel); }
+.suggest-a .bubble.bad { border-color: var(--alert); }
+.suggest-a .label { font-size: 0.75rem; font-weight: 800; color: var(--primary); display: flex; justify-content: space-between; gap: 0.75rem; }
+.suggest-a .actions { display: flex; gap: 0.4rem; justify-content: flex-end; }
+.suggest-a .text { white-space: pre-wrap; }
+.suggest-a .clip { max-height: 9.5rem; overflow: hidden; position: relative; }
+.suggest-a .clip::after { content: ""; position: absolute; inset: auto 0 0 0; height: 2.5rem; background: linear-gradient(transparent, var(--panel)); }
+.more { font-size: 0.8rem; font-weight: 700; color: var(--primary); }
+
+/* Direction B: the composer opens holding the draft */
+.tray { border-radius: 16px; background: var(--panel); border: 1.5px solid var(--line); overflow: hidden; }
+.tray.bad { border-color: var(--alert); }
+.tray-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.85rem; border-bottom: 1px solid var(--line); font-size: 0.8rem; font-weight: 700; color: var(--muted); }
+.tray-head .checks { margin-left: auto; }
+.tray-text { padding: 0.65rem 0.85rem; white-space: pre-wrap; min-height: 5rem; }
+.tray-text.scroll { max-height: 11rem; overflow: hidden; position: relative; }
+.tray-text.scroll::after { content: ""; position: absolute; right: 4px; top: 8px; bottom: 8px; width: 4px; border-radius: 4px; background: var(--line); }
+.chips { display: flex; flex-wrap: wrap; gap: 0.35rem; padding: 0 0.85rem 0.55rem; }
+.chip { font-size: 0.75rem; font-weight: 700; padding: 0.15rem 0.55rem; border-radius: 999px; background: var(--selected); color: var(--ink); }
+.tray-foot { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.6rem 0.6rem 0.85rem; }
+.tray-foot .btn.primary { margin-left: auto; padding: 0 1.25rem; }
+
+/* Direction C: the reply card hangs under the question; facts in it are marked */
+.reply-card { align-self: flex-end; max-width: 88%; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); overflow: hidden; margin: 0.25rem 0 0.25rem; }
+.laptop .reply-card { max-width: 66%; }
+.reply-card .quote { padding: 0.4rem 0.75rem; font-size: 0.8rem; color: var(--muted); border-left: 3px solid var(--muted); margin: 0.6rem 0.75rem 0; background: var(--canvas); border-radius: 0 6px 6px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reply-card .text { padding: 0.5rem 0.75rem; white-space: pre-wrap; }
+.reply-card .foot { display: flex; gap: 0.4rem; align-items: center; padding: 0.45rem 0.6rem 0.55rem 0.75rem; border-top: 1px solid var(--line); }
+.reply-card .foot .btn.primary { margin-left: auto; }
+.fact { border-radius: 4px; padding: 0 0.15rem; font-weight: 700; }
+.fact.ok { background: var(--ok-soft); color: var(--ok); box-shadow: inset 0 -2px 0 var(--ok); }
+.fact.no { background: var(--alert-soft); color: var(--alert); text-decoration: underline wavy var(--alert); text-underline-offset: 3px; }
+.legend { font-size: 0.75rem; color: var(--muted); padding: 0 0.75rem 0.45rem; }
+.legend b { color: var(--ok); }
+.legend b.no { color: var(--alert); }
+.fixline { margin: 0 0.75rem 0.5rem; padding: 0.4rem 0.6rem; border-radius: 8px; background: var(--alert-soft); color: var(--alert); font-size: 0.82rem; }
+
+/* Info panel */
+.info { background: var(--panel); border-left: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+.phone .info { position: absolute; inset: 0; border-left: 0; z-index: 5; }
+.info-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.6rem 1rem; border-bottom: 1px solid var(--line); font-weight: 800; }
+.info-head .iconbtn { margin-left: auto; }
+.info-body { padding: 0.75rem 1rem; display: grid; gap: 1rem; overflow: hidden; }
+.info-lead { display: grid; justify-items: center; gap: 0.3rem; text-align: center; padding: 0.5rem 0; }
+.info-lead .avatar { width: 64px; height: 64px; font-size: 1.3rem; grid-row: auto; }
+.info section h3 { margin: 0 0 0.35rem; font-size: 0.85rem; font-weight: 800; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 0.75rem; font-size: 0.85rem; margin: 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; }
+.factcard { padding: 0.5rem 0.65rem; border-radius: 8px; background: var(--canvas); font-size: 0.85rem; display: grid; margin-bottom: 0.35rem; }
+.history { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.3rem; font-size: 0.83rem; }
+.history li { display: flex; justify-content: space-between; gap: 0.5rem; }
+.history span:last-child { color: var(--muted); white-space: nowrap; }
+
+/* Empty states */
+.empty { display: grid; place-content: center; justify-items: center; gap: 0.5rem; text-align: center; padding: 2rem; color: var(--muted); height: 100%; }
+.empty strong { color: var(--ink); font-size: 1.05rem; }
+.empty .glyph { width: 72px; height: 72px; border-radius: 22px; background: var(--primary-soft); display: grid; place-items: center; font-size: 2rem; color: var(--primary); }
+</style>
+</head>
+<body>
+<div class="viewer-bar" role="toolbar" aria-label="Mockup controls">
+  <h1>Chat-style Desk (BW-48)</h1>
+  <span><label>Direction</label><span class="seg" data-key="dir"></span></span>
+  <span><label>Screen</label><span class="seg" data-key="screen"></span></span>
+  <span><label>Device</label><span class="seg" data-key="device"></span></span>
+  <span><label>Theme</label><span class="seg" data-key="theme"></span></span>
+</div>
+<div class="viewer">
+  <div class="stage" id="stage"></div>
+  <aside class="notes" id="notes" aria-live="polite"></aside>
+</div>
+
+<script>
+// "Now" is Thu 17 Dec 2026, 11:40 in Mumbai, so the Saturday Mixer (Sat 19 Dec, 7 PM) is still ahead.
+const OPTIONS = {
+  dir: [["A", "A: Thread"], ["B", "B: Draft in the box"], ["C", "C: Checked facts"]],
+  screen: [
+    ["list", "Chat list"], ["pass", "Suggestion, checks pass"], ["fail", "Suggestion, checks fail"],
+    ["closed", "Window closed"], ["info", "Info panel"], ["empty", "No chats yet"],
+    ["longdraft", "Long draft"], ["longchat", "Long chat"],
+  ],
+  device: [["phone", "Phone 390"], ["laptop", "Laptop"]],
+  theme: [["light", "Light"], ["dark", "Dark"]],
+};
+const params = new URLSearchParams(location.hash.slice(1));
+if (params.get("only")) document.body.classList.add("only");
+const state = Object.fromEntries(
+  Object.entries({ dir: "A", screen: "pass", device: "phone", theme: "light" }).map(
+    ([k, v]) => [k, new URLSearchParams(location.hash.slice(1)).get(k) || v]
+  )
+);
+
+const AVATAR = ["#b5523b", "#2f6f8f", "#7a5ea8", "#3c7d4f", "#a8742b", "#8a3d6b", "#456a9e"];
+const LEADS = [
+  { id: 1, name: "Asha Rao", phone: "+91 98201 44317", when: "12 min", wait: true, preview: "Is the mixer this Saturday? And how much?", status: "waiting", cats: ["Price", "Date & venue"] },
+  { id: 2, name: "Nisha Iyer", phone: "+91 99300 18264", when: "48 min", wait: true, preview: "Is it okay to come alone? I've never been to one", status: "waiting", high: "Sensitive: is this for me", cats: ["Is this for me (sensitive)"] },
+  { id: 3, name: "Rohan Kulkarni", phone: "+91 98670 52109", when: "1 h 20", wait: true, preview: "Price for 2 people?", status: "waiting", high: "Checks failed", cats: ["Price"] },
+  { id: 4, name: "Meera Joshi", phone: "+91 90040 77812", when: "11:02", preview: "📷 Photo", status: "unanswered", unread: true, cats: [] },
+  { id: 5, name: "Arjun Mehta", phone: "+91 98196 30455", when: "Yesterday", preview: "You: See you on Saturday! The Lantern Room…", out: "read", status: "answered", cats: ["Date & venue"] },
+  { id: 6, name: "Kabir Shah", phone: "+91 97690 21388", when: "Mon", preview: "Thanks, I'll think about it", status: "answered", cats: ["Booking"] },
+  { id: 7, name: "Priya Nair", phone: "+91 98330 61902", when: "14 Dec", preview: "Do you have one in Andheri?", status: "closed", cats: ["Date & venue"] },
+];
+const by = (id) => LEADS.find((l) => l.id === id);
+const initials = (n) => n.split(" ").map((p) => p[0]).join("");
+const avatar = (l) => `<span class="avatar" style="background:${AVATAR[(l.id - 1) % AVATAR.length]}" aria-hidden="true">${initials(l.name)}</span>`;
+
+// The suggestion text, as segments: plain text, or a fact the checks read out of it.
+const PASS = ["Hi Asha! Yes, our next mixer is on ", { t: "Sat 19 Dec, 7 PM", ok: true, src: "Saturday Mixer, Bandra: starts" }, " at ",
+  { t: "The Lantern Room, Hill Road, Bandra West", ok: true, src: "Saturday Mixer, Bandra: location" }, ". Tickets are ",
+  { t: "₹1500", ok: true, src: "Saturday Mixer, Bandra: price" }, " and include one drink and snacks. You can book here: ",
+  { t: "pay.example.com/ev1", ok: true, src: "Saturday Mixer, Bandra: payment link" }];
+const FAIL = ["Hi Rohan! Tickets are ", { t: "₹1200", ok: false, src: "No price of ₹1200 in the knowledge. Saturday Mixer is ₹1500." },
+  " per person, so ", { t: "₹2400", ok: false, src: "No price of ₹2400 in the knowledge." }, " for two. Your friend books their own ticket here: ",
+  { t: "pay.example.com/ev1", ok: true, src: "Saturday Mixer, Bandra: payment link" }];
+const LONG = ["Hi Asha! Happy to explain how the evening works.\n\nYou arrive at ", { t: "7 PM", ok: true, src: "starts" },
+  " and the host welcomes you and introduces you to a few people. We play two short group games so conversations start easily.\n\nAfter that the rest of the evening is free mingling with food and drinks. Most guests come on their own, so you won't be the only one.\n\nThe ticket is ",
+  { t: "₹1500", ok: true, src: "price" }, " and covers entry, the hosted games, one drink and snacks. Further drinks are at the bar.\n\nDress is smart casual. It ends around 10 PM.\n\nBook here: ",
+  { t: "pay.example.com/ev1", ok: true, src: "payment link" }, "\n\nAny other questions, just ask!"];
+const plain = (segs) => segs.map((s) => (typeof s === "string" ? s : s.t)).join("");
+const marked = (segs) => segs.map((s) => typeof s === "string" ? esc(s)
+  : `<span class="fact ${s.ok ? "ok" : "no"}" title="${esc(s.src)}">${esc(s.t)}</span>`).join("");
+function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+// ---------------------------------------------------------------- chat list
+function listRow(l, sel, dir) {
+  const ticks = l.out ? `<span class="ticks ${l.out}">✓✓</span>` : "";
+  const preview = l.out ? l.preview.replace(/^You: /, "") : l.preview;
+  let marks = "";
+  if (l.wait && dir !== "B") marks += `<span class="waitpill">${l.when}</span>`;
+  if (l.high) marks += `<span class="flag" title="${esc(l.high)}">${dir === "C" ? "Urgent" : "!"}</span>`;
+  if (l.unread) marks += `<span class="dot" aria-label="Unread"></span>`;
+  const when = l.wait ? (dir === "B" ? `<span class="when wait">${l.when}</span>` : `<span class="when"></span>`) : `<span class="when">${l.when}</span>`;
+  const cls = ["row", sel ? "sel" : "", l.unread ? "unread" : "", l.wait && dir === "B" ? "waiting-edge" : ""].join(" ");
+  return `<div class="${cls}">${avatar(l)}<span class="name">${esc(l.name)}</span>${when}
+    <span class="preview">${l.out ? "You: " + ticks : ""}${esc(preview)}</span><span class="marks">${marks}</span></div>`;
+}
+function chatList(dir, selId, empty) {
+  if (empty) {
+    return `<div class="list"><div class="list-head"><h2>Chats</h2></div>
+      <div class="empty"><span class="glyph" aria-hidden="true">✉</span><strong>No chats yet</strong>
+      <span>When a lead writes to your number, the chat appears here and Wingman drafts a reply.</span>
+      <span class="btn" style="margin-top:0.5rem">Try the simulator</span></div></div>`;
+  }
+  const waiting = LEADS.filter((l) => l.wait);
+  const rest = LEADS.filter((l) => !l.wait);
+  let rows;
+  if (dir === "A") {
+    rows = `<div class="group-label"><span>Waiting for you</span><span>oldest first</span></div>`
+      + [...waiting].reverse().map((l) => listRow(l, l.id === selId, dir)).join("")
+      + `<div class="group-label"><span>Everyone else</span></div>` + rest.map((l) => listRow(l, l.id === selId, dir)).join("");
+  } else if (dir === "B") {
+    rows = [...waiting].reverse().concat(rest).map((l) => listRow(l, l.id === selId, dir)).join("");
+  } else {
+    const high = waiting.filter((l) => l.high).reverse();
+    const normal = waiting.filter((l) => !l.high);
+    rows = `<div class="group-label"><span>Urgent</span><span>${high.length}</span></div>` + high.map((l) => listRow(l, l.id === selId, dir)).join("")
+      + `<div class="group-label"><span>Waiting for you</span><span>${normal.length}</span></div>` + normal.map((l) => listRow(l, l.id === selId, dir)).join("")
+      + `<div class="group-label"><span>Recent</span></div>` + rest.map((l) => listRow(l, l.id === selId, dir)).join("");
+  }
+  const tabs = dir === "C" ? "" : `<div class="tabs"><span class="${dir === "A" ? "" : "on"}">All</span><span class="${dir === "A" ? "on" : ""}">Waiting 3</span><span>Unread 1</span></div>`;
+  return `<div class="list"><div class="list-head"><h2>Chats</h2><div class="search">⌕ <span>Search names, numbers, messages</span></div>${tabs}</div>
+    <div class="rows">${rows}</div></div>`;
+}
+
+// ---------------------------------------------------------------- conversation
+const m = (dir, text, time, opts = {}) => ({ dir, text, time, ...opts });
+function thread(lead, screen) {
+  if (lead.id === 1 && screen === "longchat") {
+    return [{ earlier: 184 }, { sep: "Mon 14 Dec" }, m("in", "Hi, saw your post on Instagram", "18:02"), m("out", "Hi Asha! Thanks for writing. Our next mixer is Sat 19 Dec in Bandra. Want the details?", "18:03", { ticks: "read", wingman: true }),
+      m("in", "Yes please", "18:10"), { sep: "Yesterday" }, m("in", "Sorry got busy. Is the mixer this Saturday?", "21:44"), m("in", "And how much?", "21:44"), { sep: "Today" }, m("in", "Hello?", "11:28")];
+  }
+  if (lead.id === 1) {
+    return [{ sep: "Today" }, m("in", "Hi! Saw your post on Instagram", "11:26"), m("in", "Is the mixer this Saturday? And how much?", "11:28")];
+  }
+  if (lead.id === 3) {
+    return [{ sep: "Yesterday" }, m("in", "Hey, is the Bandra one still on?", "19:05"), m("out", "Hi Rohan! Yes, Sat 19 Dec at 7 PM at The Lantern Room, Bandra West.", "19:05", { ticks: "read", wingman: true }),
+      { sep: "Today" }, m("in", "Cool. I want to bring a friend", "10:18"), m("in", "Price for 2 people?", "10:19")];
+  }
+  if (lead.id === 7) {
+    return [{ sep: "Sat 12 Dec" }, m("in", "Hi, are your events only in Bandra?", "16:40"), m("out", "Hi Priya! This month's mixer is in Bandra. We announce new venues on Instagram first.", "16:52", { ticks: "delivered" }),
+      { sep: "Sun 13 Dec" }, m("in", "Do you have one in Andheri?", "09:31"), { sys: "Reply window closed Mon 14 Dec, 09:31. Free text can't reach Priya now." }];
+  }
+  return [];
+}
+function renderThread(items, opts) {
+  let html = "";
+  items.forEach((it, i) => {
+    if (it.earlier) { html += `<span class="earlier">Show ${it.earlier} earlier messages</span>`; return; }
+    if (it.sep) { html += `<span class="sep">${it.sep}</span>`; return; }
+    if (it.sys) { html += `<span class="sys">${esc(it.sys)}</span>`; return; }
+    const next = items[i + 1];
+    const tail = !next || next.dir !== it.dir;
+    const ticks = it.ticks ? `<span class="ticks ${it.ticks === "read" ? "read" : ""}" aria-label="${it.ticks === "read" ? "Read" : "Delivered"}">✓✓</span>` : "";
+    const byline = it.wingman ? `<span class="by">Sent by Wingman</span>` : "";
+    html += `<div class="msg ${it.dir}${tail ? " tail" : ""}">${byline}<span class="text">${esc(it.text)}</span><span class="meta">${it.time} ${ticks}</span></div>`;
+  });
+  return html;
+}
+function chatHead(lead, device, screen, infoOn) {
+  const win = lead.id === 7 ? `<span class="closed">Window closed</span>` : lead.id === 3 ? `<span>${lead.phone}</span>` : `<span>${lead.phone}</span>`;
+  return `<div class="chat-head">${device === "phone" ? `<span class="back" aria-label="Back">‹</span>` : ""}${avatar(lead)}
+    <span class="who"><strong>${esc(lead.name)}</strong>${win}</span>
+    <span class="tools"><button class="iconbtn${infoOn ? " on" : ""}" aria-label="Chat info">ⓘ</button><button class="iconbtn" aria-label="More">⋮</button></span></div>`;
+}
+function suggestion(dir, lead, screen) {
+  const segs = screen === "fail" ? FAIL : screen === "longdraft" ? LONG : PASS;
+  const bad = screen === "fail";
+  const checks = bad ? `<span class="checks bad">2 facts don't match</span>` : `<span class="checks ok">✓ Checks passed</span>`;
+  const failures = bad ? `<ul class="failures"><li>₹1200 isn't a price in the knowledge. Saturday Mixer is ₹1500.</li><li>₹2400 isn't a price in the knowledge.</li></ul>` : "";
+  const long = screen === "longdraft";
+  if (dir === "A") {
+    return `<div class="suggest-a"><div class="bubble${bad ? " bad" : ""}"><span class="label"><span>Suggested by Wingman</span>${checks}</span>
+      <div class="${long ? "clip" : ""}"><span class="text">${esc(plain(segs))}</span></div>${long ? `<span class="more">Show all 14 lines</span>` : ""}${failures}</div>
+      <div class="actions"><span class="btn quiet">Dismiss</span><span class="btn">Edit</span><span class="btn primary">Send</span></div></div>`;
+  }
+  if (dir === "B") {
+    const chips = bad ? `<span class="chip">Saturday Mixer, Bandra</span>` : `<span class="chip">Saturday Mixer, Bandra</span><span class="chip">What's included</span>`;
+    return `<div class="tray${bad ? " bad" : ""}"><div class="tray-head"><span>Wingman's draft, edit freely</span>${checks}</div>
+      <div class="tray-text${long ? " scroll" : ""}">${esc(plain(segs))}</div>${failures ? `<div style="padding:0 0.85rem 0.5rem">${failures}</div>` : ""}
+      <div class="chips">${chips}</div>
+      <div class="tray-foot"><span class="btn quiet">Clear and write my own</span><span class="btn primary">Send</span></div></div>`;
+  }
+  // C
+  const asked = thread(lead, screen).filter((x) => x.dir === "in").pop();
+  const fix = bad ? `<div class="fixline">Two prices don't match the knowledge. Edit them or ask Wingman to try again.</div>` : "";
+  return `<div class="reply-card"><div class="quote">Reply to: ${esc(asked ? asked.text : "")}</div>
+    <div class="text" style="${long ? "max-height:12rem;overflow:hidden" : ""}">${marked(segs)}</div>
+    ${long ? `<span class="more" style="padding:0 0.75rem">Show all 14 lines</span>` : ""}<div class="legend"><b>Green</b>: matches the knowledge.${bad ? ` <b class="no">Red</b>: doesn't. Tap one to see why.` : " Tap one to see where it came from."}</div>${fix}
+    <div class="foot"><span class="btn quiet">Dismiss</span><span class="btn">Edit</span><span class="btn primary">Send</span></div></div>`;
+}
+function dock(dir, lead, screen) {
+  if (lead.id === 7) {
+    return `<div class="dock"><div class="banner closed">The 24-hour reply window has closed, so a free-text reply can't be sent. Only an approved template can reach Priya now.</div></div>`;
+  }
+  const hasDraft = ["pass", "fail", "longdraft", "longchat", "info"].includes(screen);
+  const note = lead.id === 2 ? `<div class="note"><strong>Needs you:</strong> 'Is this for me' is a sensitive category, so a person answers.</div>` : "";
+  if (!hasDraft) return `<div class="dock">${note}<div class="composer"><span class="input">Write a reply</span><span class="send off" aria-label="Send">➤</span></div></div>`;
+  if (dir === "B") return `<div class="dock">${note}${suggestion(dir, lead, screen)}</div>`;
+  return `<div class="dock">${note}<div class="composer"><span class="input">Write your own reply</span><span class="send off" aria-label="Send">➤</span></div></div>`;
+}
+function chat(dir, lead, device, screen, infoOn) {
+  const hasDraft = ["pass", "fail", "longdraft", "longchat", "info"].includes(screen) && lead.id !== 7;
+  let items = renderThread(thread(lead, screen));
+  if (hasDraft && dir !== "B") items += suggestion(dir, lead, screen);
+  return `<div class="chat">${chatHead(lead, device, screen, infoOn)}<div class="thread">${items}</div>${dock(dir, lead, screen)}</div>`;
+}
+function info(dir, lead, device) {
+  const facts = dir === "C"
+    ? `<div class="factcard"><strong>Saturday Mixer, Bandra</strong><span><span class="fact ok">Sat 19 Dec, 7 PM</span></span><span><span class="fact ok">The Lantern Room, Hill Road, Bandra West</span></span><span><span class="fact ok">₹1500</span></span></div>`
+    : `<div class="factcard"><strong>Saturday Mixer, Bandra</strong><span>Sat 19 Dec, 7 PM</span><span>The Lantern Room, Hill Road, Bandra West</span><span>₹1500</span></div><div class="factcard"><strong>What is included in the ticket?</strong><span class="muted" style="color:var(--muted)">FAQ</span></div>`;
+  return `<aside class="info"><div class="info-head">${device === "phone" ? "" : ""}Chat info<button class="iconbtn" aria-label="Close">✕</button></div>
+    <div class="info-body"><div class="info-lead">${avatar(lead)}<strong>${esc(lead.name)}</strong><span style="color:var(--muted);font-size:0.85rem">${lead.phone}</span></div>
+    <section><h3>This reply</h3>${facts}<span class="checks ok">✓ Prices, dates, links and phone numbers match the knowledge</span><p style="margin:0.25rem 0 0;font-size:0.8rem;color:var(--muted)">Written by Claude Haiku</p></section>
+    <section><h3>About this chat</h3><dl class="kv"><dt>Asking about</dt><dd>${lead.cats.join(", ") || "Not sorted yet"}</dd><dt>Priority</dt><dd>Normal</dd>
+      <dt>Window</dt><dd>Open for 23 h 48 min</dd><dt>First wrote</dt><dd>Today, 11:26</dd><dt>Channel</dt><dd>WhatsApp, live</dd></dl></section>
+    <section><h3>Past drafts</h3><ul class="history"><li><span>No earlier drafts</span><span></span></li></ul></section></div></aside>`;
+}
+
+// ---------------------------------------------------------------- one screen
+function screenHtml({ dir, screen, device }) {
+  const empty = screen === "empty";
+  const leadId = { fail: 3, closed: 7 }[screen] || 1;
+  const lead = by(leadId);
+  const infoOn = screen === "info";
+  const nav = device === "laptop"
+    ? `<div class="topbar"><span class="brand">Wingman</span><nav class="nav"><span class="on">Chats${empty ? "" : '<span class="count">3</span>'}</span><span>Overview</span><span>Knowledge</span><span>Settings</span><span>Simulator</span></nav></div>`
+    : "";
+  const tabbar = device === "phone" && (screen === "list" || empty)
+    ? `<div class="tabbar"><span class="on">Chats</span><span>Overview</span><span>Knowledge</span><span>Settings</span></div>` : "";
+  let body;
+  if (device === "phone") {
+    if (screen === "list" || empty) body = chatList(dir, null, empty);
+    else body = `<div style="position:relative;display:grid;min-height:0">${chat(dir, lead, device, screen, infoOn)}${infoOn ? info(dir, lead, device) : ""}</div>`;
+    return `<div class="app">${body ? `<div class="body">${body}</div>` : ""}${tabbar}</div>`;
+  }
+  const right = empty
+    ? `<div class="chat"><div class="empty"><strong>Pick a chat</strong><span>Chats appear here as leads write in.</span></div></div>`
+    : chat(dir, screen === "list" ? by(1) : lead, device, screen === "list" ? "pass" : screen, infoOn);
+  return `<div class="app">${nav}<div class="body${infoOn ? " with-info" : ""}">${chatList(dir, empty ? null : (screen === "list" ? 1 : leadId), empty)}${right}${infoOn ? info(dir, lead, device) : ""}</div></div>`;
+}
+
+const NOTES = {
+  A: {
+    title: "A: Thread",
+    pitch: "The closest to a messenger. Wingman's draft is a dashed bubble on our side of the chat, not yet sent, with Send, Edit and Dismiss under it. The composer below is always empty and always yours.",
+    list: "The list has Waiting / All / Unread tabs. Waiting chats come first, under their own label, oldest first, with how long each has waited.",
+    longdraft: "The bubble clips after about 6 lines with \"Show all 14 lines\". Edit puts the full text in the composer, which grows to 6 lines and then scrolls.",
+    longchat: "Opens at the newest message with the last 100 loaded and \"Show 184 earlier messages\" above them. Day separators keep it scannable.",
+    good: ["Reads like the apps owners already live in", "A suggestion can't be sent by accident: it's clearly not a message yet", "The empty composer makes \"write my own\" obvious"],
+    risk: ["Two places to look: the suggestion and the composer", "Editing takes one extra tap (Edit) compared with today"],
+  },
+  B: {
+    title: "B: Draft in the box",
+    pitch: "The chat looks like a messenger, but the composer opens already holding Wingman's draft, as today. The draft's state, check result and sources sit in the box's header and chips, so everything about the reply is in one place.",
+    list: "One stream: waiting chats pinned on top with an amber edge and their waiting time, then everyone else, newest first. All / Waiting / Unread tabs.",
+    longdraft: "The box grows to about 8 lines, then scrolls inside itself, so the conversation above never disappears.",
+    longchat: "Same as A: the newest 100 messages, \"Show earlier messages\" above.",
+    good: ["The smallest change from today's Desk: Send is one tap", "Edit in place, no mode switch", "Easiest to build: today's composer, restyled"],
+    risk: ["The draft looks a lot like the owner's own typing, so it's easier to send without reading", "A big box on phones pushes the chat up when the keyboard opens"],
+  },
+  C: {
+    title: "C: Checked facts",
+    pitch: "The draft hangs under the question it answers, as a reply card. Every price, date, place and link Wingman wrote is marked: green when it matches the knowledge, red and wavy when it doesn't. Hover or tap a mark to see where it came from.",
+    list: "No tabs. The list is sorted into Urgent, Waiting for you and Recent, so the most pressing chat is always at the top.",
+    longdraft: "The card shows about 8 lines and then fades. The marks stay visible in the part that shows, and \"Show all\" expands the card inline.",
+    longchat: "As A, plus the reply card stays pinned under the question even after scrolling up, with a \"Jump to the reply\" pill.",
+    good: ["The owner sees exactly which facts to double-check, inside the text, before sending", "Makes the fact checks (BW-9, BW-10) visible, which is what sets Wingman apart", "Urgent first matches the priority work in BW-42"],
+    risk: ["The most new UI to build: marks need the extracted facts' positions in the text", "Coloured marks can feel busy on long, fact-heavy replies", "Needs care so green and red aren't the only signal (the wavy underline helps)"],
+  },
+};
+function notes(dir) {
+  const n = NOTES[dir];
+  return `<h2>${n.title}</h2><p>${n.pitch}</p><h3>Chat list</h3><p>${n.list}</p><h3>A long draft (10+ lines)</h3><p>${n.longdraft}</p>
+    <h3>A long chat (200 messages)</h3><p>${n.longchat}</p><h3>Good</h3><ul>${n.good.map((x) => `<li>${x}</li>`).join("")}</ul>
+    <h3>Risks</h3><ul>${n.risk.map((x) => `<li>${x}</li>`).join("")}</ul>
+    <h3>Shared by all three</h3><ul><li>Bubbles grouped by sender, time and ticks inside the bubble, "Sent by Wingman" on automatic replies</li>
+    <li>ⓘ opens the chat info panel: a column on laptops, a full sheet on phones</li><li>Handled outside the chat moves to the ⋮ menu</li>
+    <li>The app's own red, amber and Manrope. No messenger brand colours or marks</li></ul>`;
+}
+
+// ---------------------------------------------------------------- viewer
+function render() {
+  document.querySelectorAll(".seg").forEach((seg) => {
+    const key = seg.dataset.key;
+    seg.innerHTML = OPTIONS[key].map(([v, label]) => `<button type="button" data-v="${v}" aria-pressed="${state[key] === v}">${label}</button>`).join("");
+  });
+  const stage = document.getElementById("stage");
+  const frame = `<div class="${state.device} ${state.theme}">${screenHtml(state)}</div>`;
+  stage.innerHTML = state.device === "laptop" ? `<div class="laptop-wrap">${frame}</div>` : frame;
+  if (state.device === "laptop") fit();
+  document.getElementById("notes").innerHTML = notes(state.dir);
+  history.replaceState(null, "", "#" + new URLSearchParams(state).toString());
+}
+function fit() {
+  const wrap = document.querySelector(".laptop-wrap");
+  const laptop = wrap && wrap.querySelector(".laptop");
+  if (!laptop) return;
+  const scale = Math.min(1, wrap.clientWidth / 1296);
+  laptop.style.transform = `scale(${scale})`;
+  wrap.style.height = `${816 * scale}px`;
+}
+document.querySelector(".viewer-bar").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-v]");
+  if (!b) return;
+  state[b.closest(".seg").dataset.key] = b.dataset.v;
+  render();
+});
+addEventListener("resize", fit);
+render();
+</script>
+</body>
+</html>
