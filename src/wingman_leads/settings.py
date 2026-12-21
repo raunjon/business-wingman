@@ -81,6 +81,50 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     # API at all (its routes answer 404).
     wingman_api_key: SecretStr | None = None
 
+    # Where replies to leads the business's system passed in are handed for delivery, and the
+    # secret that signs each hand-over. Both or neither.
+    relay_send_url: str | None = None
+    relay_secret: SecretStr | None = None
+
+    @field_validator("relay_send_url", mode="before")
+    @classmethod
+    def _relay_url(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+            if not re.match(r"https?://[^/\s]+", value):
+                raise ValueError("RELAY_SEND_URL must be an http:// or https:// address")
+        return value
+
+    @field_validator("relay_secret", mode="before")
+    @classmethod
+    def _relay_secret(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+            if len(value) < MIN_API_KEY_LENGTH:
+                raise ValueError(
+                    f"RELAY_SECRET is shorter than {MIN_API_KEY_LENGTH} characters; use a long "
+                    "random value, e.g. from `openssl rand -hex 32`"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _whole_relay_configuration(self) -> Self:
+        if (self.relay_send_url is None) != (self.relay_secret is None):
+            missing = "RELAY_SECRET" if self.relay_secret is None else "RELAY_SEND_URL"
+            raise ValueError(
+                f"The relay is half configured: {missing} is not set. Set both RELAY_SEND_URL "
+                "and RELAY_SECRET to hand replies to your own system, or neither."
+            )
+        return self
+
+    @property
+    def relay_configured(self) -> bool:
+        return self.relay_send_url is not None and self.relay_secret is not None
+
     @field_validator("wingman_api_key", mode="before")
     @classmethod
     def _api_key(cls, value: object) -> object:

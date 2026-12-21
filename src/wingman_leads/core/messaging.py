@@ -12,6 +12,7 @@ in its own chat). `record_outbound` stores such a message on the lead and treats
 owner replying, so Wingman never drafts an answer to something already answered.
 """
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -21,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from wingman_leads.channels.base import Channel
+from wingman_leads.channels.base import Channel, SendContext
 from wingman_leads.core.reply_wait import stored_seconds
 from wingman_leads.db.models import Draft, Lead, Message
 
@@ -258,7 +259,15 @@ class MessagingCore:
         if channel is None:
             raise ValueError(f"unknown channel '{lead.channel}'")
 
-        external_id = channel.send_text(lead.external_id, text)
+        if getattr(channel, "wants_context", False):
+            context = SendContext(
+                lead_id=lead.id,
+                draft_id=draft_id,
+                idempotency_key=_idempotency_key(session, lead.id, draft_id, text),
+            )
+            external_id = channel.send_text(lead.external_id, text, context=context)
+        else:
+            external_id = channel.send_text(lead.external_id, text)
         message = Message(
             lead_id=lead.id,
             channel=lead.channel,
@@ -352,3 +361,13 @@ def _answered_already(session: Session, lead: Lead, received_at: datetime) -> bo
         unanswered = unanswered.where(Message.id > lead.resolved_up_to_message_id)
     newest = session.scalar(unanswered)
     return newest is None or newest <= replied_at
+
+
+def _idempotency_key(session: Session, lead_id: int, draft_id: int | None, text: str) -> str:
+    """The same for a retry of the same reply: same lead, same newest lead message (the reply
+    answers the same thing), same draft and same text. An edit or a new lead message changes it."""
+    latest_inbound = session.scalar(
+        select(func.max(Message.id)).where(Message.lead_id == lead_id, Message.direction == "in")
+    )
+    seed = f"{lead_id}:{latest_inbound or 0}:{draft_id or ''}:{text}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:40]

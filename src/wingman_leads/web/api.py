@@ -40,6 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
 from wingman_leads.db.models import Lead, Message
 
@@ -223,6 +224,110 @@ def outbound(message: OutboundMessage, request: Request) -> Stored:
         )
     log.info("API: outbound record for lead %d (duplicate: %s)", result.lead_id, result.duplicate)
     return Stored(**vars(result))
+
+
+class StatusReport(BaseModel):
+    """How far a reply Wingman handed your system got."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["sent", "delivered", "read", "failed"] = Field(
+        description="Statuses only move forward (sent → delivered → read); `failed` always wins."
+    )
+    at: AwareDatetime | None = Field(None, description="When it happened. Defaults to now.")
+    error_code: int | None = Field(
+        None,
+        description="For `failed`: the error code, ideally Meta's own (e.g. 131026), so the owner "
+        "sees what it means.",
+    )
+    error: str | None = Field(None, max_length=500, description="For `failed`: the error text.")
+
+
+class StatusNow(BaseModel):
+    message_id: int | None = Field(
+        description="Wingman's id for the message; null when it isn't stored yet (the report "
+        "waits up to an hour for it)."
+    )
+    delivery_status: str | None = Field(description="The message's status after this report.")
+
+
+@router.post(
+    "/messages/{ref}/status",
+    response_model=StatusNow,
+    responses={
+        **_ERRORS,
+        404: {"model": ErrorBody, "description": "No reply with that id was handed over."},
+    },
+    summary="Report how far a reply got",
+    description="`ref` is Wingman's message id, or your system's id with `?by=external_id` "
+    "(the `message_id` your relay endpoint answered). A failure puts the lead back in the "
+    "owner's waiting list and alerts them once.",
+)
+def report_status(
+    ref: str,
+    report: StatusReport,
+    request: Request,
+    by: Literal["wingman_id", "external_id"] = "wingman_id",
+) -> StatusNow:
+    deps = request.app.state.deps
+    now = deps.clock()
+    with deps.session_factory() as session:
+        if by == "wingman_id":
+            message = session.scalar(
+                select(Message).where(
+                    Message.id == (int(ref) if ref.isdigit() else -1),
+                    Message.channel == CHANNEL,
+                    Message.direction == "out",
+                )
+            )
+            if message is None or message.external_id is None:
+                raise ApiError(
+                    404,
+                    "unknown_message",
+                    "No reply with this id was handed to your system. Use ?by=external_id for "
+                    "your own message id.",
+                )
+            external_id = message.external_id
+        else:
+            external_id = ref
+        try:
+            failed = record_status(
+                session,
+                channel=CHANNEL,
+                external_message_id=external_id,
+                status=report.status,
+                at=_at(report.at, now),
+                received_at=now,
+                error_code=report.error_code,
+                error=report.error,
+            )
+            failure = None
+            if failed is not None:
+                failure = handle_failure(
+                    session, failed, now=now, knowledge_version=deps.holder.current.version
+                )
+            session.commit()
+        except Exception as error:
+            session.rollback()
+            log.error("API: storing a status failed (%s)", type(error).__name__)
+            raise ApiError(
+                500, "storage_failed", "Wingman couldn't store this report. Try again."
+            ) from None
+        current = session.execute(
+            select(Message.id, Message.delivery_status).where(
+                Message.channel == CHANNEL,
+                Message.external_id == external_id,
+                Message.direction == "out",
+            )
+        ).first()
+    if failure is not None:
+        # After the commit, and never a reason to answer an error: the status is stored.
+        alert(deps.notifier, deps.settings.public_base_url, [failure])
+    log.info("API: status '%s' reported", report.status)
+    return StatusNow(
+        message_id=current.id if current else None,
+        delivery_status=current.delivery_status if current else None,
+    )
 
 
 def install(app: FastAPI, api_key: str) -> None:
