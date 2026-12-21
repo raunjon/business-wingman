@@ -279,6 +279,40 @@ def test_invalid_outbound_gets_a_clear_422(world):
     assert "text" in response.json()["error"]["message"]
 
 
+def test_a_conflict_stored_concurrently_is_still_refused(world):
+    """Another request stores the id between the pre-check and the store (a Postgres race)."""
+    from wingman_leads.web.api import ApiError, _store
+
+    with world.factory() as session:
+
+        def racing_store():
+            # The concurrent inbound request commits first...
+            world.core.receive_inbound(
+                session,
+                channel="relay",
+                external_lead_id=PHONE,
+                external_message_id="wamid.race",
+                kind="text",
+                body="Hi",
+                received_at=START,
+            )
+            # ...then this outbound request takes the lock and finds the id taken.
+            return world.core.record_outbound(
+                session,
+                channel="relay",
+                external_lead_id=PHONE,
+                external_message_id="wamid.race",
+                text="Hello",
+                sent_at=START,
+            )
+
+        with pytest.raises(ApiError) as caught:
+            _store(session, "out", PHONE, "wamid.race", racing_store)
+
+    assert caught.value.status == 409
+    assert count(world, Message) == 0
+
+
 # ---------------------------------------------------------------- outbound
 
 

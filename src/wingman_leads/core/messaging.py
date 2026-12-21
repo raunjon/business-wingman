@@ -175,11 +175,22 @@ class MessagingCore:
         )
         session.add(message)
 
+        # The watermark goes by message id ("every inbound id up to here is answered"), but ids
+        # follow arrival, not sending: a message sent after this one can have arrived first, with
+        # a lower id. So stop just below the first message the lead sent after this one.
+        first_after = session.scalar(
+            select(func.min(Message.id)).where(
+                Message.lead_id == lead.id,
+                Message.direction == "in",
+                Message.created_at > sent_at,
+            )
+        )
         answered = session.scalar(
             select(func.max(Message.id)).where(
                 Message.lead_id == lead.id,
                 Message.direction == "in",
                 Message.created_at <= sent_at,
+                *([Message.id < first_after] if first_after is not None else []),
             )
         )
         if answered is not None:
@@ -197,14 +208,7 @@ class MessagingCore:
                 draft.decided_at = sent_at
             if lead.resolved_up_to_message_id is None or answered > lead.resolved_up_to_message_id:
                 lead.resolved_up_to_message_id = answered
-        wrote_since = session.scalar(
-            select(Message.id).where(
-                Message.lead_id == lead.id,
-                Message.direction == "in",
-                Message.created_at > sent_at,
-            )
-        )
-        if wrote_since is None:
+        if first_after is None:
             # Cancels a scheduled draft; a worker drafting right now sees the watermark and
             # discards what it wrote.
             lead.draft_due_at = None

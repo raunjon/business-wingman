@@ -268,13 +268,18 @@ def _store(
         if stored is not None and (
             stored.direction != direction or stored.external_id != external_lead_id
         ):
-            raise ApiError(
-                409,
-                "message_id_conflict",
-                "This external_message_id is already stored for another lead or as a message "
-                "in the other direction. Each message needs its own id.",
-            )
+            raise _conflict()
         result = store()
+        if result.duplicate:
+            # Again under the lead's lock: a concurrent request may have stored this id between
+            # the check above and now (on Postgres both can pass it).
+            stored = session.execute(
+                select(Message.direction, Lead.external_id)
+                .join(Lead, Lead.id == Message.lead_id)
+                .where(Message.id == result.message_id)
+            ).one()
+            if stored.direction != direction or stored.external_id != external_lead_id:
+                raise _conflict()
         session.commit()
         return result
     except ApiError:
@@ -287,6 +292,15 @@ def _store(
         raise ApiError(
             500, "storage_failed", "Wingman couldn't store this message. Try again."
         ) from None
+
+
+def _conflict() -> ApiError:
+    return ApiError(
+        409,
+        "message_id_conflict",
+        "This external_message_id is already stored for another lead or as a message in the "
+        "other direction. Each message needs its own id.",
+    )
 
 
 def _at(sent_at: datetime | None, now: datetime) -> datetime:

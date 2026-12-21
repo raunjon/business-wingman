@@ -353,3 +353,18 @@ def test_record_outbound_refuses_an_unknown_channel_or_empty_text(core, session,
         record(core, session, now, channel="nowhere")
     with pytest.raises(ValueError):
         record(core, session, now, text="  ")
+
+
+def test_record_outbound_never_resolves_a_later_message_that_arrived_first(core, session, now):
+    # The 10:02 message is stored first; the 10:00 one arrives late with a higher id.
+    later = receive(core, session, now + timedelta(minutes=2), message_id="m-later")
+    earlier = receive(core, session, now, message_id="m-earlier")
+    assert earlier.message_id > later.message_id
+    lead = session.get(Lead, later.lead_id)
+    due = lead.draft_due_at
+
+    record(core, session, now + timedelta(minutes=1))
+
+    # Nothing can be marked answered without also covering the unanswered 10:02 message.
+    assert lead.resolved_up_to_message_id is None
+    assert lead.draft_due_at == due
