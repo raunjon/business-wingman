@@ -7,7 +7,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import Integer, Select, Text, and_, case, cast, func, or_, select, type_coerce
+from sqlalchemy import (
+    Integer,
+    Select,
+    Text,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    type_coerce,
+)
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.functions import FunctionElement
@@ -263,11 +275,11 @@ class _ChatParts:
             query = query.where(Lead.channel == filters.channel)
         if filters.q:
             q = filters.q.strip()
-            in_messages = select(Message.lead_id).where(Message.body.icontains(q, autoescape=True))
+            in_messages = select(Message.lead_id).where(_finds(Message.body, q))
             query = query.where(
                 or_(
-                    Lead.display_name.icontains(q, autoescape=True),
-                    Lead.external_id.icontains(q, autoescape=True),
+                    _finds(Lead.display_name, q),
+                    _finds(Lead.external_id, q),
                     Lead.id.in_(in_messages),
                 )
             )
@@ -305,6 +317,30 @@ def _holds(column, value: str):
     return _Position(cast(column, Text), json.dumps(value)) > 0
 
 
+def _finds(column, text: str):
+    """Whether `column` contains `text`, ignoring case in any script ("JOSÉ" finds "José").
+    Nothing in `text` is a wildcard."""
+    return _Position(_Fold(column), _Fold(literal(text, Text))) > 0
+
+
+class _Fold(FunctionElement):
+    """Text with its case folded: Python's casefold on SQLite (whose lower() knows only ASCII,
+    registered in `make_engine`), lower() on Postgres, which knows Unicode."""
+
+    type = Text()
+    inherit_cache = True
+
+
+@compiles(_Fold)
+def _fold_default(element, compiler, **kw):
+    return f"lower({compiler.process(element.clauses, **kw)})"
+
+
+@compiles(_Fold, "sqlite")
+def _fold_sqlite(element, compiler, **kw):
+    return f"wingman_casefold({compiler.process(element.clauses, **kw)})"
+
+
 class _Position(FunctionElement):
     """Where `needle` starts in `text` (1-based; 0 when absent), case-sensitively."""
 
@@ -313,7 +349,7 @@ class _Position(FunctionElement):
 
 
 @compiles(_Position)
-def _position_sqlite(element, compiler, **kw):
+def _position_default(element, compiler, **kw):
     return f"instr({compiler.process(element.clauses, **kw)})"
 
 

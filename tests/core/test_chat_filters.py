@@ -116,6 +116,18 @@ def test_search_by_name_message_or_number_ignoring_case(session, chats, q, expec
     assert names(all_chats(session, filters=ChatFilter(q=q))) == expected
 
 
+@pytest.mark.parametrize("q", ["JOSÉ", "josé", "ÉLODIE", "élodie"])
+def test_search_ignores_case_beyond_ascii(session, chats, now, q):
+    for name, said in (("José", "Hola"), ("Hi", "Élodie here")):
+        row = make_lead(session, f"+33-{name}", now)
+        row.display_name = name
+        make_message(session, row, "in", said, now, "lead")
+    session.commit()
+
+    expected = ["José"] if "jos" in q.lower() else ["Hi"]
+    assert names(all_chats(session, filters=ChatFilter(q=q))) == expected
+
+
 def test_search_treats_wildcards_as_text(session, chats):
     assert all_chats(session, filters=ChatFilter(q="%")) == []
 
