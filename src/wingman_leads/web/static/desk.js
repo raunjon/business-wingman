@@ -367,15 +367,15 @@
   var RETRY_CLOSED = 30000; // ms: after the browser gives up on the stream (a 401 after logout)
   var RECHECK = 5000; // ms: asking again while the server says the window is still open
   var source = null;
-  var asking = false; // a /live request is out
-  var request = null; // ... and which one
+  var ask = null; // the /live request that is out: {xhr, poller, lost}
   var askAgain = false; // something changed while it was out
 
   // A change announced while /live is out may be newer than what that answer read, and htmx
   // would queue the ask on the poller the answer replaces, then drop it. Hold it here instead,
-  // and ask once the answer has landed.
+  // and ask once the answer has landed. Only while it can still land, though: an ask whose
+  // poller has left the page (a boosted page or Back replaced it) answers into nothing.
   function changed() {
-    if (asking) {
+    if (ask && ask.poller.isConnected && ask.xhr.readyState !== XMLHttpRequest.DONE) {
       askAgain = true;
       return;
     }
@@ -386,26 +386,31 @@
     return event.detail.elt && event.detail.elt.id === "live";
   }
 
+  // An ask ends by its request's own events, which always fire. htmx's afterRequest doesn't
+  // reliably reach the document once the poller is gone, and waiting on it froze the page.
   document.addEventListener("htmx:beforeRequest", function (event) {
     if (!isPoller(event)) return;
-    asking = true;
-    request = event.detail.xhr;
-  });
-  // After the swap (or a 204), when the new poller is in place. Matched by the request, not the
-  // element: when the answer replaced the poller, htmx sends this from an ancestor instead.
-  document.addEventListener("htmx:afterRequest", function (event) {
-    if (!asking || event.detail.xhr !== request) return;
-    asking = false;
-    request = null;
-    if (event.detail.successful !== true) {
-      // A network error or an error status: the stream has moved past this change and won't
-      // announce it again, and nothing polls while it is up. Ask again shortly.
-      askAgain = false;
-      setTimeout(changed, RECHECK);
-    } else if (askAgain) {
-      askAgain = false;
-      setTimeout(changed, 0);
-    }
+    var mine = { xhr: event.detail.xhr, poller: event.detail.elt, lost: false };
+    var xhr = mine.xhr;
+    ask = mine;
+    // Just before htmx handles the answer: with its poller gone, the answer has nowhere to go.
+    xhr.addEventListener("readystatechange", function () {
+      if (xhr.readyState === XMLHttpRequest.DONE && !mine.poller.isConnected) mine.lost = true;
+    });
+    // After htmx has swapped the answer in (or found a 204), or after an error, abort or timeout.
+    xhr.addEventListener("loadend", function () {
+      if (ask !== mine) return; // a newer ask has taken over
+      ask = null;
+      if (!(xhr.status >= 200 && xhr.status < 300)) {
+        // The stream has moved past this change and won't announce it again, and nothing
+        // polls while it is up: ask again shortly.
+        askAgain = false;
+        setTimeout(changed, RECHECK);
+      } else if (askAgain || mine.lost) {
+        askAgain = false;
+        setTimeout(changed, 0);
+      }
+    });
   });
 
   function connect() {

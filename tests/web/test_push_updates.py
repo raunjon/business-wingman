@@ -260,14 +260,26 @@ def test_a_change_announced_while_an_ask_is_out_is_asked_again_after_it(world):
     # htmx would queue it on the poller the answer replaces, and drop it with that element.
     script = world.client.get("/static/desk.js").text
     held = re.search(r"function changed\(\) \{(.*?)\n  \}", script, re.S).group(1)
-    assert "if (asking)" in held and "askAgain = true" in held
-    assert re.search(r'"htmx:beforeRequest".*?asking = true', script, re.S)
-    after = re.search(r'"htmx:afterRequest", function \(event\) \{(.*?)\n  \}\);', script, re.S)
-    assert "asking = false" in after.group(1) and "setTimeout(changed, 0)" in after.group(1)
-    # When the answer replaces the poller, htmx 2.0.4 sends afterRequest from an ancestor, with
-    # `elt` no longer the poller: matched by id, the ask would never end and every later change
-    # would be held. The request itself is the same object in both events.
-    assert "detail.xhr" in after.group(1) and "isPoller" not in after.group(1)
+    assert "askAgain = true" in held
+    # Held only while the ask can still land: its poller is on the page and it hasn't ended.
+    assert "poller.isConnected" in held and "readyState" in held
+
+
+def test_an_ask_ends_by_the_request_itself_not_by_htmx_events(world):
+    """Codex on #65 (twice): htmx 2.0.4 doesn't reliably report the end of a request whose
+    poller was replaced (by its own answer, or by a boosted page while it was out). Waiting on
+    its events left the ask "out" forever and froze the page. The request's own `loadend` always
+    fires, and an ask whose poller left the page is lost: it is asked again from the new page."""
+    script = world.client.get("/static/desk.js").text
+    assert '"htmx:afterRequest"' not in script
+    begun = re.search(r'"htmx:beforeRequest", function \(event\) \{(.*?)\n  \}\);', script, re.S)
+    body = begun.group(1)
+    assert 'addEventListener("loadend"' in body
+    assert 'addEventListener("readystatechange"' in body and "lost = true" in body
+    ended = re.search(r'addEventListener\("loadend", function \(\) \{(.*?)\n    \}\);', body, re.S)
+    end = ended.group(1)
+    assert "setTimeout(changed, RECHECK)" in end  # failed: ask again shortly
+    assert "askAgain || mine.lost" in end and "setTimeout(changed, 0)" in end
 
 
 def test_the_deadline_ask_repeats_until_the_server_agrees_the_window_closed(world):
@@ -305,9 +317,11 @@ def test_a_failed_ask_is_asked_again(world):
     """Codex on #65: a /live that fails (a network error, a 5xx) while the stream stays up is
     never announced again, and nothing polls. The page asks again a few seconds later."""
     script = world.client.get("/static/desk.js").text
-    after = re.search(r'"htmx:afterRequest", function \(event\) \{(.*?)\n  \}\);', script, re.S)
-    assert "detail.successful" in after.group(1)
-    assert "setTimeout(changed, RECHECK)" in after.group(1)
+    ended = re.search(
+        r'addEventListener\("loadend", function \(\) \{(.*?)\n    \}\);', script, re.S
+    )
+    assert "xhr.status >= 200 && xhr.status < 300" in ended.group(1)
+    assert "setTimeout(changed, RECHECK)" in ended.group(1)
 
 
 def test_the_page_asks_after_a_boosted_navigation(world):
