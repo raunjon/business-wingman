@@ -1,5 +1,6 @@
 """Knowledge versions (BW-59): each set of files that goes live is kept, and can be restored."""
 
+import os
 import shutil
 from pathlib import Path
 
@@ -201,3 +202,74 @@ def test_a_version_log_that_fails_does_not_stop_a_save(folder, log, holder, monk
     result = _edit(holder, folder, "faqs.yaml", b"limited street parking", b"Paid parking")
 
     assert result.ok and "Paid parking" in holder.current.entry("faq:parking").answer
+
+
+def _fail_writing(monkeypatch, failing: str, *, delete: bool = False):
+    """Make renaming a temp file over `failing` (or, with `delete`, removing it) fail once."""
+    if delete:
+        real_unlink = Path.unlink
+
+        def unlink(self, *args, **kwargs):
+            if self.name == failing:
+                raise PermissionError(13, "Permission denied")
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        return
+    real_replace = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        if Path(dst).name == failing:
+            raise PermissionError(13, "Permission denied")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def test_a_restore_that_fails_partway_puts_back_the_files_it_already_wrote(
+    folder, log, holder, monkeypatch
+):
+    first = log.recent()[0]
+    _edit(holder, folder, "faqs.yaml", b"limited street parking", b"Paid parking")
+    policies = (folder / "policies.md").read_bytes()
+    assert holder.save(
+        "policies.md", policies + b"\n## Pets\n\nNo pets.\n", file_version(policies)
+    ).ok
+    before = {name: (folder / name).read_bytes() for name in FILES}
+    live = holder.current
+    # faqs.yaml is renamed into place first; policies.md then fails.
+    _fail_writing(monkeypatch, "policies.md")
+
+    result = holder.restore(first.files)
+
+    assert not result.ok
+    assert any("could not be written" in e for e in result.errors)
+    assert holder.current is live
+    assert {name: (folder / name).read_bytes() for name in FILES} == before
+    assert sorted(p.name for p in folder.iterdir()) == sorted(FILES)
+    assert log.recent()[0].version == live.version
+
+
+def test_a_restore_whose_delete_fails_puts_back_the_files_it_already_wrote(
+    folder, log, holder, monkeypatch
+):
+    """Back to a version whose offerings came from offerings_url: settings.yaml is written, then
+    offerings.yaml can't be removed."""
+    api_files = dict(log.recent()[0].files)
+    del api_files["offerings.yaml"]
+    api_files["settings.yaml"] += f"offerings_url: {URL}\n"
+    body = (EXAMPLES / "api" / "eventco-offerings.json").read_bytes()
+    api = OfferingsApi(
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body))
+        )
+    )
+    holder = KnowledgeHolder(folder, api)
+    before = {name: (folder / name).read_bytes() for name in FILES}
+    _fail_writing(monkeypatch, "offerings.yaml", delete=True)
+
+    result = holder.restore(api_files)
+
+    assert not result.ok
+    assert {name: (folder / name).read_bytes() for name in FILES} == before
+    assert holder.offerings_url is None

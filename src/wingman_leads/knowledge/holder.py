@@ -239,45 +239,81 @@ class KnowledgeHolder:
         new file gets 0644. The checks before this can take a while (an offerings fetch), and the
         lock doesn't cover edits made directly on disk, so each file's `opened` version is checked
         again after the temp files are written and before any rename: raises `_ChangedOnDisk` if
-        someone changed one, and then nothing is renamed."""
+        someone changed one, and then nothing is renamed.
+
+        If a rename or removal fails partway (a restore changes several files), the files already
+        changed are put back as they were before raising, so the folder still matches the live
+        version that stays live."""
         temps: dict[str, str] = {}
+        originals: dict[str, tuple[bytes | None, int]] = {}
+        done: list[str] = []
         try:
             for name, content in changes.items():
-                if content is None:
-                    continue
+                if content is not None:
+                    temps[name] = self._temp_file(name, content, self._mode(name))
+            for name, version in opened.items():
                 path = self.folder / name
                 try:
-                    mode = path.stat().st_mode & 0o777
-                except FileNotFoundError:
-                    mode = 0o644
-                fd, temps[name] = tempfile.mkstemp(
-                    dir=self.folder, prefix=f".{name}.", suffix=".tmp"
-                )
-                with os.fdopen(fd, "wb") as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                # By path, not os.fchmod: that one is Unix-only before Python 3.13.
-                os.chmod(temps[name], mode)
-            for name, version in opened.items():
-                try:
-                    on_disk = (self.folder / name).read_bytes()
+                    on_disk = path.read_bytes()
                 except FileNotFoundError:
                     on_disk = None
                 if file_version(on_disk) != version:
                     raise _ChangedOnDisk(changed_message)
+                originals[name] = (on_disk, self._mode(name))
             for name, content in changes.items():
                 if content is None:
                     (self.folder / name).unlink(missing_ok=True)
                 else:
-                    os.replace(temps.pop(name), self.folder / name)
+                    os.replace(temps[name], self.folder / name)
+                    del temps[name]  # only once renamed: a failed rename's temp is removed below
+                done.append(name)
         except BaseException:
             for temp in temps.values():
                 try:
                     os.unlink(temp)
                 except FileNotFoundError:
                     pass
+            self._put_back(done, originals)
             raise
+
+    def _mode(self, name: str) -> int:
+        try:
+            return (self.folder / name).stat().st_mode & 0o777
+        except FileNotFoundError:
+            return 0o644
+
+    def _temp_file(self, name: str, content: bytes, mode: int) -> str:
+        fd, temp = tempfile.mkstemp(dir=self.folder, prefix=f".{name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            # By path, not os.fchmod: that one is Unix-only before Python 3.13.
+            os.chmod(temp, mode)
+        except BaseException:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
+            raise
+        return temp
+
+    def _put_back(
+        self, names: list[str], originals: Mapping[str, tuple[bytes | None, int]]
+    ) -> None:
+        """Undo a write that failed partway: each of `names` back to its original (None: it
+        didn't exist). A file that can't be put back is logged; Reload then shows the folder."""
+        for name in reversed(names):
+            content, mode = originals[name]
+            path = self.folder / name
+            try:
+                if content is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    os.replace(self._temp_file(name, content, mode), path)
+            except OSError as exc:
+                log.error("%s could not be put back after a failed write: %s", name, exc.strerror)
 
     def refresh(self) -> ReloadResult:
         """Fetch the offerings again, keeping the live files. Does nothing without an API."""
