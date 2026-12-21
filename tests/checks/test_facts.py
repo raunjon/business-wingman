@@ -10,6 +10,11 @@ from wingman_leads.checks.facts import (
     extract_phones,
     extract_times,
     extract_urls,
+    find_amounts,
+    find_dates,
+    find_phones,
+    find_times,
+    find_urls,
 )
 
 TZ = "Asia/Kolkata"
@@ -204,3 +209,32 @@ def test_extract_urls(text, expected):
 )
 def test_extract_phones(text, expected):
     assert extract_phones(text) == expected
+
+
+# ---------------------------------------------------------------- where each fact sits (BW-51)
+
+
+def _spans(found, text):
+    return [text[f.start : f.end] for f in found]
+
+
+def test_find_gives_where_each_fact_is_written():
+    text = (
+        "Hi Rohan! Tickets are ₹1200 per person, 2400 rs for two. Sat 19 Dec at 7:30 PM. "
+        "Pay at *https://pay.example.com/ev1*. Call +91 98765 43210."
+    )
+
+    assert _spans(find_amounts(text, SYMBOLS), text) == ["₹1200", "2400 rs"]
+    assert _spans(find_dates(text, NOW, TZ), text) == ["19 Dec"]
+    assert _spans(find_times(text), text) == ["7:30 PM"]
+    assert _spans(find_urls(text), text) == ["https://pay.example.com/ev1"]
+    assert _spans(find_phones(text), text) == ["+91 98765 43210"]
+
+
+def test_find_keeps_the_values_extract_gives():
+    text = "₹1,500 on 21/12, then Dec 22 at 19:00; www.example.com/a."
+
+    assert [f.value for f in find_amounts(text, SYMBOLS)] == extract_amounts(text, SYMBOLS)
+    assert [f.value for f in find_dates(text, NOW, TZ)] == extract_dates(text, NOW, TZ)
+    assert [f.value for f in find_times(text)] == extract_times(text)
+    assert [f.value for f in find_urls(text)] == extract_urls(text)

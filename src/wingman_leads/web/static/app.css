@@ -496,25 +496,186 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   border-radius: 8px;
 }
 .alert { margin: 0.25rem 0 0.5rem; padding-left: 1.1rem; font-size: 0.9rem; color: var(--alert); }
-.facts-line { margin: 0 0 0.5rem; font-size: 0.85rem; color: var(--muted); }
-.facts-line .good, .facts-line .bad { font-weight: 700; }
 
-.composer {
-  display: grid;
-  gap: 0.5rem;
-  padding: 0.75rem 0.85rem 0.85rem;
+/* The reply card (BW-51, direction C): Wingman's draft threaded under the lead's question. */
+.suggestion { display: flex; flex-direction: column; padding: 0 1rem; }
+.suggestion .banner, .suggestion .note { align-self: stretch; margin: 0 0 0.6rem; }
+.reply-card {
+  align-self: flex-end;
+  width: min(100%, 34rem);
+  margin: 0 0 0.75rem;
+  padding: 0.75rem 0.9rem 0;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
+  box-shadow: 0 1px 0 rgba(26, 35, 48, 0.08);
 }
-.composer label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.6rem; font-size: 0.9rem; }
-.composer .hint { font-size: 0.8rem; font-weight: 500; color: var(--muted); }
-.composer textarea { min-height: 7.5rem; padding: 0.25rem 0; background: transparent; border: 0; resize: vertical; line-height: 1.5; }
-.composer textarea:focus-visible { outline: none; }
-.composer:focus-within { border-color: var(--primary); }
-.composer-actions { display: flex; }
-.composer-actions .button { width: 100%; }
-.handled { margin: 0.4rem 0 0; text-align: center; }
+.reply-card-fail { border-color: var(--alert); }
+.card-label { margin: 0 0 0.4rem; font-size: 0.72rem; font-weight: 700; color: var(--primary); }
+.card-quote {
+  margin: 0 0 0.6rem;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  background: var(--canvas);
+  border-left: 3px solid var(--line);
+  border-radius: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.card-text { margin: 0; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card-text.clamped { max-height: calc(8 * 1.5em); overflow: hidden; }
+.card-more { margin: 0.25rem 0 0; padding: 0; font: inherit; font-size: 0.85rem; font-weight: 700; color: var(--link); background: none; border: 0; cursor: pointer; }
+/* A checked fact: green underline when it matches the knowledge, red wavy when it doesn't.
+   The underline style carries the meaning too, not the colour alone. */
+.fact-mark {
+  position: relative;
+  color: inherit;
+  background: none;
+  font-weight: 700;
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
+  border-radius: 3px;
+  cursor: help;
+}
+.fact-ok { text-decoration-color: var(--ok); }
+.fact-bad { color: var(--alert); background: var(--alert-soft); text-decoration: underline wavy var(--alert); text-decoration-thickness: 1.5px; }
+.fact-mark:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.fact-mark:hover::after,
+.fact-mark:focus::after {
+  content: attr(data-note);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  width: max-content;
+  max-width: 16rem;
+  padding: 0.35rem 0.55rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--panel);
+  background: var(--ink);
+  border-radius: 6px;
+  white-space: normal;
+  text-decoration: none;
+  pointer-events: none;
+}
+.legend { margin: 0.5rem 0 0; font-size: 0.78rem; color: var(--muted); }
+.legend .good, .legend .bad { font-weight: 700; }
+.card-pass { margin: 0.5rem 0 0; font-size: 0.85rem; }
+.card-fail { margin: 0.6rem 0 0; padding: 0.5rem 0.7rem; font-size: 0.85rem; color: var(--alert); background: var(--alert-soft); border-radius: 8px; }
+.card-fail p { margin: 0; font-weight: 700; }
+.card-fail-editing { align-self: stretch; margin: 0 0 0.6rem; }
+.card-fail ul { margin: 0.3rem 0 0; padding-left: 1.1rem; }
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.75rem -0.9rem 0;
+  padding: 0.5rem 0.9rem;
+  border-top: 1px solid var(--line);
+}
+.card-actions form { margin-left: auto; }
+.card-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 0.9rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-decoration: none;
+  border-radius: 999px;
+}
+.card-edit { color: var(--ink); border: 1px solid var(--line); }
+.card-send { border-radius: 999px; min-width: 6rem; }
+.card-dismissed { margin: 0 0 0.6rem; font-size: 0.88rem; }
+.card-dismissed p { margin: 0; }
+
+/* The composer: one line that grows, with a round Send button. */
+.composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.composer textarea {
+  flex: 1;
+  min-height: var(--tap);
+  max-height: calc(6 * 1.5em + 1.3rem);
+  padding: 0.6rem 1rem;
+  line-height: 1.5;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  resize: none;
+}
+.composer textarea:focus-visible { outline: none; border-color: var(--primary); }
+.composer-mode { flex-basis: 100%; margin: 0; font-size: 0.82rem; color: var(--muted); }
+.composer-send {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
+  font-size: 1.05rem;
+  color: var(--primary-ink);
+  background: var(--primary);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.composer-send:hover { background: var(--primary-hover); }
+.composer-send:disabled { color: var(--muted); background: var(--selected); cursor: not-allowed; }
+.composer-send:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* The ⋮ menu in the chat header: "Handled outside the chat" lives here. */
+.chat-menu { position: relative; flex: none; margin-left: auto; }
+.head-pills + .chat-menu { margin-left: 0; }
+.chat-menu summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tap);
+  height: var(--tap);
+  margin-right: -0.6rem;
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--muted);
+  list-style: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.chat-menu summary::-webkit-details-marker { display: none; }
+.chat-menu summary:hover, .chat-menu[open] summary { background: var(--selected); color: var(--ink); }
+.chat-menu .handled {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 3;
+  margin: 0;
+  padding: 0.3rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 20px rgba(26, 35, 48, 0.16);
+}
+.menu-item {
+  min-height: var(--tap);
+  padding: 0 0.9rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.menu-item:hover { background: var(--selected); }
 
 /* The chat info panel (BW-53), behind the header's ⓘ: a full-screen sheet on phones and tablets,
    a column on laptops. Closed until asked for; desk.js opens and closes it. */
@@ -538,6 +699,7 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .info-toggle[aria-expanded="true"] { color: var(--primary); background: var(--primary-soft); }
 .chat-head .info-toggle { margin-left: auto; }
 .chat-head .head-pills + .info-toggle { margin-left: 0; }
+.chat-head .chat-menu + .info-toggle { margin-left: 0; }
 .pane-info { display: none; padding: 0 1.1rem 1.25rem; background: var(--panel); }
 .desk.info-sheet .pane-info {
   display: block;
@@ -580,7 +742,9 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.fact {
+
+/* Scoped to the panel: a bare .fact could catch the reply card's marked facts. */
+.pane-info .fact {
   display: grid;
   gap: 0.1rem;
   margin: 0.5rem 0 0.75rem;
@@ -590,7 +754,7 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
-.fact strong { color: var(--ink); font-size: 0.92rem; }
+.pane-info .fact strong { color: var(--ink); font-size: 0.92rem; }
 .pane-info .good, .pane-info .bad { font-size: 0.88rem; font-weight: 500; margin: 0.25rem 0 0.75rem; }
 
 /* Phones: the navigation is a bottom bar within thumb reach. */
@@ -614,6 +778,18 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   .page { padding-bottom: 5.5rem; }
   .desk { padding-bottom: 4.5rem; }
   .pane-list, .pane-chat { min-height: calc(100vh - 48px - 4.5rem); }
+  /* The composer stays at the bottom, above the bottom bar; while typing, the on-screen
+     keyboard takes that room, so the bar steps aside and the composer sits on the keyboard. */
+  .desk.mode-lead { padding-bottom: 0; }
+  .reply-area {
+    position: sticky;
+    bottom: 0;
+    padding-top: 0.75rem;
+    padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, var(--canvas) 0.75rem);
+  }
+  body:has(.composer textarea:focus) .topbar .nav { display: none; }
+  body:has(.composer textarea:focus) .reply-area { padding-bottom: 0.75rem; }
 }
 
 /* Tablet and up: the list beside the conversation. */
@@ -632,9 +808,6 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   .thread { padding: 1rem 2rem; }
   .msg { max-width: 66%; }
   .reply-area { position: sticky; bottom: 0; padding-top: 0.75rem; background: linear-gradient(transparent, var(--canvas) 0.75rem); }
-  .composer-actions .button { width: auto; min-width: 8rem; }
-  /* Beside Send, inside the reply box's bottom row (the box has 0.85rem padding, 1.5px border). */
-  .reply-area .handled { position: absolute; right: calc(1.1rem + 1rem); bottom: calc(1.1rem + 0.85rem + 2px); margin: 0; }
 }
 
 /* Laptop: the info panel is a column beside the conversation, open until the owner closes it. */

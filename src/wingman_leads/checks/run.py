@@ -14,11 +14,17 @@ from decimal import Decimal
 
 from wingman_leads.assistant.schema import DraftResult
 from wingman_leads.checks.facts import (
+    Found,
     extract_amounts,
     extract_dates,
     extract_phones,
     extract_times,
     extract_urls,
+    find_amounts,
+    find_dates,
+    find_phones,
+    find_times,
+    find_urls,
 )
 from wingman_leads.knowledge.models import Entry, Faq, Knowledge, Offering
 
@@ -49,10 +55,18 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
     Failures come in a fixed order: citations, categories, then price, date, time, link
     and phone, each wrong value once.
     """
+    return check_reply(draft.reply, draft.citations, draft.categories, k, now)
+
+
+def check_reply(
+    reply: str, citations: list[str], categories: list[str], k: Knowledge, now: datetime
+) -> list[CheckFailure]:
+    """`run_checks` on a draft's parts: how the reply card re-judges a stored draft against
+    the knowledge as it is now, so its verdict agrees with its fact marks."""
     failures: list[CheckFailure] = []
 
     cited: list[Entry] = []
-    for entry_id in _unique(draft.citations):
+    for entry_id in _unique(citations):
         entry = k.entry(entry_id)
         if entry is None:
             failures.append(
@@ -63,7 +77,7 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
         else:
             cited.append(entry)
 
-    for category_id in _unique(draft.categories):
+    for category_id in _unique(categories):
         category = k.category(category_id)
         if category is None:
             failures.append(
@@ -84,10 +98,112 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
 
     tz = k.settings.timezone
     symbols = k.settings.currency_symbols
-    symbol = symbols[0] if symbols else ""
+    show_price = _price_shower(k)
+    prices, dates, times = _cited_values(cited, k, now)
+    failures += _mismatches(
+        PRICE_MISMATCH,
+        extract_amounts(reply, symbols),
+        prices,
+        same=_same_price,
+        show=show_price,
+    )
+    failures += _mismatches(
+        DATE_MISMATCH, extract_dates(reply, now, tz), dates, same=_same, show=_show_date
+    )
+    failures += _mismatches(TIME_MISMATCH, extract_times(reply), times, same=_same, show=_show_time)
+
+    for url in _unique(extract_urls(reply), key=_url_key):
+        if not _known_url(url, k):
+            failures.append(CheckFailure(UNKNOWN_URL, f"{url} isn't in the knowledge files"))
+    for phone in _unique(extract_phones(reply)):
+        if not _known_phone(phone, k):
+            failures.append(CheckFailure(UNKNOWN_PHONE, f"{phone} isn't in the knowledge files"))
+
+    return failures
+
+
+# ---------------------------------------------------------------- marking facts (BW-51)
+
+
+@dataclass(frozen=True)
+class FactMark:
+    """One price, date, time, link or phone number in a draft, as the checks judged it.
+
+    `reply[start:end]` is how the draft wrote it; `ok` is whether it matches the knowledge,
+    and `note` says where it came from or why it doesn't match, in words the owner can read.
+    """
+
+    start: int
+    end: int
+    kind: str
+    ok: bool
+    note: str
+
+
+def mark_facts(reply: str, citations: list[str], k: Knowledge, now: datetime) -> list[FactMark]:
+    """Every fact `run_checks` reads out of `reply`, in the order written, each judged by the
+    same rules. `now` should be when the checks ran (the draft's time), so "this Sat" means
+    what it meant then. Marks never overlap: where two would, the earlier kind in
+    price, date, time, link, phone order wins."""
+    cited = [e for e in (k.entry(i) for i in _unique(citations)) if e is not None]
+    tz = k.settings.timezone
+    symbols = k.settings.currency_symbols
+    show_price = _price_shower(k)
+    prices, dates, times = _cited_values(cited, k, now)
+
+    marks: list[FactMark] = []
+    for kind, found, sources, same, show in (
+        ("price", find_amounts(reply, symbols), prices, _same_price, show_price),
+        ("date", find_dates(reply, now, tz), dates, _same, _show_date),
+        ("time", find_times(reply), times, _same, _show_time),
+    ):
+        for f in found:
+            match = next(
+                (label for label, values in sources if any(same(f.value, v) for v in values)),
+                None,
+            )
+            if match is not None:
+                marks.append(_mark(f, kind, True, f"{_strip_quotes(match)}: {kind}"))
+            else:
+                [failure] = _mismatches(kind, [f.value], sources, same=same, show=show)
+                marks.append(_mark(f, kind, False, failure.detail))
+    for f in find_urls(reply):
+        ok = _known_url(f.value, k)
+        marks.append(_mark(f, "link", ok, _in_files(ok)))
+    for f in find_phones(reply):
+        ok = _known_phone(f.value, k)
+        marks.append(_mark(f, "phone", ok, _in_files(ok)))
+
+    kept: list[FactMark] = []
+    for m in marks:
+        if not any(m.start < o.end and o.start < m.end for o in kept):
+            kept.append(m)
+    return sorted(kept, key=lambda m: m.start)
+
+
+def _mark(f: Found, kind: str, ok: bool, note: str) -> FactMark:
+    return FactMark(f.start, f.end, kind, ok, note)
+
+
+def _in_files(ok: bool) -> str:
+    return "In the knowledge files" if ok else "Not in the knowledge files"
+
+
+def _strip_quotes(label: str) -> str:
+    return label.strip("'")
+
+
+# ---------------------------------------------------------------- what the cited entries say
+
+
+def _cited_values(cited: list[Entry], k: Knowledge, now: datetime) -> tuple[list, list, list]:
+    """The prices, dates and times each cited entry vouches for, as (label, values) pairs."""
+    tz = k.settings.timezone
+    zone = k.settings.zone
+    symbols = k.settings.currency_symbols
     sources = [(_label(e), e, _texts(e)) for e in cited]
 
-    def offering_values(read: Callable[[Offering], object]) -> list[tuple[str, list]]:
+    def offering_values(read: Callable[[Offering], object]) -> list[tuple[str, list, list[str]]]:
         found = []
         for label, entry, texts in sources:
             values = []
@@ -100,15 +216,6 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
         (label, values + [a for t in texts for a in extract_amounts(t, symbols)])
         for label, values, texts in offering_values(lambda o: o.price)
     ]
-    failures += _mismatches(
-        PRICE_MISMATCH,
-        extract_amounts(draft.reply, symbols),
-        prices,
-        same=lambda a, b: Decimal(a) == Decimal(b),
-        show=lambda v: f"{symbol}{_plain_number(v)}",
-    )
-
-    zone = k.settings.zone
     dates = [
         # Only dates written out in full: a weekday in a name ("Friday Mixer") or "every
         # Saturday" in an FAQ must not vouch for whatever date it would mean today.
@@ -117,14 +224,6 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
             lambda o: o.starts_at.astimezone(zone).date() if o.starts_at else None
         )
     ]
-    failures += _mismatches(
-        DATE_MISMATCH,
-        extract_dates(draft.reply, now, tz),
-        dates,
-        same=lambda a, b: a == b,
-        show=_show_date,
-    )
-
     times = [
         (label, values + [t for text in texts for t in extract_times(text)])
         for label, values, texts in offering_values(
@@ -133,29 +232,34 @@ def run_checks(draft: DraftResult, k: Knowledge, now: datetime) -> list[CheckFai
             )
         )
     ]
-    failures += _mismatches(
-        TIME_MISMATCH,
-        extract_times(draft.reply),
-        times,
-        same=lambda a, b: a == b,
-        show=_show_time,
-    )
+    return prices, dates, times
 
+
+def _known_url(url: str, k: Knowledge) -> bool:
     # Read knowledge links with the same extractor as the reply's, and only that one, so
     # "*https://x*" in an FAQ is known as https://x and nothing looser is let through.
-    known_urls = {_url_key(u) for text in k.texts() for u in extract_urls(text)}
-    for url in _unique(extract_urls(draft.reply), key=_url_key):
-        if _url_key(url) not in known_urls:
-            failures.append(CheckFailure(UNKNOWN_URL, f"{url} isn't in the knowledge files"))
+    return _url_key(url) in {_url_key(u) for text in k.texts() for u in extract_urls(text)}
 
+
+def _known_phone(phone: str, k: Knowledge) -> bool:
     # Same rule as links: read knowledge phones with the reply's extractor only, so digits in
     # a knowledge link (www.example.com/9876543210) never vouch for a phone number.
-    known_phones = {p for text in k.texts() for p in extract_phones(text)}
-    for phone in _unique(extract_phones(draft.reply)):
-        if not any(_same_phone(phone, known) for known in known_phones):
-            failures.append(CheckFailure(UNKNOWN_PHONE, f"{phone} isn't in the knowledge files"))
+    known = {p for text in k.texts() for p in extract_phones(text)}
+    return any(_same_phone(phone, other) for other in known)
 
-    return failures
+
+def _price_shower(k: Knowledge) -> Callable[[object], str]:
+    symbols = k.settings.currency_symbols
+    symbol = symbols[0] if symbols else ""
+    return lambda v: f"{symbol}{_plain_number(v)}"
+
+
+def _same_price(a: object, b: object) -> bool:
+    return Decimal(a) == Decimal(b)
+
+
+def _same(a: object, b: object) -> bool:
+    return a == b
 
 
 # ---------------------------------------------------------------- comparing values
