@@ -1,13 +1,18 @@
 # The kinds of questions customers ask. Sensitive categories always go to a person,
 # however reliable the assistant becomes.
 - id: menu
+  name: "Menu"
   description: What we bake, flavours, sizes and eggless options.
 - id: price
+  name: "Price"
   description: What a product costs.
 - id: delivery
+  name: "Delivery"
   description: Delivery area and charges, pickup, timing and notice needed.
 - id: custom_order
+  name: "Custom order"
   description: Custom cakes, messages, themes and special requests.
 - id: complaint
+  name: "Complaint"
   description: Anything that went wrong with an order, or an allergy concern.
   sensitive: true

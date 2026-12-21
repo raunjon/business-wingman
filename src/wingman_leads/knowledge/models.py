@@ -112,8 +112,14 @@ class Section(_Model):
 
 class Category(_Model):
     id: str
+    # What the owner sees, e.g. "Date and venue". Left out, it comes from the id.
+    name: str | None = None
     description: str
     sensitive: bool = False
+
+    @property
+    def label(self) -> str:
+        return self.name or self.id.replace("_", " ").replace("-", " ").capitalize()
 
 
 Entry = Offering | Faq | Section

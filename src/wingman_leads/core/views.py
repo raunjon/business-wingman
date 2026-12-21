@@ -43,6 +43,12 @@ class ChatSummary:
     last_reply: Message | None = None
     # When the lead's oldest unanswered message was sent, for an open chat.
     waiting_since: datetime | None = None
+    # The categories of the lead's newest draft, whatever became of it; None before any draft.
+    categories: list[str] | None = None
+
+    @property
+    def open(self) -> bool:
+        return self.waiting or self.unanswered
 
 
 def all_chats(session: Session, *, lead_ids: Collection[int] | None = None) -> list[ChatSummary]:
@@ -93,10 +99,14 @@ def all_chats(session: Session, *, lead_ids: Collection[int] | None = None) -> l
         .outerjoin(Message, Message.id == newest.c.id)
     )
     pending_query = select(Draft).where(Draft.status == "pending").order_by(Draft.id)
+    newest_drafts = _newest_drafts()
+    categories_query = select(newest_drafts.c.lead_id, newest_drafts.c.categories)
     if lead_ids is not None:
         query = query.where(Lead.id.in_(lead_ids))
         pending_query = pending_query.where(Draft.lead_id.in_(lead_ids))
+        categories_query = categories_query.where(newest_drafts.c.lead_id.in_(lead_ids))
     rows = session.execute(query).all()
+    categories = {lead_id: ids for lead_id, ids in session.execute(categories_query)}
     # The newest wins: ordered by id, later drafts overwrite earlier ones.
     pending = {d.lead_id: d for d in session.scalars(pending_query)}
     out_ids = [row.last_out_id for row in rows if row.last_out_id is not None]
@@ -123,6 +133,7 @@ def all_chats(session: Session, *, lead_ids: Collection[int] | None = None) -> l
                 pending_draft=draft,
                 last_reply=replies.get(lead.id),
                 waiting_since=since if draft is not None or unanswered else None,
+                categories=categories.get(lead.id),
             )
         )
     chats.sort(
@@ -133,6 +144,43 @@ def all_chats(session: Session, *, lead_ids: Collection[int] | None = None) -> l
         reverse=True,
     )
     return chats
+
+
+def _newest_drafts():
+    """Each lead's newest draft: its lead and categories."""
+    ranked = select(
+        Draft.lead_id,
+        Draft.categories,
+        func.row_number().over(partition_by=Draft.lead_id, order_by=Draft.id.desc()).label("rank"),
+    ).subquery()
+    return select(ranked.c.lead_id, ranked.c.categories).where(ranked.c.rank == 1).subquery()
+
+
+def open_by_category(session: Session) -> dict[str, int]:
+    """How many open chats are about each category (by its newest draft), largest first. One
+    query, however many leads; a chat in several categories counts in each."""
+    newest = _newest_drafts()
+    last_in = (
+        select(Message.lead_id, func.max(Message.id).label("last_in_id"))
+        .where(Message.direction == "in")
+        .group_by(Message.lead_id)
+        .subquery()
+    )
+    pending = select(Draft.lead_id).where(Draft.status == "pending")
+    rows = session.execute(
+        select(newest.c.categories)
+        .join(Lead, Lead.id == newest.c.lead_id)
+        .outerjoin(last_in, last_in.c.lead_id == Lead.id)
+        .where(
+            Lead.id.in_(pending)
+            | (last_in.c.last_in_id > func.coalesce(Lead.resolved_up_to_message_id, 0))
+        )
+    ).scalars()
+    counts: dict[str, int] = {}
+    for categories in rows:
+        for category_id in dict.fromkeys(categories or []):
+            counts[category_id] = counts.get(category_id, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
 def pending_queue(session: Session) -> list[Draft]:

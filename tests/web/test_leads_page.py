@@ -76,3 +76,16 @@ def test_rows_show_priority_and_reasons(world):
     assert "It&#39;s about a sensitive topic" in page
     ben_row = page[page.index(f'href="/leads/{ben}"') :]
     assert "Low priority" in ben_row and "Answered" in ben_row
+
+
+def test_rows_show_categories_by_name(world):
+    world.inbound("Is it safe, and how much?", lead="lead-1", name="Asha")
+    world.draft(result(categories=["safety", "price"], reply="Many guests come alone."))
+    ben = world.inbound("Hi", lead="lead-2", name="Ben")
+
+    page = world.client.get("/leads").text
+
+    asha_row = page[page.index("Asha") :]
+    assert "Safety" in asha_row and "(sensitive)" in asha_row and "Price" in asha_row
+    ben_row = page[page.index(f'href="/leads/{ben}"') :].split("</li>")[0]
+    assert "Not sorted yet" in ben_row
