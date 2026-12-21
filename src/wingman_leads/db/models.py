@@ -216,3 +216,21 @@ class Event(Base):
     delivered_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # Why the last attempt failed: an HTTP status or an error type, never a body.
     last_error: Mapped[str | None] = mapped_column(String(200))
+
+
+class LeadSignal(Base):
+    """Something the drafter noticed about a lead, with the lead's own words (checked to be in
+    the message it names). Stored only when new or changed: the latest row of each type is the
+    lead's current view."""
+
+    __tablename__ = "lead_signals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    type: Mapped[str] = mapped_column(String(32))
+    strength: Mapped[str] = mapped_column(String(8))
+    objection: Mapped[str | None] = mapped_column(String(16))
+    quote: Mapped[str] = mapped_column(Text)
+    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id"))
+    draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

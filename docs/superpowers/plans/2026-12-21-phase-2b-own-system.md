@@ -81,6 +81,6 @@ OpenAPI webhooks section; README; ledger.
 `checks/` (quote must be in the lead's messages), migration (`lead_signals`), worker storing
 signals, Desk panel, `lead.insight` event, eval cases, ledger.
 
-- [ ] Tests with the fake drafter: stored and shown; invented quote dropped; `lead.insight` once
+- [x] Tests with the fake drafter: stored and shown; invented quote dropped; `lead.insight` once
   per new or changed signal. Eval cases with the real model.
-- [ ] Implement; green; docs.
+- [x] Implement; green; docs.

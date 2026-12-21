@@ -524,6 +524,13 @@ _EVENT_TYPES = {
         "A draft is waiting for a person. `data.draft`: reply, categories, why it needs a "
         "person, failed checks."
     ),
+    "lead.insight": (
+        "Wingman noticed something new about the lead, or a signal changed strength. "
+        "`data.signal`: type (interested, ready_to_book, objection, not_interested, "
+        "asked_for_a_person, wants_a_call), strength (weak, clear), objection (price, timing, "
+        "safety, other), the lead's own words as `quote` and the `message_id` they are in; "
+        "`data.previous`: the strength and objection before, or null."
+    ),
     "draft.decided": (
         "A draft left the waiting list: sent, sent_edited, auto_sent, replied_by_owner, "
         "handled_outside, superseded or expired. `data.draft`."

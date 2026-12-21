@@ -145,5 +145,5 @@ def test_user_turn_names_the_offering_when_known():
 
 
 def test_prompt_version_fits_the_draft_column():
-    assert PROMPT_VERSION == "draft-v1"
+    assert PROMPT_VERSION == "draft-v2"
     assert len(PROMPT_VERSION) <= 64

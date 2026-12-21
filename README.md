@@ -220,6 +220,7 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `message.status_changed` | A reply's delivery status moves forward | `message`, `status`, `error_code`, `error`, `at` |
 | `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
 | `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text` |
+| `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `objection`, `quote` (the lead's own words), `message_id`; `previous` |
 
 Each is one JSON POST:
 
@@ -235,7 +236,15 @@ Each is one JSON POST:
 
 with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
 
-Coming next in this phase: what Wingman notices about each lead.
+### Insights: what Wingman notices about each lead
+
+With each draft, Wingman reports what the lead's messages show about where they are: `interested`, `ready_to_book` (asks how to pay or wants to reserve), `objection` (`price`, `timing`, `safety` or `other`), `not_interested`, `asked_for_a_person` or `wants_a_call`, each `weak` or `clear`, with the lead's own words as the quote. A quote that isn't in the lead's messages is dropped, as a price that isn't in the knowledge fails the checks. The Desk shows the lead's latest signal of each type beside the conversation, and each new or changed signal is sent as a `lead.insight` event, so your system can act on it: for example a flow that waits for `ready_to_book` and then sends the payment link. Wingman itself takes no step on a signal.
+
+To check signals against the real model (costs a few cents; needs Claude credentials):
+
+```bash
+uv run python scripts/eval_signals.py
+```
 
 ## Configuration
 
