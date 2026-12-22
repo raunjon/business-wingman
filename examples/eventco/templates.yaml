@@ -1,0 +1,113 @@
+# EventCo's WhatsApp templates, as `wingman templates refresh` reads them from Meta.
+# Fill in each template's purpose and where each variable's value comes from; a refresh keeps them.
+# purpose: welcome, payment_link, confirmation, reminder, follow_up, thank_you or other.
+# source: lead.name, lead.phone, business.name, offering.name, offering.date, offering.time,
+#   offering.location, offering.price, offering.payment_link, or given (supplied when sending).
+- name: event_welcome
+  language: en
+  status: approved
+  category: marketing
+  meta_id: '901100000000001'
+  purpose: welcome
+  body: Hi {{1}}! Thanks for asking about our evenings. Our next one is {{2}} on {{3}}. Want
+    the details?
+  buttons:
+  - type: quick_reply
+    text: Yes, tell me more
+  variables:
+  - part: body
+    key: '1'
+    example: Asha
+    source: lead.name
+  - part: body
+    key: '2'
+    example: Saturday Mixer, Bandra
+    source: offering.name
+  - part: body
+    key: '3'
+    example: Sat 19 Dec
+    source: offering.date
+- name: event_payment_link
+  language: en
+  status: approved
+  category: utility
+  meta_id: '901100000000002'
+  purpose: payment_link
+  body: 'Great chatting, {{1}}! Here is the link to book your place at {{2}}: {{3}} (₹{{4}},
+    one drink included).'
+  variables:
+  - part: body
+    key: '1'
+    example: Asha
+    source: lead.name
+  - part: body
+    key: '2'
+    example: Saturday Mixer, Bandra
+    source: offering.name
+  - part: body
+    key: '3'
+    example: https://pay.example.com/ev1
+    source: offering.payment_link
+  - part: body
+    key: '4'
+    example: '1500'
+    source: offering.price
+- name: ticket_confirmation
+  language: en
+  status: approved
+  category: utility
+  meta_id: '901100000000003'
+  purpose: confirmation
+  header_format: text
+  header: Your ticket for {{1}}
+  body: You're in, {{1}}! {{2}}, {{3}} at {{4}}. Show this message at the door.
+  footer: EventCo
+  buttons:
+  - type: url
+    text: View ticket
+    url: https://eventco.example.com/t/{{1}}
+  variables:
+  - part: header
+    key: '1'
+    example: Saturday Mixer
+    source: offering.name
+  - part: body
+    key: '1'
+    example: Asha
+    source: lead.name
+  - part: body
+    key: '2'
+    example: Sat 19 Dec
+    source: offering.date
+  - part: body
+    key: '3'
+    example: 7 PM
+    source: offering.time
+  - part: body
+    key: '4'
+    example: The Lantern Room, Bandra West
+    source: offering.location
+  - part: button 1
+    key: '1'
+    example: T-4821
+    source: given
+- name: event_reminder
+  language: en
+  status: pending
+  category: utility
+  meta_id: '901100000000004'
+  purpose: null
+  body: See you tomorrow at {{1}}, {{2}}! Doors open at {{3}}.
+  variables:
+  - part: body
+    key: '1'
+    example: The Lantern Room
+    source: null
+  - part: body
+    key: '2'
+    example: Asha
+    source: null
+  - part: body
+    key: '3'
+    example: 7 PM
+    source: null

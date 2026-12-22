@@ -9,6 +9,7 @@ import httpx
 import pytest
 from world import EVENTCO, World, result
 
+from wingman_leads.knowledge import forms
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.loader import FILES, file_version
 from wingman_leads.knowledge.offerings_api import OfferingsApi
@@ -51,7 +52,7 @@ def test_the_editor_has_a_tab_per_file_and_the_file_as_it_is_on_disk(world, fold
 
     for name in FILES:
         # The YAML files open as forms (BW-60); the text editor is a switch away.
-        page_for = "form" if name.endswith(".yaml") else "edit"
+        page_for = "form" if name in forms.SPECS else "edit"
         assert f'href="/knowledge/{page_for}?file={name}"' in page
     assert _textarea(page) == "# edited on disk, not reloaded <yet>\n"
     assert f'name="opened" value="{file_version((folder / "faqs.yaml").read_bytes())}"' in page

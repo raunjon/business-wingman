@@ -1,0 +1,66 @@
+# ShopCo Bakes' WhatsApp templates, as `wingman templates refresh` reads them from Meta.
+# Fill in each template's purpose and where each variable's value comes from; a refresh keeps them.
+# purpose: welcome, payment_link, confirmation, reminder, follow_up, thank_you or other.
+# source: lead.name, lead.phone, business.name, offering.name, offering.date, offering.time,
+#   offering.location, offering.price, offering.payment_link, or given (supplied when sending).
+- name: order_payment_link
+  language: en
+  status: approved
+  category: utility
+  meta_id: '902200000000001'
+  purpose: payment_link
+  body: 'Thanks {{1}}! Your {{2}} comes to ₹{{3}}. Pay here to confirm the order: {{4}}'
+  variables:
+  - part: body
+    key: '1'
+    example: Ravi
+    source: lead.name
+  - part: body
+    key: '2'
+    example: Chocolate truffle cake (1 kg)
+    source: offering.name
+  - part: body
+    key: '3'
+    example: '1100'
+    source: offering.price
+  - part: body
+    key: '4'
+    example: https://pay.example.com/choc-truffle-cake
+    source: offering.payment_link
+- name: order_confirmation
+  language: en
+  status: approved
+  category: utility
+  meta_id: '902200000000002'
+  purpose: confirmation
+  body: Payment received, {{1}}. Your {{2}} will be ready on {{3}}. Order number {{4}}.
+  footer: ShopCo Bakes
+  variables:
+  - part: body
+    key: '1'
+    example: Ravi
+    source: lead.name
+  - part: body
+    key: '2'
+    example: Chocolate truffle cake (1 kg)
+    source: offering.name
+  - part: body
+    key: '3'
+    example: Sat 19 Dec
+    source: given
+  - part: body
+    key: '4'
+    example: SC-1042
+    source: given
+- name: festive_offer
+  language: en
+  status: rejected
+  category: marketing
+  meta_id: '902200000000003'
+  purpose: null
+  body: 'Christmas is coming, {{1}}! Order a cake this week and get a brownie box free.'
+  variables:
+  - part: body
+    key: '1'
+    example: Ravi
+    source: null
