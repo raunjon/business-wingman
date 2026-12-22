@@ -130,6 +130,7 @@ class World:
         relay: RelayChannel | None = None,
         events: bool = False,
         templates_source=None,
+        claude=None,
     ):
         engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
         Base.metadata.create_all(engine)
@@ -169,6 +170,7 @@ class World:
             notifier=self.notifier,
             clock=self.clock,
             templates_source=templates_source,
+            claude=claude,
         )
         self.client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
 

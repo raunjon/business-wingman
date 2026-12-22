@@ -12,3 +12,5 @@ screen (review, a change refused, running, out of date), phone or laptop width, 
 
 All three use one change per template (its purpose and sources) and one for the whole conversion path, the app's
 own colours and Manrope, and EventCo's first proposal. The page is static: nothing in it talks to a server.
+
+**Picked: A, Cards** (decision 87). Built in BW-68 as the dashboard's Setup page.

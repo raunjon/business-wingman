@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% block title %}Setup · Wingman{% endblock %}
+{% macro words(value) %}{{ (value or "") | replace("_", " ") | capitalize }}{% endmacro %}
+{% macro errors_list(errors) %}<ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endmacro %}
+{% block content %}
+{% set pid = row.id if row else 0 %}
+{% set locked = not is_latest or out_of_date or running %}
+<div class="setup-head">
+  <div>
+    <h1>Setup</h1>
+    {% if row %}
+    <p class="muted small">Proposal {{ row.id }} · {{ row.created_at.strftime("%-d %b, %H:%M") }} · {{ row.model }}{% if row.cost_usd is not none %} · ${{ "%.2f" | format(row.cost_usd) }}{% endif %}</p>
+    {% endif %}
+  </div>
+  <form method="post" action="/setup/run">
+    <button type="submit" class="button{% if row %} button-quiet{% endif %}"{% if running or not can_run %} disabled{% endif %}>{% if running %}Running…{% elif row %}Run again{% else %}Run setup{% endif %}</button>
+  </form>
+</div>
+{# Reloads the page when a run finishes: on the push stream's "changed", and every 5 seconds while a run is going. #}
+<div hidden hx-get="/setup/live?s={{ state }}" hx-trigger="wingman:changed from:document{% if running %}, every 5s{% endif %}" hx-swap="none"></div>
+
+{% if not can_run %}<p class="muted small">Claude isn't set up on this server (DRAFTER is fake), so setup can't run here. Run <code>wingman setup</code> where it is, or set DRAFTER and the Anthropic key.</p>{% endif %}
+{% if running %}
+<p class="setup-banner setup-running" role="status"><span class="spinner" aria-hidden="true"></span><span><strong>Wingman is reading your templates and files.</strong> This takes a minute or two; this page updates by itself.{% if row %} The proposal below is the last one.{% endif %}</span></p>
+{% elif failure %}
+<p class="setup-banner banner-error" role="alert"><strong>The last run didn't finish.</strong> {{ failure }}</p>
+{% endif %}
+{% if out_of_date %}
+<p class="setup-banner setup-warn" role="status"><strong>Out of date.</strong> A knowledge file changed after this proposal was made, so its changes can be read but not approved. Run setup again.</p>
+{% endif %}
+{% if row and not is_latest %}
+<p class="setup-banner setup-warn" role="status">This is an earlier proposal, for reading. <a href="/setup">Open the latest</a>.</p>
+{% endif %}
+{% if failed and not card_failed %}
+<div class="setup-banner banner-error" role="alert"><strong>Not saved.</strong>{{ errors_list(failed.errors) }}</div>
+{% elif card_failed %}
+<p class="setup-banner banner-error" role="alert"><strong>Not saved.</strong> <a href="#{{ card_failed | replace(':', '-') }}">See why on its card</a>.</p>
+{% endif %}
+
+{% if not row %}
+<section class="card panel">
+  <p><strong>No proposal yet.</strong> Setup asks Claude to read your WhatsApp templates and knowledge files, then proposes each template's purpose, where its variables come from, and your conversion path. You approve or reject each change; nothing is written until you do.</p>
+</section>
+{% elif row.error %}
+<section class="card panel">
+  <p><strong>No proposal:</strong> {{ row.error }}. Nothing was changed. Run setup again.</p>
+</section>
+{% else %}
+{% if row.summary %}<p class="setup-summary">{{ row.summary }}</p>{% endif %}
+
+<div class="setup-layout">
+  <div class="setup-changes">
+    {% if row.gaps %}
+    <section class="setup-gaps" aria-labelledby="gaps-title">
+      <h2 id="gaps-title" class="section-title">Missing templates</h2>
+      <ul class="plain">
+        {% for gap in row.gaps %}
+        <li class="setup-gap"><span class="pill {{ 'pill-bad' if gap.state == 'missing' else 'pill-warn' }}">{{ 'missing' if gap.state == 'missing' else 'not approved' }}</span> {{ words(gap.purpose) }}{% if gap.templates %} <span class="muted small">{{ gap.templates | join(", ") }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      <p class="muted small">Create these in WhatsApp Manager; drafting them from here comes next.</p>
+    </section>
+    {% endif %}
+
+    {% if row.problems %}
+    <div class="setup-banner setup-warn" role="status"><strong>Checks would still find these problems with every change applied:</strong>{{ errors_list(row.problems) }}</div>
+    {% endif %}
+
+    <h2 class="section-title">{{ changes | length }} proposed change{{ "" if changes | length == 1 else "s" }}</h2>
+    {% if not changes %}<p class="muted">The proposal changes nothing in your files.</p>{% endif %}
+    {% for c in changes %}
+    <section class="card setup-card{% if c.state != 'open' %} setup-done{% endif %}{% if card_failed == c.id %} setup-refused{% endif %}" id="{{ c.id | replace(':', '-') }}">
+      <span class="setup-kind">{{ "Template" if c.is_template else "path.yaml" }}</span>
+      <h3>{{ c.title }}{% if c.is_template %} <code class="entry-id">{{ c.key[1] }}</code>{% endif %}</h3>
+      {% if c.reason %}<p class="muted">{{ c.reason }}</p>{% endif %}
+      {% if c.is_template %}
+      <dl class="facts">
+        <dt>Purpose</dt><dd><strong>{{ words(c.purpose) or "None" }}</strong></dd>
+        {% for part, key, source in c.variables %}
+        <dt><code>{{ "{{" ~ key ~ "}}" }}</code> {{ part }}</dt><dd>{% if source %}<code>{{ source }}</code>{% else %}<span class="muted">no source</span>{% endif %}</dd>
+        {% endfor %}
+      </dl>
+      {% elif c.path %}
+      <ol class="steps">
+        {% for s in c.path.stages %}
+        <li class="step{% if s.kind == 'human' %} step-human{% endif %}"><span class="step-name">{{ s.name }}</span><span class="muted small">{% if s.kind == 'human' %}you{% elif s.template %}{{ s.template }}{% else %}no template{% endif %}</span>{% if c.stage_reasons[s.id] %}<span class="small">{{ c.stage_reasons[s.id] }}</span>{% endif %}</li>
+        {% endfor %}
+      </ol>
+      <p class="small">Converted when <code>{{ c.path.confirmation_template }}</code> is sent; {{ "Wingman sends the last message" if c.path.ending == "close" else "a person takes over at the end" }}.</p>
+      {% endif %}
+      <details class="setup-diff"><summary>Show the change to {{ c.file }}</summary>
+        <pre class="diff">{% for line in c.diff.splitlines() %}<span class="{{ 'add' if line.startswith('+') and not line.startswith('+++') else 'del' if line.startswith('-') and not line.startswith('---') else 'ctx' }}">{{ line }}</span>
+{% endfor %}</pre>
+      </details>
+      {% if card_failed == c.id %}
+      <div class="setup-refusal" role="alert"><strong>Not saved:</strong> with this change, the checks find these problems. Approve the changes it needs first, or fix them in the files.{{ errors_list(failed.errors) }}</div>
+      {% endif %}
+      <div class="setup-actions">
+        {% if c.state == "approved" %}
+        <span class="pill pill-ok">✓ Approved · saved as a new version</span>
+        {% elif c.state == "rejected" %}
+        <span class="pill">Rejected</span>
+        {% elif is_latest %}
+        <form method="post" action="/setup/{{ pid }}/approve">
+          <input type="hidden" name="change" value="{{ c.id }}">
+          <button type="submit" formaction="/setup/{{ pid }}/reject" class="button button-quiet"{% if locked %} disabled{% endif %}>Reject</button>
+          <button type="submit" class="button"{% if locked %} disabled{% endif %}>Approve</button>
+        </form>
+        {% endif %}
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+
+  {% if older %}
+  <aside class="setup-older" aria-labelledby="older-title">
+    <h2 id="older-title" class="section-title">Earlier proposals</h2>
+    <ul class="plain">
+      {% for p, tally in older %}
+      <li><a href="/setup?proposal={{ p.id }}">Proposal {{ p.id }}</a> <span class="muted small">· {{ p.created_at.strftime("%-d %b") }} · {{ tally }}</span></li>
+      {% endfor %}
+    </ul>
+  </aside>
+  {% endif %}
+</div>
+
+{% if is_latest and open %}
+<form method="post" action="/setup/{{ pid }}/approve" class="setup-bar">
+  <input type="hidden" name="all" value="1">
+  <span class="muted small">{{ open | length }} change{{ "" if open | length == 1 else "s" }} left</span>
+  <button type="submit" formaction="/setup/{{ pid }}/reject" class="button button-quiet"{% if locked %} disabled{% endif %}>Reject all</button>
+  <button type="submit" class="button"{% if locked %} disabled{% endif %}>Approve all</button>
+</form>
+{% endif %}
+{% endif %}
+
+{% if older and (not row or row.error) %}
+<aside class="setup-older" aria-labelledby="older-title-2">
+  <h2 id="older-title-2" class="section-title">Earlier proposals</h2>
+  <ul class="plain">
+    {% for p, tally in older %}
+    <li><a href="/setup?proposal={{ p.id }}">Proposal {{ p.id }}</a> <span class="muted small">· {{ p.created_at.strftime("%-d %b") }} · {{ tally }}</span></li>
+    {% endfor %}
+  </ul>
+</aside>
+{% endif %}
+{% endblock %}

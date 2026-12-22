@@ -25,6 +25,7 @@
       {{ link("/overview", "Overview", path == "/overview") }}
       {{ link("/leads", "Leads", path == "/leads") }}
       {{ link("/knowledge", "Knowledge", path.startswith("/knowledge")) }}
+      {{ link("/setup", "Setup", path.startswith("/setup")) }}
       {{ link("/settings", "Settings", path.startswith("/settings")) }}
       {% if request.app.state.deps.settings.simulator_enabled %}
       {{ link("/simulator", "Simulator", path.startswith("/simulator")) }}

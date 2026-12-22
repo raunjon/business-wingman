@@ -267,8 +267,8 @@ class KnowledgeVersion(Base):
 class SetupProposal(Base):
     """One run of the setup agent (BW-67): what it proposed for templates.yaml and path.yaml, as
     each file's text before and after and the diff between them, with its reasons, the missing
-    templates, the problems `wingman check` found, and what the run cost. Kept so the owner can
-    review it later; applying one comes in BW-68."""
+    templates, the problems `wingman check` found, and what the run cost. The owner reviews it on
+    the Setup page (BW-68), approving or rejecting each change."""
 
     __tablename__ = "setup_proposals"
 
@@ -296,3 +296,9 @@ class SetupProposal(Base):
     cache_write_tokens: Mapped[int] = mapped_column(default=0)
     # List price in US dollars; None for a model Wingman doesn't list.
     cost_usd: Mapped[float | None] = mapped_column(Float)
+    # What the owner decided (BW-68): change id -> {"state": "approved" | "rejected", "at": ...,
+    # "version": the knowledge version an approval made}. None: nothing decided yet.
+    decisions: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # File name -> the `file_version` the proposal expects on disk, after its own approvals. A
+    # file missing here is expected as it was when the proposal was made ("before").
+    seen: Mapped[dict[str, str] | None] = mapped_column(JSON)
