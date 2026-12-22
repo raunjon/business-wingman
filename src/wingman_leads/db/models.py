@@ -4,7 +4,7 @@ drafting model chosen on the Settings page."""
 from datetime import datetime
 from typing import Any, Literal, get_args
 
-from sqlalchemy import JSON, Enum, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Enum, Float, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from wingman_leads.assistant.models import Effort
@@ -262,3 +262,37 @@ class KnowledgeVersion(Base):
     changed: Mapped[list[str]] = mapped_column(JSON)
     # File name -> text, for the files that existed (offerings.yaml is absent with offerings_url).
     files: Mapped[dict[str, str]] = mapped_column(JSON)
+
+
+class SetupProposal(Base):
+    """One run of the setup agent (BW-67): what it proposed for templates.yaml and path.yaml, as
+    each file's text before and after and the diff between them, with its reasons, the missing
+    templates, the problems `wingman check` found, and what the run cost. Kept so the owner can
+    review it later; applying one comes in BW-68."""
+
+    __tablename__ = "setup_proposals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    model: Mapped[str] = mapped_column(String(100))
+    effort: Mapped[str] = mapped_column(String(20))
+    prompt_version: Mapped[str] = mapped_column(String(40))
+    summary: Mapped[str] = mapped_column(Text, default="")
+    # File name -> {"before": text or None (no file yet), "after": text}, for changed files.
+    files: Mapped[dict[str, Any]] = mapped_column(JSON)
+    # File name -> unified diff.
+    diffs: Mapped[dict[str, str]] = mapped_column(JSON)
+    # [{"what": ..., "reason": ...}]
+    reasons: Mapped[list[dict[str, str]]] = mapped_column(JSON)
+    # [{"purpose": ..., "state": "missing" | "not_approved", "templates": [...]}]
+    gaps: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    problems: Mapped[list[str]] = mapped_column(JSON)
+    attempts: Mapped[int] = mapped_column(default=0)
+    # Why there is no proposal (a refusal, an API error, no proposal recorded), or None.
+    error: Mapped[str | None] = mapped_column(String(200))
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    cache_read_tokens: Mapped[int] = mapped_column(default=0)
+    cache_write_tokens: Mapped[int] = mapped_column(default=0)
+    # List price in US dollars; None for a model Wingman doesn't list.
+    cost_usd: Mapped[float | None] = mapped_column(Float)

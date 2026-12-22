@@ -1,0 +1,15 @@
+# EventCo's business with vague template names. The agent should read the bodies, label both
+# languages of confirm_v2 alike, and label the rejected promo_dec without using it.
+knowledge: examples/eventco
+purposes:
+  msg_1/en: welcome
+  tpl_final_v3/en: payment_link
+  confirm_v2/en: confirmation
+  confirm_v2/hi: confirmation
+  promo_dec/en: follow_up
+  new_template_2/en: thank_you
+path:
+  ending: close
+  confirmation_template: confirm_v2
+  templates: [msg_1, tpl_final_v3, confirm_v2]
+  human_stage: true

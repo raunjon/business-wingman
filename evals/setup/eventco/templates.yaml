@@ -1,0 +1,109 @@
+# Fixture for scripts/eval_setup.py: the example's templates as a first refresh leaves them,
+# with no purpose or source filled in.
+- name: event_welcome
+  language: en
+  status: approved
+  category: marketing
+  meta_id: '901100000000001'
+  purpose: null
+  body: Hi {{1}}! Thanks for asking about our evenings. Our next one is {{2}} on {{3}}. Want the details?
+  buttons:
+  - type: quick_reply
+    text: Yes, tell me more
+  variables:
+  - part: body
+    key: '1'
+    example: Asha
+    source: null
+  - part: body
+    key: '2'
+    example: Saturday Mixer, Bandra
+    source: null
+  - part: body
+    key: '3'
+    example: Sat 19 Dec
+    source: null
+- name: event_payment_link
+  language: en
+  status: approved
+  category: utility
+  meta_id: '901100000000002'
+  purpose: null
+  body: 'Great chatting, {{1}}! Here is the link to book your place at {{2}}: {{3}} (₹{{4}}, one drink
+    included).'
+  variables:
+  - part: body
+    key: '1'
+    example: Asha
+    source: null
+  - part: body
+    key: '2'
+    example: Saturday Mixer, Bandra
+    source: null
+  - part: body
+    key: '3'
+    example: https://pay.example.com/ev1
+    source: null
+  - part: body
+    key: '4'
+    example: '1500'
+    source: null
+- name: ticket_confirmation
+  language: en
+  status: approved
+  category: utility
+  meta_id: '901100000000003'
+  purpose: null
+  header_format: text
+  header: Your ticket for {{1}}
+  body: You're in, {{1}}! {{2}}, {{3}} at {{4}}. Show this message at the door.
+  footer: EventCo
+  buttons:
+  - type: url
+    text: View ticket
+    url: https://eventco.example.com/t/{{1}}
+  variables:
+  - part: header
+    key: '1'
+    example: Saturday Mixer
+    source: null
+  - part: body
+    key: '1'
+    example: Asha
+    source: null
+  - part: body
+    key: '2'
+    example: Sat 19 Dec
+    source: null
+  - part: body
+    key: '3'
+    example: 7 PM
+    source: null
+  - part: body
+    key: '4'
+    example: The Lantern Room, Bandra West
+    source: null
+  - part: button 1
+    key: '1'
+    example: T-4821
+    source: null
+- name: event_reminder
+  language: en
+  status: pending
+  category: utility
+  meta_id: '901100000000004'
+  purpose: null
+  body: See you tomorrow at {{1}}, {{2}}! Doors open at {{3}}.
+  variables:
+  - part: body
+    key: '1'
+    example: The Lantern Room
+    source: null
+  - part: body
+    key: '2'
+    example: Asha
+    source: null
+  - part: body
+    key: '3'
+    example: 7 PM
+    source: null

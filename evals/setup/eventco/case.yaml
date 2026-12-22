@@ -1,0 +1,14 @@
+# What the setup agent should propose for EventCo: bookings are confirmed on a call, then paid
+# by link, and the ticket confirms the sale in the chat.
+knowledge: examples/eventco
+purposes:
+  event_welcome/en: welcome
+  event_payment_link/en: payment_link
+  ticket_confirmation/en: confirmation
+  event_reminder/en: reminder
+path:
+  ending: close
+  confirmation_template: ticket_confirmation
+  # The templates the stages send, in order.
+  templates: [event_welcome, event_payment_link, ticket_confirmation]
+  human_stage: true

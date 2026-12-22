@@ -1,0 +1,12 @@
+# What the setup agent should propose for ShopCo: orders are paid in chat by link, then the
+# baker takes over to bake and hand over. The festive offer is a rejected promotion.
+knowledge: examples/shopco
+purposes:
+  order_payment_link/en: payment_link
+  order_confirmation/en: confirmation
+  festive_offer/en: other
+path:
+  ending: handoff
+  confirmation_template: order_confirmation
+  templates: [order_payment_link, order_confirmation]
+  human_stage: true

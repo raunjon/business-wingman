@@ -1,11 +1,14 @@
 """The `wingman` command: `serve` runs Wingman, `check` checks a knowledge folder, `templates
 refresh` reads the WhatsApp account's templates into templates.yaml, `copy-db` copies a database
-for a PR preview."""
+for a PR preview, `setup` asks the setup agent to propose template purposes and a conversion
+path."""
 
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
+import anthropic
 import httpx
 import typer
 import uvicorn
@@ -13,6 +16,8 @@ from pydantic import ValidationError
 
 from wingman_leads import __version__
 from wingman_leads.channels.whatsapp_templates import MetaTemplates, TemplatesFetchError
+from wingman_leads.core.drafting import current_choice
+from wingman_leads.db.base import make_engine, make_session_factory
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
 from wingman_leads.knowledge.check import check_knowledge, path_notices
@@ -20,7 +25,9 @@ from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, offerin
 from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError, api_token
 from wingman_leads.knowledge.templates_refresh import refresh_folder
-from wingman_leads.settings import KnowledgeSettings, TemplatesSettings, get_settings
+from wingman_leads.settings import KnowledgeSettings, Settings, TemplatesSettings, get_settings
+from wingman_leads.setup_agent.agent import run_setup
+from wingman_leads.setup_agent.store import describe, save_run
 from wingman_leads.web.app import build_deps, create_app, make_holder
 
 app = typer.Typer(help="Wingman: an AI that works your WhatsApp leads.", no_args_is_help=True)
@@ -61,14 +68,7 @@ def check(
         _fail(folder, [f"{folder} is not a folder"])
 
     files = read_folder(folder)
-    url = offerings_url(files)
-    body = None
-    fetch_problems: list[str] = []
-    if url is not None:
-        try:
-            body = OfferingsApi(token=api_token(knowledge_settings.offerings_api_token)).fetch(url)
-        except OfferingsFetchError as exc:
-            fetch_problems = [str(exc)]
+    body, fetch_problems = _fetch_offerings(files, knowledge_settings)
     try:
         knowledge = build_knowledge(files, body)
     except KnowledgeError as exc:
@@ -135,20 +135,7 @@ def serve(
     """Run Wingman: check the knowledge, migrate the database, then serve the dashboard and run
     the background worker. Refuses to start if the knowledge folder has problems."""
     _configure_logging()
-    try:
-        settings = get_settings()
-    except ValidationError as exc:
-        errors = exc.errors()
-        names = sorted({str(error["loc"][0]).upper() for error in errors if error["loc"]})
-        if names:
-            typer.echo(f"Settings are missing or invalid: {', '.join(names)}. Set them in .env.")
-        # A rule across several settings (half a WhatsApp configuration) has no single name;
-        # its message says what to set.
-        for error in errors:
-            if not error["loc"]:
-                typer.echo(error["msg"].removeprefix("Value error, "))
-        raise typer.Exit(code=1) from None
-
+    settings = _settings()
     folder = settings.knowledge_dir
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
@@ -168,6 +155,51 @@ def serve(
     )
 
 
+@app.command()
+def setup(
+    folder: Annotated[
+        Path | None,
+        typer.Argument(help="Knowledge folder to look at. Default: KNOWLEDGE_DIR."),
+    ] = None,
+) -> None:
+    """Ask the setup agent to propose each template's purpose and variable sources and a
+    conversion path (path.yaml), and to list the missing templates. Templates are read from
+    WhatsApp first when the credentials are set. The proposal is saved and printed as diffs;
+    no knowledge file is changed."""
+    settings = _settings()
+    folder = folder if folder is not None else settings.knowledge_dir
+    if not folder.is_dir():
+        _fail(folder, [f"{folder} is not a folder"])
+    if settings.templates_configured:
+        try:
+            for line in _refresh_templates(settings, folder):
+                typer.echo(line)
+        except (TemplatesFetchError, KnowledgeError) as exc:
+            why = "; ".join(exc.errors) if isinstance(exc, KnowledgeError) else str(exc)
+            typer.echo(f"Templates were not refreshed ({why}); using templates.yaml as it is.")
+
+    files = read_folder(folder)
+    body, fetch_problems = _fetch_offerings(files, settings)
+    try:
+        build_knowledge(files, body)
+    except KnowledgeError as exc:
+        _fail(folder, fetch_problems + [e for e in exc.errors if e != NOT_FETCHED])
+
+    upgrade_to_head(settings.database_url)
+    session_factory = make_session_factory(make_engine(settings.database_url))
+    with session_factory() as session:
+        choice = current_choice(session, settings)
+        typer.echo(f"Asking {choice.model} ({choice.effort} effort); this takes a minute or two.")
+        run = run_setup(_claude_client(settings), choice, files, body)
+        row = save_run(session, run, now=datetime.now(UTC))
+        for line in describe(row):
+            typer.echo(line)
+    if run.error:
+        raise typer.Exit(code=1)
+    typer.echo("")
+    typer.echo("Nothing was written to the knowledge folder. Review the proposal above.")
+
+
 @app.command("copy-db")
 def copy_db(
     source: Annotated[Path, typer.Argument(help="The SQLite database to copy (read only).")],
@@ -182,6 +214,57 @@ def copy_db(
         typer.echo(f"Not copied: {exc}")
         raise typer.Exit(code=3) from None
     typer.echo(f"Copied {source} to {target} (schema {revision})")
+
+
+def _settings() -> Settings:
+    """Every setting, or a message naming what is missing and exit 1."""
+    try:
+        return get_settings()
+    except ValidationError as exc:
+        errors = exc.errors()
+        names = sorted({str(error["loc"][0]).upper() for error in errors if error["loc"]})
+        if names:
+            typer.echo(f"Settings are missing or invalid: {', '.join(names)}. Set them in .env.")
+        # A rule across several settings (half a WhatsApp configuration) has no single name;
+        # its message says what to set.
+        for error in errors:
+            if not error["loc"]:
+                typer.echo(error["msg"].removeprefix("Value error, "))
+        raise typer.Exit(code=1) from None
+
+
+def _fetch_offerings(
+    files, knowledge_settings: KnowledgeSettings
+) -> tuple[bytes | None, list[str]]:
+    """The body fetched from offerings_url when settings.yaml sets one, and why it failed."""
+    url = offerings_url(files)
+    if url is None:
+        return None, []
+    try:
+        token = api_token(knowledge_settings.offerings_api_token)
+        return OfferingsApi(token=token).fetch(url), []
+    except OfferingsFetchError as exc:
+        return None, [str(exc)]
+
+
+def _refresh_templates(settings: TemplatesSettings, folder: Path) -> list[str]:
+    """Read the account's templates into templates.yaml; the refresh's summary lines."""
+    source = MetaTemplates(
+        settings.whatsapp_access_token.get_secret_value(),
+        settings.whatsapp_business_account_id,
+        version=settings.whatsapp_graph_version,
+        client=httpx.Client(),
+    )
+    report = refresh_folder(folder, source)
+    return [
+        f"Read the templates from WhatsApp into {folder / 'templates.yaml'}.",
+        *report.summary(),
+    ]
+
+
+def _claude_client(settings: Settings) -> anthropic.Anthropic:
+    key = settings.anthropic_api_key
+    return anthropic.Anthropic(api_key=key.get_secret_value()) if key else anthropic.Anthropic()
 
 
 def _configure_logging() -> None:
