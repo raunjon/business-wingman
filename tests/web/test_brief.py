@@ -217,7 +217,7 @@ def test_converted_moves_the_lead_on(world):
     assert r.headers["location"] == f"/leads/{lead_id}/brief?saved=outcome#outcome"
     lead = lead_row(world, lead_id)
     assert lead.stage == "payment"
-    assert lead.stage_reason.startswith("Event outcome_positive")
+    assert lead.stage_reason == "Event outcome_positive, from a call outcome"
     with world.factory() as session:
         [row] = session.scalars(select(LeadOutcome)).all()
         assert (row.outcome, row.reason, row.stage, row.source) == (
@@ -227,7 +227,8 @@ def test_converted_moves_the_lead_on(world):
             "desk",
         )
         [event] = session.scalars(select(LeadEvent)).all()
-        assert (event.event, event.external_id) == ("outcome_positive", f"outcome:{row.id}")
+        assert event.event == "outcome_positive"
+        assert event.external_id.startswith("outcome:")
         types = list(session.scalars(select(Event.type).order_by(Event.id)))
     assert types[-2:] == ["lead.outcome_recorded", "lead.stage_changed"]
     page = unescape(world.client.get(f"/leads/{lead_id}/brief?saved=outcome").text)
@@ -319,6 +320,27 @@ def test_an_outcome_through_the_api(world):
     }
     page = brief(world, lead_id)
     assert "Converted</strong>: Paid on the call" in page and "from your system" in page
+
+
+def test_an_event_id_your_system_used_cant_block_an_outcome(world):
+    relay_at_call(world)
+    for n in (1, 2):
+        r = world.client.post(
+            "/api/leads/events",
+            json={
+                "external_lead_id": PHONE,
+                "external_event_id": f"outcome:{n}",
+                "event": "cancelled" if n == 2 else "payment_received",
+                "occurred_at": "2026-12-16T10:00:00Z",
+            },
+            headers=AUTH,
+        )
+        assert r.status_code == 200, r.text
+
+    r = post_outcome(world)
+    assert r.status_code == 200, r.text
+    with world.factory() as session:
+        assert session.scalar(select(LeadOutcome.outcome)) == "converted"
 
 
 def test_a_repeated_api_outcome_changes_nothing(world):

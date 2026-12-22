@@ -9,6 +9,7 @@
 A later outcome other than not interested reopens a lost lead.
 """
 
+import uuid
 from datetime import datetime
 
 from sqlalchemy.orm import Session
@@ -24,7 +25,7 @@ LABELS: dict[str, str] = {
     "no_answer": "No answer",
 }
 # The lead event a converted outcome stores: `outcome:<outcome id>`.
-EVENT_PREFIX = "outcome:"
+EVENT_PREFIX = stages.OUTCOME_PREFIX
 MAX_REASON = 1000
 
 
@@ -55,7 +56,7 @@ def record(
         session.add(
             LeadEvent(
                 lead_id=lead.id,
-                external_id=f"{EVENT_PREFIX}{row.id}",
+                external_id=f"{EVENT_PREFIX}{uuid.uuid4()}",
                 event="outcome_positive",
                 occurred_at=now,
                 created_at=now,

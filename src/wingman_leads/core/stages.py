@@ -38,6 +38,9 @@ SWEEP_BATCH = 200
 DESK_EVENTS = {"payment_received": "Paid", "cancelled": "Cancelled"}
 # External ids of the events recorded with the Desk's Mark paid / Cancelled.
 DESK_PREFIX = "desk:"
+# The outcome_positive event a Converted outcome stores (BW-80), "outcome:<uuid>": random, like the
+# Desk's, so it can't take an id your own system already sent to POST /api/leads/events.
+OUTCOME_PREFIX = "outcome:"
 
 
 @dataclass(frozen=True)
@@ -193,7 +196,12 @@ def triggers(session: Session, lead_id: int) -> list[Trigger]:
 
 
 def _event_reason(e: LeadEvent) -> str:
-    by = "the Desk" if e.external_id.startswith(DESK_PREFIX) else "your system"
+    if e.external_id.startswith(DESK_PREFIX):
+        by = "the Desk"
+    elif e.external_id.startswith(OUTCOME_PREFIX):
+        by = "a call outcome"
+    else:
+        by = "your system"
     return f"Event {e.event}, from {by}"
 
 
