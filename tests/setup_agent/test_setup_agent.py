@@ -417,3 +417,35 @@ def test_a_run_that_never_records_stops(eventco, monkeypatch):
 
     assert len(client.calls) == 3
     assert run.error == "too_many_turns"
+
+
+def test_a_template_left_out_of_the_proposal_is_a_problem(eventco):
+    client = StubClient(
+        _response(_tool_use("record_proposal", _proposal(templates=EVENTCO_TEMPLATES[:3]), "t1")),
+        _response(_tool_use("record_proposal", _proposal(), "t2")),
+    )
+
+    run = _run(client, eventco)
+
+    retry = client.calls[1]["messages"][-1]["content"][0]["content"]
+    assert "event_reminder (en) has no proposed purpose" in retry
+    assert run.problems == []
+    assert ("reminder", "not_approved") in {(g["purpose"], g["state"]) for g in run.gaps}
+
+
+def test_offerings_fetched_from_an_api_can_be_read(eventco):
+    (eventco / "offerings.yaml").unlink()
+    fetched = b'[{"id": "ev1", "name": "Saturday Mixer", "status": "current"}]'
+    client = StubClient(
+        _response(_tool_use("read_file", {"name": "offerings.yaml"}, "t1")),
+        # This folder's settings.yaml doesn't set offerings_url, so check fails and it retries.
+        _response(_tool_use("record_proposal", _proposal(), "t2")),
+        _response(_tool_use("record_proposal", _proposal(), "t3")),
+    )
+
+    _run(client, eventco, offerings_json=fetched)
+
+    result = client.calls[1]["messages"][-1]["content"][0]
+    assert "is_error" not in result
+    assert "Saturday Mixer" in result["content"]
+    assert "offerings_url" in result["content"]

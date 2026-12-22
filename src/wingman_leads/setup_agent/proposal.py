@@ -177,6 +177,12 @@ def _labelled(
                 )
                 continue
             target.source = v.source
+    labelled = {(label.name, label.language) for label in labels}
+    problems += [
+        f"{name} ({language}) has no proposed purpose; label every template in every language"
+        for name, language in by_key
+        if (name, language) not in labelled
+    ]
     return list(by_key.values()), problems
 
 

@@ -18,7 +18,7 @@ from typing import Any
 import anthropic
 
 from wingman_leads.assistant.models import DraftingChoice, supported_model
-from wingman_leads.knowledge.loader import FILES, FolderFiles
+from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE, FolderFiles
 from wingman_leads.setup_agent.prompt import SETUP_PROMPT_VERSION, SYSTEM_PROMPT, USER_TURN
 from wingman_leads.setup_agent.proposal import Proposal, build, current_templates, parse
 
@@ -177,6 +177,14 @@ class _Tools:
         if name not in FILES:
             return f"{name} is not a knowledge file. Files: {', '.join(FILES)}.", True
         content = self._files.raw.get(name)
+        if content is None and name == OFFERINGS_FILE and self._offerings_json is not None:
+            # settings.yaml sets offerings_url: the offerings are the body fetched from it.
+            return (
+                "settings.yaml sets offerings_url, so there is no offerings.yaml; these are the "
+                "offerings fetched from it (JSON):\n"
+                + self._offerings_json.decode("utf-8", errors="replace"),
+                False,
+            )
         if content is None:
             return f"{name} doesn't exist in this folder yet.", True
         return content.decode("utf-8", errors="replace"), False
