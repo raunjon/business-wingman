@@ -20,7 +20,7 @@ STANDARD_PURPOSES = (
     "follow_up",
 )
 
-_SOURCES = ", ".join(
+SOURCES_LIST = ", ".join(
     [
         "lead.name",
         "lead.phone",
@@ -53,7 +53,7 @@ comes from, with a one-line reason a business owner would understand.
    - Purposes: welcome (first message to a new lead), payment_link (asks the lead to pay), \
 confirmation (confirms an order or booking once paid), reminder (before the booked date), \
 follow_up (nudges a lead who went quiet), thank_you (after the purchase or visit), or other.
-   - Sources: {_SOURCES}. Use `given` for a value only known when sending (a ticket number, a \
+   - Sources: {SOURCES_LIST}. Use `given` for a value only known when sending (a ticket number, a \
 tracking link). Read each variable's example and the text around it to choose.
    - Label a template in every language it exists in; the same name in two languages has the \
 same purpose. Label rejected or paused templates too.

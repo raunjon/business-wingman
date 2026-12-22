@@ -91,17 +91,23 @@ class SetupRun:
     @property
     def cost_usd(self) -> float | None:
         """The list-price cost of every call in the run, or None for an unlisted model."""
-        model = supported_model(self.model)
-        if model is None:
-            return None
-        million = Decimal(1_000_000)
-        cost = (
-            self.input_tokens * model.input_price
-            + self.output_tokens * model.output_price
-            + self.cache_read_tokens * model.input_price * Decimal("0.1")
-            + self.cache_write_tokens * model.input_price * Decimal("1.25")
-        ) / million
-        return float(cost)
+        return list_price(self)
+
+
+def list_price(run: Any) -> float | None:
+    """What a run's calls cost at list price (`run` has the model and the four token counts),
+    or None for a model Wingman doesn't list. Cache reads cost 0.1x input, writes 1.25x."""
+    model = supported_model(run.model)
+    if model is None:
+        return None
+    million = Decimal(1_000_000)
+    cost = (
+        run.input_tokens * model.input_price
+        + run.output_tokens * model.output_price
+        + run.cache_read_tokens * model.input_price * Decimal("0.1")
+        + run.cache_write_tokens * model.input_price * Decimal("1.25")
+    ) / million
+    return float(cost)
 
 
 def run_setup(
@@ -222,12 +228,16 @@ def _result(call_id: str, text: str, *, error: bool) -> dict[str, Any]:
     return result
 
 
-def _request(choice: DraftingChoice) -> dict[str, Any]:
+def _request(
+    choice: DraftingChoice, system: str = SYSTEM_PROMPT, tools: list | None = None
+) -> dict[str, Any]:
+    """A request with a cached system prompt, the tools, the chosen effort, and server-side
+    fallbacks where the model has them. Shared with the template drafter."""
     request: dict[str, Any] = {
         "model": choice.model,
         "max_tokens": MAX_TOKENS,
-        "system": [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
-        "tools": SETUP_TOOLS,
+        "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        "tools": SETUP_TOOLS if tools is None else tools,
         "output_config": {"effort": choice.effort},
     }
     model = supported_model(choice.model)
@@ -237,7 +247,7 @@ def _request(choice: DraftingChoice) -> dict[str, Any]:
     return request
 
 
-def _add_usage(run: SetupRun, response: Any) -> None:
+def _add_usage(run: Any, response: Any) -> None:
     """Every call is billed, so every call's tokens are counted."""
     usage = response.usage
     run.input_tokens += usage.input_tokens or 0

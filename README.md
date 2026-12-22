@@ -138,12 +138,20 @@ With the WhatsApp credentials set, it first reads your templates from WhatsApp (
 
 The agent can only read. Its proposal is the two files as they would be, shown as diffs against yours, and is checked with the same checks as `wingman check` (a proposal that fails is sent back to the agent once with the problems; if it still fails, it is kept and the problems are shown with it). Nothing is written to the knowledge folder: each proposal is saved in the database with its reasons, the missing templates, the model, the prompt version and what it cost, for you to review. It uses the model and effort chosen on the Settings page and needs Claude credentials, like drafting.
 
-The **Setup** page in the dashboard does the same from a button: *Run setup* asks the agent in the background, and the page updates by itself when the proposal is ready. Each change is a card: one per template (its purpose and where its variables come from) and one for the whole conversion path, with the reason and, on demand, the change to the file. **Approve** saves just that change the way any knowledge edit is saved: checked together with everything already live, kept as a version (so it can be undone from Knowledge › Versions) and live at once. A change that doesn't pass the checks is not saved and says why; approving the templates a path needs first usually fixes it. **Reject** writes nothing. *Approve all* saves the rest, the templates together and then the path. If a knowledge file changes after a proposal was made, other than through the proposal's own approvals, the proposal is marked out of date and can only be read; run setup again. Drafting the missing templates comes next.
+The **Setup** page in the dashboard does the same from a button: *Run setup* asks the agent in the background, and the page updates by itself when the proposal is ready. Each change is a card: one per template (its purpose and where its variables come from) and one for the whole conversion path, with the reason and, on demand, the change to the file. **Approve** saves just that change the way any knowledge edit is saved: checked together with everything already live, kept as a version (so it can be undone from Knowledge › Versions) and live at once. A change that doesn't pass the checks is not saved and says why; approving the templates a path needs first usually fixes it. **Reject** writes nothing. *Approve all* saves the rest, the templates together and then the path. If a knowledge file changes after a proposal was made, other than through the proposal's own approvals, the proposal is marked out of date and can only be read; run setup again.
+
+**Drafting the missing templates.** Next to each missing template on the Setup page, *Draft it* asks Claude to write one in your tone (from `business.md`), using only facts from your files: name, language, header, message, footer, buttons, and each variable with an example and where its value comes from. Every draft is checked against Meta's rules before you see it (name format, length limits, variables numbered `{{1}}`, `{{2}}`, … with no gaps and not at the very start or end, an example for each, button limits); a draft that breaks one goes back to Claude once. Each draft says which category it suggests (utility or marketing) and why, and that Meta may change the category when it reviews it, which changes what each message costs. You can **edit** it (your version is kept next to Claude's), **regenerate** it with a note such as "shorter, mention the venue", **approve** it (ready to submit; *Copy for Meta* gives the request body for businesses that submit templates their own way) or **throw it away**. Submitting it to WhatsApp from here comes next.
 
 To score the agent on three sample template sets (EventCo, ShopCo and an untidy account), which costs a few cents:
 
 ```bash
 uv run python scripts/eval_setup.py
+```
+
+To draft every missing template for EventCo and ShopCo and read them by hand (a few cents):
+
+```bash
+uv run python scripts/eval_drafts.py --out drafts.md
 ```
 
 ## Connect WhatsApp
@@ -354,7 +362,7 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 
 1. ~~**Core with the simulator.**~~ Done.
 2. ~~**WhatsApp Cloud API and your own systems:** receiving, sending and delivery status; an API to pass messages in, events posted to your system, and approvals from it.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
-3. **Setup agent:** ~~reading your WhatsApp templates~~ and ~~proposing your conversion path~~ done ([Setup agent](#setup-agent-a-proposed-path-from-your-templates)). ~~reviewing and applying it on the Setup page~~ done. Still to come: drafting the templates you are missing.
+3. **Setup agent:** ~~reading your WhatsApp templates~~ and ~~proposing your conversion path~~ done ([Setup agent](#setup-agent-a-proposed-path-from-your-templates)). ~~reviewing and applying it on the Setup page~~ and ~~drafting the templates you are missing~~ done. Still to come: submitting the drafts to WhatsApp and following their approval.
 4. **Conversion path:** ~~interest levels~~ done ([Insights](#insights-what-wingman-notices-about-each-lead)). Still to come: facts every lead must see, a call list and briefs for hand-offs, conversion tracking.
 5. **Evals, metrics and learning** from what converted.
 6. **MCP server**, so you can ask Claude "who's warm today?"

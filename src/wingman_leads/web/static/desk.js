@@ -517,3 +517,25 @@
     if (event.detail.elt && event.detail.elt.id === "live") askWhenDue();
   });
 })();
+
+// Buttons whose form waits on Claude (template drafts, BW-69) say so and can't be pressed twice;
+// a Copy button copies the text of the element its data-copy selector names.
+(function () {
+  document.addEventListener("submit", function (event) {
+    var button = event.submitter;
+    if (!button || !button.dataset.busy) return;
+    setTimeout(function () {
+      button.disabled = true;
+      button.textContent = button.dataset.busy;
+    }, 0);
+  });
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest("[data-copy]");
+    if (!button) return;
+    var source = document.querySelector(button.dataset.copy);
+    if (!source || !navigator.clipboard) return;
+    navigator.clipboard.writeText(source.textContent).then(function () {
+      button.textContent = "Copied";
+    });
+  });
+})();
