@@ -1070,3 +1070,55 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .path-steps { margin: 0.75rem 0; padding-left: 1.5rem; display: grid; gap: 0.75rem; }
 .path-step h3 { margin: 0; font-size: 1rem; }
 .path-step .badge { margin-left: 0.35rem; vertical-align: middle; }
+
+/* ---------------------------------------------------------------- Setup page (BW-68) */
+.setup-head { display: flex; align-items: flex-start; gap: 0.75rem; }
+.setup-head h1 { margin: 0; }
+.setup-head p { margin: 0.1rem 0 0; }
+.setup-head form { margin: 0 0 0 auto; }
+.setup-banner { margin: 0.75rem 0; padding: 0.65rem 0.85rem; border-radius: var(--radius); display: flex; gap: 0.6rem; align-items: flex-start; flex-wrap: wrap; }
+.setup-banner ul { margin: 0.25rem 0 0; padding-left: 1.1rem; flex-basis: 100%; }
+.setup-running { background: var(--selected); }
+.setup-warn { color: var(--waiting-ink); background: var(--waiting-soft); }
+.spinner { flex: none; width: 18px; height: 18px; margin-top: 0.15rem; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--primary); animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.setup-summary { margin: 0.75rem 0; }
+.section-title { margin: 1.25rem 0 0.25rem; font-size: 0.8rem; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.setup-gap { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; }
+.pill-bad { color: var(--alert); background: var(--alert-soft); }
+.pill-warn { color: var(--waiting-ink); background: var(--waiting-soft); }
+.pill-ok { color: var(--ok); background: var(--selected); }
+.setup-card h3 { margin: 0; font-size: 1rem; font-weight: 800; overflow-wrap: anywhere; }
+.setup-kind { font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.setup-card .facts { margin: 0; }
+.setup-card code { font-size: 0.82rem; }
+.setup-done { opacity: 0.75; }
+.setup-refused { border-color: var(--alert); }
+.setup-refusal { padding: 0.5rem 0.7rem; font-size: 0.88rem; color: var(--alert); background: var(--alert-soft); border-radius: 8px; }
+.setup-refusal ul { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+.setup-diff summary { cursor: pointer; color: var(--primary); font-weight: 700; font-size: 0.88rem; min-height: var(--tap); display: flex; align-items: center; }
+.setup-diff .diff { margin: 0; padding: 0.5rem 0.65rem; background: var(--selected); border-radius: 8px; overflow-x: auto; font-size: 0.78rem; line-height: 1.45; }
+.diff .add { color: var(--ok); }
+.diff .del { color: var(--alert); }
+.diff .ctx { color: var(--muted); }
+.setup-actions { display: flex; justify-content: flex-end; align-items: center; gap: 0.5rem; }
+.setup-actions form { display: flex; gap: 0.5rem; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; counter-reset: step; }
+.step { display: grid; gap: 0.05rem; padding: 0.4rem 0.6rem 0.4rem 2rem; border: 1px solid var(--line); border-radius: 8px; position: relative; counter-increment: step; }
+.step::before { content: counter(step); position: absolute; left: 0.6rem; top: 0.4rem; font-weight: 800; color: var(--muted); }
+.step-human { border-style: dashed; }
+.step-name { font-weight: 700; }
+.setup-older { margin-top: 1.25rem; font-size: 0.9rem; }
+.setup-bar { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 0.5rem; margin: 1rem -1rem 0; padding: 0.65rem 1rem; background: var(--panel); border-top: 1px solid var(--line); }
+.setup-bar span { margin-right: auto; }
+.setup-head .button { white-space: nowrap; }
+@media (max-width: 759px) {
+  /* Above the bottom navigation, like the Desk's new-message pill. */
+  .setup-bar { bottom: calc(var(--tap) + 0.6rem + env(safe-area-inset-bottom)); }
+}
+@media (min-width: 1100px) {
+  .page:has(.setup-layout) { max-width: 70rem; }
+  .setup-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 1.5rem; align-items: start; }
+  .setup-older { position: sticky; top: 4.5rem; }
+}

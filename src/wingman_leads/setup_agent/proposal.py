@@ -129,7 +129,7 @@ def build(proposal: Proposal, files: FolderFiles, offerings_json: bytes | None =
         before_text = before.decode("utf-8") if before is not None else None
         after_text = after.decode("utf-8")
         built.files[name] = {"before": before_text, "after": after_text}
-        built.diffs[name] = _diff(name, before_text, after_text)
+        built.diffs[name] = file_diff(name, before_text, after_text)
 
     built.problems += _check(files, new, offerings_json)
     built.reasons = _reasons(proposal)
@@ -240,7 +240,7 @@ def _check(files: FolderFiles, new: dict[str, bytes], offerings_json: bytes | No
     return check_knowledge(k)
 
 
-def _diff(name: str, before: str | None, after: str) -> str:
+def file_diff(name: str, before: str | None, after: str) -> str:
     lines = difflib.unified_diff(
         (before or "").splitlines(keepends=True),
         after.splitlines(keepends=True),

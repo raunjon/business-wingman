@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup page mockups (BW-68)</title>
+<style>
+/* Mockups for BW-68: three directions for the Setup page. Static: nothing here talks to a server.
+   Colours and type are the app's own (src/wingman_leads/web/static/app.css). */
+@font-face {
+  font-family: Manrope; font-style: normal; font-weight: 400 800; font-display: swap;
+  src: url("../chat-desk/fonts/manrope-latin.woff2") format("woff2");
+}
+.light {
+  --canvas: #f7f8f9; --panel: #ffffff; --ink: #1a2330; --muted: #5e6a78; --line: #d8dce3;
+  --primary: #b82c3a; --primary-ink: #ffffff; --primary-soft: #f9ecec; --selected: #eef0f3;
+  --waiting: #efa700; --waiting-ink: #7a5000; --waiting-soft: #fef4c7; --alert: #c9202f;
+  --alert-soft: #fef1f2; --ok: #0d7349; --ok-soft: #e6f4ee; --code: #f1f3f6;
+}
+.dark {
+  --canvas: #111820; --panel: #1a2330; --ink: #f7f8f9; --muted: #9aa4b2; --line: #2e3844;
+  --primary: #ef505f; --primary-ink: #111820; --primary-soft: #3a1219; --selected: #2e3844;
+  --waiting: #efa700; --waiting-ink: #f8bc1e; --waiting-soft: #2e1f00; --alert: #f25260;
+  --alert-soft: #310810; --ok: #3dc28e; --ok-soft: #0c2a1f; --code: #0d131a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 Manrope, ui-sans-serif, system-ui, sans-serif; background: #e4e7ec; color: #1a2330; }
+button { font: inherit; color: inherit; }
+
+/* ---------------------------------------------------------------- viewer */
+.viewer-bar { position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; align-items: center;
+  padding: 0.75rem 1rem; background: #fff; border-bottom: 1px solid #d8dce3; }
+.viewer-bar h1 { font-size: 1rem; margin: 0 0.5rem 0 0; font-weight: 800; }
+.seg { display: inline-flex; border: 1px solid #d8dce3; border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: none; padding: 0.35rem 0.7rem; cursor: pointer; font-size: 0.85rem; font-weight: 600; color: #5e6a78; }
+.seg button + button { border-left: 1px solid #d8dce3; }
+.seg button[aria-pressed="true"] { background: #1a2330; color: #fff; }
+.viewer { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1.25rem; padding: 1.25rem; align-items: start; }
+@media (max-width: 900px) { .viewer { grid-template-columns: 1fr; } }
+.stage { display: grid; justify-items: center; }
+body.only .viewer-bar, body.only .notes { display: none; }
+body.only .viewer { grid-template-columns: 1fr; padding: 20px; }
+.notes { background: #fff; border: 1px solid #d8dce3; border-radius: 10px; padding: 1rem 1.1rem; font-size: 0.9rem; }
+.notes h2 { font-size: 1.05rem; margin: 0 0 0.25rem; } .notes h3 { font-size: 0.9rem; margin: 1rem 0 0.25rem; }
+.notes p, .notes ul { margin: 0.25rem 0; } .notes ul { padding-left: 1.1rem; }
+.phone { width: 390px; height: 844px; border-radius: 36px; border: 10px solid #1a2330; overflow: hidden; position: relative; box-shadow: 0 20px 50px rgba(26,35,48,.25); }
+.laptop-wrap { width: 100%; justify-self: stretch; }
+.laptop { width: 1280px; height: 800px; border-radius: 12px; border: 8px solid #1a2330; overflow: hidden; position: relative; transform-origin: top left; box-shadow: 0 20px 50px rgba(26,35,48,.25); }
+
+/* ---------------------------------------------------------------- the app */
+.app { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--canvas); color: var(--ink); }
+.topbar { display: flex; align-items: center; gap: 1rem; height: 52px; padding: 0 1rem; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
+.brand { font-weight: 800; font-size: 1.05rem; }
+.nav { display: flex; gap: 0.25rem; margin-left: auto; }
+.nav span { padding: 0.35rem 0.7rem; border-radius: 8px; color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+.nav span.on { background: var(--selected); color: var(--ink); }
+.tabbar { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); background: var(--panel); padding: 0.3rem 0.3rem 1.1rem; }
+.tabbar span { text-align: center; font-size: 0.78rem; font-weight: 600; color: var(--muted); padding: 0.45rem 0; border-radius: 8px; }
+.tabbar span.on { color: var(--ink); background: var(--selected); }
+.scroll { flex: 1; min-height: 0; overflow: hidden; padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem; }
+.laptop .scroll { padding: 1.5rem 2rem; }
+.page-head { display: flex; align-items: flex-start; gap: 0.75rem; }
+.page-head h1 { margin: 0; font-size: 1.35rem; font-weight: 800; }
+.page-head .sub { color: var(--muted); font-size: 0.85rem; }
+.page-head .right { margin-left: auto; display: flex; gap: 0.5rem; align-items: center; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; min-height: 40px; padding: 0.35rem 0.9rem; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); font-weight: 700; font-size: 0.9rem; white-space: nowrap; }
+.btn.primary { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); }
+.btn.quiet { border-color: transparent; background: none; color: var(--muted); }
+.btn.ok { background: var(--ok); color: #fff; border-color: var(--ok); }
+.btn.off { opacity: .45; }
+.btn.small { min-height: 32px; padding: 0.2rem 0.7rem; font-size: 0.82rem; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 0.85rem 1rem; display: grid; gap: 0.45rem; }
+.card h3 { margin: 0; font-size: 0.98rem; font-weight: 800; display: flex; gap: 0.5rem; align-items: flex-start; }
+.kind { font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.why { color: var(--muted); font-size: 0.88rem; }
+.what { font-size: 0.9rem; display: grid; gap: 0.2rem; }
+.what code, .diff, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
+code { background: var(--code); padding: 0.05rem 0.3rem; border-radius: 5px; }
+.actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.actions .link { color: var(--primary); font-weight: 700; font-size: 0.85rem; margin-right: auto; }
+.pill { font-size: 0.72rem; font-weight: 800; padding: 0.1rem 0.5rem; border-radius: 999px; white-space: nowrap; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); } .pill.no { background: var(--selected); color: var(--muted); }
+.pill.warn { background: var(--waiting-soft); color: var(--waiting-ink); } .pill.bad { background: var(--alert-soft); color: var(--alert); }
+.card.done { opacity: .7; } .card.refused { border-color: var(--alert); }
+.refusal { background: var(--alert-soft); color: var(--alert); border-radius: 8px; padding: 0.45rem 0.65rem; font-size: 0.85rem; font-weight: 600; }
+.banner { border-radius: 10px; padding: 0.65rem 0.85rem; font-size: 0.88rem; display: flex; gap: 0.75rem; align-items: center; }
+.banner.warn { background: var(--waiting-soft); color: var(--waiting-ink); }
+.banner.run { background: var(--selected); color: var(--ink); }
+.banner strong { font-weight: 800; }
+.spinner { width: 18px; height: 18px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--primary); flex: none; }
+.gaps { display: grid; gap: 0.35rem; }
+.gaps h2, .section-title { margin: 0.25rem 0 0; font-size: 0.8rem; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.gap { display: flex; gap: 0.5rem; align-items: center; font-size: 0.88rem; }
+.gap .go { margin-left: auto; color: var(--primary); font-weight: 700; font-size: 0.82rem; white-space: nowrap; }
+.diff { background: var(--code); border-radius: 8px; padding: 0.5rem 0.65rem; white-space: pre; overflow: hidden; line-height: 1.45; }
+.diff .add { color: var(--ok); } .diff .del { color: var(--alert); } .diff .ctx { color: var(--muted); }
+.sticky { flex: none; display: flex; gap: 0.5rem; align-items: center; padding: 0.65rem 1rem; background: var(--panel); border-top: 1px solid var(--line); }
+.sticky .count { color: var(--muted); font-size: 0.85rem; margin-right: auto; }
+.older { font-size: 0.85rem; color: var(--muted); display: grid; gap: 0.25rem; }
+.older div { display: flex; justify-content: space-between; }
+/* B: before → after */
+.ba { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.75rem; font-size: 0.88rem; align-items: baseline; }
+.ba dt { color: var(--muted); } .ba dd { margin: 0; }
+.ba .was { color: var(--muted); text-decoration: line-through; margin-right: 0.35rem; }
+.tick { width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--line); display: inline-grid; place-items: center; font-size: 0.8rem; font-weight: 800; flex: none; }
+.tick.on { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+.steps { display: flex; gap: 0.35rem; flex-wrap: wrap; align-items: center; font-size: 0.82rem; }
+.step { border: 1px solid var(--line); border-radius: 8px; padding: 0.25rem 0.5rem; display: grid; line-height: 1.25; }
+.step b { font-size: 0.85rem; } .step span { color: var(--muted); font-size: 0.72rem; }
+.step.new { border-color: var(--ok); background: var(--ok-soft); } .step.human { border-style: dashed; }
+.arrow { color: var(--muted); }
+/* C: one at a time */
+.progress { height: 6px; border-radius: 999px; background: var(--selected); overflow: hidden; } .progress i { display: block; height: 100%; background: var(--primary); }
+.queue { display: grid; gap: 0.15rem; }
+.qrow { display: flex; gap: 0.5rem; align-items: center; padding: 0.5rem 0.6rem; border-radius: 8px; font-size: 0.88rem; }
+.qrow.sel { background: var(--selected); box-shadow: inset 3px 0 0 var(--primary); }
+.qrow .st { margin-left: auto; }
+.split { display: grid; grid-template-columns: 340px minmax(0,1fr); flex: 1; min-height: 0; }
+.split > aside { background: var(--panel); border-right: 1px solid var(--line); padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem; overflow: hidden; }
+.split > main { padding: 1.5rem 2rem; display: flex; flex-direction: column; gap: 0.85rem; overflow: hidden; }
+.big h2 { margin: 0; font-size: 1.25rem; font-weight: 800; }
+.decide { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+.decide .btn { min-height: 48px; font-size: 1rem; }
+</style>
+</head>
+<body>
+<div class="viewer-bar">
+  <h1>Setup page (BW-68)</h1>
+  <span><label>Direction</label><span class="seg" data-key="dir"></span></span>
+  <span><label>Screen</label><span class="seg" data-key="screen"></span></span>
+  <span><label>Device</label><span class="seg" data-key="device"></span></span>
+  <span><label>Theme</label><span class="seg" data-key="theme"></span></span>
+</div>
+<div class="viewer"><div class="stage" id="stage"></div><aside class="notes" id="notes"></aside></div>
+<script>
+const OPTIONS = {
+  dir: [["A", "A: Cards"], ["B", "B: Before → after"], ["C", "C: One at a time"]],
+  screen: [["review", "Review"], ["refused", "A change refused"], ["running", "Running"], ["outdated", "Out of date"]],
+  device: [["phone", "Phone"], ["laptop", "Laptop"]],
+  theme: [["light", "Light"], ["dark", "Dark"]],
+};
+const state = Object.fromEntries(Object.entries(OPTIONS).map(([k, v]) => [k, v[0][0]]));
+for (const [k, v] of new URLSearchParams(location.hash.slice(1))) if (k in state) state[k] = v;
+if (new URLSearchParams(location.hash.slice(1)).get("only")) document.body.classList.add("only");
+
+// EventCo's first proposal: four template labels and a new conversion path.
+const CHANGES = [
+  { id: 1, kind: "Template", title: "event_welcome is the welcome message", why: "It greets a new lead and names the next evening.",
+    what: ["Purpose: <b>Welcome</b>", "<code>{{1}}</code> the lead's name, <code>{{2}}</code> the event's name, <code>{{3}}</code> its date"],
+    ba: [["Purpose", "", "Welcome"], ["{{1}}", "", "Lead's name"], ["{{2}}", "", "Event name"], ["{{3}}", "", "Event date"]],
+    diff: [["ctx", "- name: event_welcome"], ["del", "-  purpose: null"], ["add", "+  purpose: welcome"], ["ctx", "   ..."], ["del", "-    source: null"], ["add", "+    source: lead.name"]] },
+  { id: 2, kind: "Template", title: "event_payment_link sends the payment link", why: "It sends the booking link with the price, after the call.",
+    what: ["Purpose: <b>Payment link</b>", "<code>{{3}}</code> the event's payment link, <code>{{4}}</code> its price"],
+    ba: [["Purpose", "", "Payment link"], ["{{3}}", "", "Payment link"], ["{{4}}", "", "Price"]],
+    diff: [["del", "-  purpose: null"], ["add", "+  purpose: payment_link"]] },
+  { id: 3, kind: "Template", title: "ticket_confirmation confirms the booking", why: "Sent once payment arrives; sending it marks the lead as converted.",
+    what: ["Purpose: <b>Confirmation</b>", "The ticket number in the button link is given when sending"],
+    ba: [["Purpose", "", "Confirmation"], ["Button {{1}}", "", "Given when sending"]],
+    diff: [["del", "-  purpose: null"], ["add", "+  purpose: confirmation"]] },
+  { id: 4, kind: "Template", title: "event_reminder is the day-before reminder", why: "It reminds a booked guest of the venue and time. Still pending on WhatsApp.",
+    what: ["Purpose: <b>Reminder</b>", "<code>{{1}}</code> venue, <code>{{2}}</code> lead's name, <code>{{3}}</code> time"],
+    ba: [["Purpose", "", "Reminder"], ["{{1}}", "", "Venue"], ["{{2}}", "", "Lead's name"], ["{{3}}", "", "Time"]],
+    diff: [["del", "-  purpose: null"], ["add", "+  purpose: reminder"]] },
+  { id: 5, kind: "Conversion path", title: "A path that ends in the chat, with a call before payment", why: "business.md says a team member calls to confirm the booking, and guests pay by link.",
+    what: ["Welcome → Answer questions → <b>Call (you)</b> → Payment link → Ticket", "Converted when <code>ticket_confirmation</code> is sent"],
+    ba: [["Ends", "", "In the chat (close)"], ["Converted when", "", "ticket_confirmation is sent"]],
+    steps: true,
+    diff: [["add", "+ending: close"], ["add", "+confirmation_template: ticket_confirmation"], ["add", "+stages:"], ["add", "+- id: welcome"], ["add", "+  ..."]] },
+];
+const GAPS = [["Thank you", "missing"], ["Follow-up", "missing"], ["Reminder", "pending on WhatsApp"]];
+const STEPS = [["Welcome", "event_welcome"], ["Answer questions", "no template"], ["Call", "you", "human"], ["Payment link", "event_payment_link"], ["Ticket", "ticket_confirmation"]];
+
+function status(c, screen) {
+  if (screen === "refused" && c.id === 1) return "approved";
+  if (screen === "refused" && c.id === 3) return "refused";
+  return "open";
+}
+function diffHtml(c) { return `<div class="diff">${c.diff.map(([k, l]) => `<span class="${k}">${l.replace(/</g, "&lt;")}</span>`).join("\n")}</div>`; }
+function stepsHtml() {
+  return `<div class="steps">${STEPS.map(([n, t, h], i) => `${i ? '<span class="arrow">→</span>' : ""}<span class="step new${h ? " human" : ""}"><b>${n}</b><span>${t}</span></span>`).join("")}</div>`;
+}
+const REFUSAL = `<div class="refusal">Not saved: with this change, <code>ticket_confirmation</code>'s button link has no source. Run setup again, or set it in templates.yaml.</div>`;
+
+function head(device, screen, dir) {
+  const run = screen === "running" ? `<span class="btn off">Running…</span>` : `<span class="btn${screen === "outdated" ? " primary" : ""}">Run again</span>`;
+  return `<div class="page-head"><div><h1>Setup</h1><div class="sub">Proposal 3 · 2 min ago · Claude Haiku 5.5 · $0.02</div></div><div class="right">${run}</div></div>`;
+}
+function banners(screen) {
+  if (screen === "running") return `<div class="banner run"><span class="spinner"></span><div><strong>Wingman is reading your templates and files.</strong> This takes a minute or two; this page updates by itself. The proposal below is the last one.</div></div>`;
+  if (screen === "outdated") return `<div class="banner warn"><div><strong>Out of date.</strong> templates.yaml changed after this proposal was made, so its changes can be read but not approved. Run setup again.</div></div>`;
+  return "";
+}
+function gapsHtml() {
+  return `<div class="gaps"><h2>Missing templates</h2>${GAPS.map(([p, s]) => `<div class="gap"><span class="pill ${s === "missing" ? "bad" : "warn"}">${s}</span>${p}<span class="go">Draft it →</span></div>`).join("")}</div>`;
+}
+function olderHtml() {
+  return `<div class="older"><h2 class="section-title">Earlier proposals</h2><div><span>Proposal 2 · yesterday</span><span>3 approved, 1 rejected</span></div><div><span>Proposal 1 · 20 Dec</span><span>failed: refusal</span></div></div>`;
+}
+
+// ---------------------------------------------------------------- A: cards
+function cardA(c, screen, open) {
+  const st = status(c, screen);
+  const locked = screen === "outdated";
+  const actions = st === "approved" ? `<span class="pill ok">✓ Approved · saved as a new version</span><span class="link" style="margin-left:auto">Undo in Knowledge versions</span>`
+    : `<span class="link">${open ? "Hide the change" : "Show the change"}</span><span class="btn small quiet${locked ? " off" : ""}">Reject</span><span class="btn small primary${locked ? " off" : ""}">Approve</span>`;
+  return `<div class="card${st === "approved" ? " done" : ""}${st === "refused" ? " refused" : ""}"><span class="kind">${c.kind}</span><h3>${c.title}</h3>
+    <div class="why">${c.why}</div><div class="what">${c.what.map((w) => `<span>${w}</span>`).join("")}</div>${c.steps ? stepsHtml() : ""}
+    ${open ? diffHtml(c) : ""}${st === "refused" ? REFUSAL : ""}<div class="actions">${actions}</div></div>`;
+}
+function dirA(device, screen) {
+  const list = CHANGES.map((c, i) => cardA(c, screen, i === 0 && screen === "review")).join("");
+  const left = screen === "refused" ? 3 : 5;
+  const bar = `<div class="sticky"><span class="count">${left} changes left</span><span class="btn quiet${screen === "outdated" ? " off" : ""}">Reject all</span><span class="btn primary${screen === "outdated" ? " off" : ""}">Approve all</span></div>`;
+  if (device === "laptop") {
+    return `<div class="scroll" style="display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:1.25rem;align-content:start">
+      <div style="display:flex;flex-direction:column;gap:0.75rem">${head(device, screen)}${banners(screen)}${list}</div>
+      <div style="display:flex;flex-direction:column;gap:1rem;padding-top:3.5rem"><div class="card">${gapsHtml()}</div><div class="card">${olderHtml()}</div></div></div>${bar}`;
+  }
+  return `<div class="scroll">${head(device, screen)}${banners(screen)}${gapsHtml()}<h2 class="section-title">5 proposed changes</h2>${list}</div>${bar}`;
+}
+
+// ---------------------------------------------------------------- B: before → after, tick and save
+function cardB(c, screen) {
+  const st = status(c, screen);
+  const ticked = st !== "approved" && screen !== "outdated" && c.id !== 4;
+  const rows = c.ba.map(([k, was, now]) => `<dt>${k}</dt><dd>${was ? `<span class="was">${was}</span>` : `<span class="was">not set</span>`}<b>${now}</b></dd>`).join("");
+  const tick = st === "approved" ? `<span class="pill ok">✓ Saved</span>` : `<span class="tick${ticked ? " on" : ""}">${ticked ? "✓" : ""}</span>`;
+  return `<div class="card${st === "approved" ? " done" : ""}${st === "refused" ? " refused" : ""}"><h3>${tick}${c.title}</h3><div class="why">${c.why}</div>
+    ${c.steps ? stepsHtml() : ""}<dl class="ba">${rows}</dl>${st === "refused" ? REFUSAL : ""}<div class="actions"><span class="link">Show the file change</span></div></div>`;
+}
+function dirB(device, screen) {
+  const tmpl = CHANGES.filter((c) => c.kind === "Template").map((c) => cardB(c, screen)).join("");
+  const path = cardB(CHANGES[4], screen);
+  const n = screen === "refused" ? 2 : screen === "outdated" ? 0 : 4;
+  const bar = `<div class="sticky"><span class="count">${n} of ${screen === "refused" ? 3 : 5} ticked</span><span class="btn quiet${screen === "outdated" ? " off" : ""}">Reject the rest</span><span class="btn primary${n ? "" : " off"}">Save ${n} changes</span></div>`;
+  const body = `<h2 class="section-title">Templates</h2>${tmpl}<h2 class="section-title">Conversion path</h2>${path}`;
+  if (device === "laptop") {
+    return `<div class="scroll" style="display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:1.25rem;align-content:start">
+      <div style="display:flex;flex-direction:column;gap:0.75rem">${head(device, screen)}${banners(screen)}<div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem">${CHANGES.slice(0, 4).map((c) => cardB(c, screen)).join("")}</div>${path}</div>
+      <div style="display:flex;flex-direction:column;gap:1rem;padding-top:3.5rem"><div class="card">${gapsHtml()}</div><div class="card">${olderHtml()}</div></div></div>${bar}`;
+  }
+  return `<div class="scroll">${head(device, screen)}${banners(screen)}${gapsHtml()}${body}</div>${bar}`;
+}
+
+// ---------------------------------------------------------------- C: one at a time
+function current(screen) { return screen === "refused" ? CHANGES[2] : CHANGES[1]; }
+function detailC(screen) {
+  const c = current(screen);
+  const locked = screen === "outdated";
+  return `<div class="big"><span class="kind">${c.kind}</span><h2>${c.title}</h2></div><div class="why">${c.why}</div>
+    <div class="what">${c.what.map((w) => `<span>${w}</span>`).join("")}</div>${c.steps ? stepsHtml() : ""}${diffHtml(c)}
+    ${screen === "refused" ? REFUSAL : ""}<div class="decide"><span class="btn${locked ? " off" : ""}">Reject</span><span class="btn primary${locked ? " off" : ""}">Approve</span></div>
+    <div class="actions"><span class="link">Skip for now</span><span class="link" style="margin-right:0">Approve all 4 left</span></div>`;
+}
+function queueC(screen) {
+  const at = current(screen).id;
+  return `<div class="queue">${CHANGES.map((c) => {
+    const st = c.id < at ? `<span class="pill ok">approved</span>` : c.id === at && screen === "refused" ? `<span class="pill bad">refused</span>` : `<span class="pill no">to review</span>`;
+    return `<div class="qrow${c.id === at ? " sel" : ""}">${c.title}<span class="st">${st}</span></div>`;
+  }).join("")}</div>`;
+}
+function dirC(device, screen) {
+  const at = current(screen).id;
+  const prog = `<div style="display:grid;gap:0.3rem"><div class="sub" style="font-size:0.82rem;color:var(--muted);font-weight:700">Change ${at} of 5</div><div class="progress"><i style="width:${(at - 1) * 20}%"></i></div></div>`;
+  if (device === "laptop") {
+    return `<div class="split"><aside>${head(device, screen)}${banners(screen)}${prog}${queueC(screen)}${gapsHtml()}${olderHtml()}</aside><main>${detailC(screen)}</main></div>`;
+  }
+  return `<div class="scroll">${head(device, screen)}${banners(screen)}${prog}${detailC(screen)}<details style="font-size:0.88rem"><summary style="font-weight:700">All changes and missing templates</summary></details></div>`;
+}
+
+function screenHtml({ dir, screen, device }) {
+  const nav = device === "laptop" ? `<div class="topbar"><span class="brand">Wingman</span><nav class="nav"><span>Chats</span><span>Overview</span><span>Knowledge</span><span class="on">Setup</span><span>Settings</span></nav></div>` : "";
+  const tabbar = device === "phone" ? `<div class="tabbar"><span>Chats</span><span>Knowledge</span><span class="on">Setup</span><span>Settings</span></div>` : "";
+  const body = { A: dirA, B: dirB, C: dirC }[dir](device, screen);
+  return `<div class="app">${nav}${body}${tabbar}</div>`;
+}
+
+const NOTES = {
+  A: { title: "A: Cards", pitch: "Every proposed change is its own card: what it is, why, and what changes, in plain words. Approve or Reject on the card saves (or drops) just that change at once, as a new knowledge version. The file diff opens on demand. Approve all / Reject all stay pinned at the bottom.",
+    good: ["Exactly what the ticket describes: one decision per card, saved as you go", "Works the same on a phone and a laptop; the laptop just adds a side column for missing templates and earlier proposals", "A refused change shows its reason on its own card"],
+    risk: ["Many saves: approving five cards makes five knowledge versions", "The path card is long on a phone"] },
+  B: { title: "B: Before → after", pitch: "Changes grouped by file, each shown as before → after (\"Purpose: not set → Welcome\"), with the path drawn as its steps. You tick what you want and save the ticked ones together, as one version.",
+    good: ["One knowledge version per review, so undoing it is one restore", "Before → after reads well for owners who never open YAML", "The laptop's two-column grid fits a whole proposal on one screen"],
+    risk: ["Ticking then saving is two steps; a change you didn't save is easy to forget", "A refused change refuses the whole batch unless the page re-checks after each tick"] },
+  C: { title: "C: One at a time", pitch: "A review queue: one change fills the screen with its reason, what changes and the diff, and big Approve / Reject buttons move to the next. A progress bar shows how far you are. On a laptop the queue sits on the left.",
+    good: ["The best fit for a phone: one decision, big buttons, nothing to scroll past", "The diff is always visible, so nothing is approved unseen", "Skip lets the owner come back to a hard one"],
+    risk: ["Slower for an owner who just wants to approve everything (\"Approve all 4 left\" helps)", "Harder to see the whole plan at once on a phone"] },
+};
+function notes(dir) {
+  const n = NOTES[dir];
+  return `<h2>${n.title}</h2><p>${n.pitch}</p><h3>Good</h3><ul>${n.good.map((x) => `<li>${x}</li>`).join("")}</ul><h3>Risks</h3><ul>${n.risk.map((x) => `<li>${x}</li>`).join("")}</ul>
+    <h3>Shared by all three</h3><ul><li>One change per template (its purpose and sources), and one for the whole conversion path, since its steps only make sense together</li>
+    <li>Run again starts the agent in the background; the running banner and the new proposal arrive through the page's live updates</li>
+    <li>An out-of-date proposal can be read but its buttons are off until it is run again</li>
+    <li>A change that fails the checks with the ones already approved isn't saved, and says why</li>
+    <li>Missing templates link to drafting (BW-69)</li><li>Setup joins the main navigation</li></ul>`;
+}
+
+function render() {
+  document.querySelectorAll(".seg").forEach((seg) => {
+    const key = seg.dataset.key;
+    seg.innerHTML = OPTIONS[key].map(([v, label]) => `<button type="button" data-v="${v}" aria-pressed="${state[key] === v}">${label}</button>`).join("");
+  });
+  const frame = `<div class="${state.device} ${state.theme}">${screenHtml(state)}</div>`;
+  document.getElementById("stage").innerHTML = state.device === "laptop" ? `<div class="laptop-wrap">${frame}</div>` : frame;
+  if (state.device === "laptop") fit();
+  document.getElementById("notes").innerHTML = notes(state.dir);
+  history.replaceState(null, "", "#" + new URLSearchParams(state).toString());
+}
+function fit() {
+  const wrap = document.querySelector(".laptop-wrap");
+  const laptop = wrap && wrap.querySelector(".laptop");
+  if (!laptop) return;
+  const scale = Math.min(1, wrap.clientWidth / 1296);
+  laptop.style.transform = `scale(${scale})`;
+  wrap.style.height = `${816 * scale}px`;
+}
+document.querySelector(".viewer-bar").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-v]");
+  if (!b) return;
+  state[b.closest(".seg").dataset.key] = b.dataset.v;
+  render();
+});
+addEventListener("resize", fit);
+render();
+</script>
+</body>
+</html>

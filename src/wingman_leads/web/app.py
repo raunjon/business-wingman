@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import anthropic
 import httpx
@@ -53,6 +54,7 @@ from wingman_leads.web import (
     leads_page,
     overview_page,
     settings_page,
+    setup_page,
     simulator,
     webhooks,
 )
@@ -79,6 +81,8 @@ class AppDeps:
     changes: ChangeFeed = field(default_factory=ChangeFeed)
     # Reads the WhatsApp account's templates (BW-65); None without the token and business account.
     templates_source: TemplateSource | None = None
+    # The Claude client the Setup page's runs use (BW-68); None when drafting is faked.
+    claude: Any = None
 
 
 def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> AppDeps:
@@ -88,6 +92,7 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
     session_factory = make_session_factory(
         make_engine(settings.database_url), events=settings.events_configured
     )
+    client = None
     if settings.drafter == "fake":
         drafter: Drafter = FakeDrafter([])
     else:
@@ -109,6 +114,7 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         drafter=drafter,
         notifier=notifier,
         templates_source=make_templates_source(settings),
+        claude=client,
     )
 
 
@@ -211,6 +217,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.deps = deps
+    app.state.setup_runner = setup_page.SetupRunner()
     deps.changes.watch(deps.session_factory)
     app.state.stream_timing = events.StreamTiming()
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
@@ -242,6 +249,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(overview_page.router)
     app.include_router(settings_page.router)
     app.include_router(knowledge_page.router)
+    app.include_router(setup_page.router)
     # Meta's webhook: public (Meta has no session), and only there when WhatsApp is set up.
     if deps.settings.whatsapp_configured:
         app.include_router(webhooks.router)

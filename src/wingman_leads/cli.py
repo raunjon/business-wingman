@@ -21,12 +21,12 @@ from wingman_leads.db.base import make_engine, make_session_factory
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
 from wingman_leads.knowledge.check import check_knowledge, path_notices
-from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, offerings_url, read_folder
+from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
-from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError, api_token
 from wingman_leads.knowledge.templates_refresh import refresh_folder
 from wingman_leads.settings import KnowledgeSettings, Settings, TemplatesSettings, get_settings
 from wingman_leads.setup_agent.agent import run_setup
+from wingman_leads.setup_agent.service import fetch_offerings
 from wingman_leads.setup_agent.store import describe, save_run
 from wingman_leads.web.app import build_deps, create_app, make_holder
 
@@ -68,7 +68,7 @@ def check(
         _fail(folder, [f"{folder} is not a folder"])
 
     files = read_folder(folder)
-    body, fetch_problems = _fetch_offerings(files, knowledge_settings)
+    body, fetch_problems = fetch_offerings(files, knowledge_settings)
     try:
         knowledge = build_knowledge(files, body)
     except KnowledgeError as exc:
@@ -179,7 +179,7 @@ def setup(
             typer.echo(f"Templates were not refreshed ({why}); using templates.yaml as it is.")
 
     files = read_folder(folder)
-    body, fetch_problems = _fetch_offerings(files, settings)
+    body, fetch_problems = fetch_offerings(files, settings)
     try:
         build_knowledge(files, body)
     except KnowledgeError as exc:
@@ -231,20 +231,6 @@ def _settings() -> Settings:
             if not error["loc"]:
                 typer.echo(error["msg"].removeprefix("Value error, "))
         raise typer.Exit(code=1) from None
-
-
-def _fetch_offerings(
-    files, knowledge_settings: KnowledgeSettings
-) -> tuple[bytes | None, list[str]]:
-    """The body fetched from offerings_url when settings.yaml sets one, and why it failed."""
-    url = offerings_url(files)
-    if url is None:
-        return None, []
-    try:
-        token = api_token(knowledge_settings.offerings_api_token)
-        return OfferingsApi(token=token).fetch(url), []
-    except OfferingsFetchError as exc:
-        return None, [str(exc)]
 
 
 def _refresh_templates(settings: TemplatesSettings, folder: Path) -> list[str]:
