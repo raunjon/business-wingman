@@ -142,7 +142,7 @@ def _path_templates(k: Knowledge) -> list[str]:
     path = k.path
     assert path is not None
     sent = [s for s in path.stages if s.template is not None]
-    named = list(dict.fromkeys([s.template for s in sent] + [path.confirmation_template]))
+    named = path.template_names
     if not k.templates:
         return [
             f"{PATH_FILE}: names templates ({', '.join(named)}), but there is no "

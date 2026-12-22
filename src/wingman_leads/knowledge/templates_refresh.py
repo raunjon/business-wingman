@@ -24,12 +24,13 @@ from pathlib import Path
 from typing import Protocol
 
 import yaml
+from pydantic import ValidationError
 
 from wingman_leads.channels.whatsapp_templates import FetchedTemplates, TemplatesFetchError
-from wingman_leads.knowledge.check import TEMPLATES_FILE, check_templates
+from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE, check_templates
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.loader import load_templates
-from wingman_leads.knowledge.models import KnowledgeError, Template
+from wingman_leads.knowledge.models import ConversionPath, KnowledgeError, Template
 
 HEADING = """\
 # Your WhatsApp templates, as Wingman last read them from Meta. A refresh rewrites this file:
@@ -99,13 +100,18 @@ def merge(
     *,
     unread: Iterable[str] = (),
     complete: bool = True,
+    in_use: Iterable[str] = (),
 ) -> tuple[list[Template], RefreshReport]:
     """Meta's side from `fetched`, the owner's from `existing`. A template is only marked missing
     when the list is `complete` and it isn't among the `unread` ones ("name (language)") that
-    Meta returned but Wingman couldn't read: those keep their last entry as it was."""
+    Meta returned but Wingman couldn't read: those keep their last entry as it was.
+
+    A template in use (it has a purpose, or its name is in `in_use`: the path sends it) needs a
+    source for every variable, so a variable Meta adds to it gets `given`, and is reported."""
     report = RefreshReport(incomplete=not complete)
     fresh = {(t.name, t.language): t for t in fetched}
     unread = set(unread)
+    in_use = set(in_use)
     merged: list[Template] = []
     for old in existing:
         new = fresh.pop((old.name, old.language), None)
@@ -117,29 +123,32 @@ def merge(
                 report.gone.append(old.label)
             merged.append(old.model_copy(update={"status": "missing"}))
             continue
-        kept = _carry_over(old, new, report)
+        kept = _carry_over(old, new, report, in_use)
         if _meta_side(kept) != _meta_side(old):
             report.changed.append(kept.label)
         merged.append(kept)
     for new in fetched:
         if (new.name, new.language) in fresh:
             report.added.append(new.label)
-            sibling = next(
-                (t for t in existing if t.name == new.name and t.purpose is not None), None
-            )
-            # A new language of a template the owner has given a purpose is for the same thing:
-            # it takes that purpose, and the sources of matching variables.
-            merged.append(_carry_over(sibling, new, report) if sibling else new)
+            sibling = next((t for t in existing if t.name == new.name and _in_use(t, in_use)), None)
+            # A new language of a template in use is for the same thing: it takes the purpose,
+            # and the sources of matching variables.
+            merged.append(_carry_over(sibling, new, report, in_use) if sibling else new)
     report.total = len(merged)
     return merged, report
 
 
-def _carry_over(old: Template, new: Template, report: RefreshReport) -> Template:
+def _in_use(t: Template, in_use: set[str]) -> bool:
+    return t.purpose is not None or t.name in in_use
+
+
+def _carry_over(old: Template, new: Template, report: RefreshReport, in_use: set[str]) -> Template:
     sources = {(v.part, v.key): v.source for v in old.variables}
+    needs_sources = _in_use(old, in_use)
     variables = []
     for v in new.variables:
         source = sources.get((v.part, v.key))
-        if source is None and old.purpose is not None:
+        if source is None and needs_sources:
             source = "given"
             where = v.part if v.part.startswith("button") else f"the {v.part}"
             report.given.append(f"{new.label}: {{{{{v.key}}}}} in {where}")
@@ -199,8 +208,13 @@ def refresh_holder(holder: KnowledgeHolder, source: TemplateSource) -> RefreshOu
         existing = load_templates(content) if content is not None else []
     except KnowledgeError as exc:
         return RefreshOutcome(ok=False, errors=exc.errors)
+    path = holder.current.path
     merged, report = merge(
-        existing, fetched.templates, unread=fetched.skipped, complete=fetched.complete
+        existing,
+        fetched.templates,
+        unread=fetched.skipped,
+        complete=fetched.complete,
+        in_use=path.template_names if path is not None else (),
     )
     report.skipped = list(fetched.skipped)
     result = holder.save(TEMPLATES_FILE, to_yaml(merged), opened)
@@ -221,7 +235,11 @@ def refresh_folder(folder: Path, source: TemplateSource) -> RefreshReport:
         content = None
     existing = load_templates(content) if content is not None else []
     merged, report = merge(
-        existing, fetched.templates, unread=fetched.skipped, complete=fetched.complete
+        existing,
+        fetched.templates,
+        unread=fetched.skipped,
+        complete=fetched.complete,
+        in_use=_path_template_names(Path(folder)),
     )
     report.skipped = list(fetched.skipped)
     problems = check_templates(merged)
@@ -229,6 +247,16 @@ def refresh_folder(folder: Path, source: TemplateSource) -> RefreshReport:
         raise KnowledgeError(problems)
     _write(path, to_yaml(merged))
     return report
+
+
+def _path_template_names(folder: Path) -> list[str]:
+    """The templates path.yaml in `folder` sends, or none when it is missing or doesn't load
+    (`wingman check` reports that; the refresh still runs)."""
+    try:
+        data = yaml.safe_load((folder / PATH_FILE).read_text(encoding="utf-8"))
+        return ConversionPath.model_validate(data).template_names
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError, ValidationError):
+        return []
 
 
 def _write(path: Path, content: bytes) -> None:

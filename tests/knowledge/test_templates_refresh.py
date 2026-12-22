@@ -11,7 +11,7 @@ from wingman_leads.channels.whatsapp_templates import (
     FetchedTemplates,
     TemplatesFetchError,
 )
-from wingman_leads.knowledge.check import check_templates
+from wingman_leads.knowledge.check import check_knowledge, check_templates
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.loader import load_knowledge, load_templates
 from wingman_leads.knowledge.models import KnowledgeError, Template
@@ -129,6 +129,50 @@ def test_a_new_language_takes_the_purpose_and_sources_of_the_one_already_there()
     assert report.added == ["hello (hi)"]
     # Only the variable with nothing to copy is the owner's to look at.
     assert report.given == ["hello (hi): {{2}} in the body"]
+
+
+def test_a_template_the_path_sends_is_in_use_even_without_a_purpose():
+    # Sources filled in, no purpose: the path still needs every variable to have one.
+    sourced = template(
+        variables=[{"part": "body", "key": "1", "example": "A", "source": "lead.name"}]
+    )
+    fresh = template(
+        body="Hi {{1}}, {{2}}!",
+        variables=[
+            {"part": "body", "key": "1", "example": "A"},
+            {"part": "body", "key": "2", "example": "B"},
+        ],
+    )
+
+    merged, report = merge([sourced], [fresh, template(language="hi")], in_use={"hello"})
+
+    assert [(v.key, v.source) for v in merged[0].variables] == [("1", "lead.name"), ("2", "given")]
+    assert merged[0].purpose is None
+    assert [(v.key, v.source) for v in merged[1].variables] == [("1", "lead.name")]
+    assert report.given == ["hello (en): {{2}} in the body"]
+
+
+def test_refresh_keeps_the_path_passing_when_a_path_template_without_a_purpose_grows(folder):
+    text = (folder / "templates.yaml").read_text()
+    (folder / "templates.yaml").write_text(text.replace("purpose: welcome\n", "purpose: null\n"))
+    templates = load_templates((folder / "templates.yaml").read_bytes())
+    welcome = next(t for t in templates if t.name == "event_welcome")
+    grown = welcome.model_copy(
+        update={
+            "body": welcome.body + " {{4}}",
+            "variables": [v.model_copy(update={"source": None}) for v in welcome.variables]
+            + [welcome.variables[0].model_copy(update={"key": "4", "source": None})],
+        }
+    )
+    others = [t for t in templates if t.name != "event_welcome"]
+
+    report = refresh_folder(folder, FakeSource(grown, *others))
+    k = load_knowledge(folder)
+    holder_outcome = refresh_holder(KnowledgeHolder(folder), FakeSource(grown, *others))
+
+    assert report.given == ["event_welcome (en): {{4}} in the body"]
+    assert check_knowledge(k) == []
+    assert holder_outcome.ok, holder_outcome.errors
 
 
 def test_a_new_language_of_a_template_without_a_purpose_stays_without_one():

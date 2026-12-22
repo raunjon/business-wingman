@@ -277,6 +277,12 @@ class ConversionPath(_Model):
     events: list[str] = Field(default_factory=list)
     ads: list[AdLink] = Field(default_factory=list)
 
+    @property
+    def template_names(self) -> list[str]:
+        """Every template the path sends, the confirmation template included, in path order."""
+        sent = [s.template for s in self.stages if s.template is not None]
+        return list(dict.fromkeys([*sent, self.confirmation_template]))
+
 
 class Knowledge(_Model):
     settings: BusinessSettings
