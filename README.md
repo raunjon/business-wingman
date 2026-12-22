@@ -326,9 +326,9 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 ## Coming next
 
 1. ~~**Core with the simulator.**~~ Done.
-2. **WhatsApp Cloud API**: ~~receiving, sending and delivery status~~ done. Still to come: a messaging API and webhooks for your own systems.
+2. ~~**WhatsApp Cloud API and your own systems:** receiving, sending and delivery status; an API to pass messages in, events posted to your system, and approvals from it.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
 3. **Setup agent:** ~~reading your WhatsApp templates~~ done. Still to come: proposing your conversion path and drafting the templates you are missing.
-4. **Conversion path:** facts every lead must see, interest levels, a call list and briefs for hand-offs, conversion tracking.
+4. **Conversion path:** ~~interest levels~~ done ([Insights](#insights-what-wingman-notices-about-each-lead)). Still to come: facts every lead must see, a call list and briefs for hand-offs, conversion tracking.
 5. **Evals, metrics and learning** from what converted.
 6. **MCP server**, so you can ask Claude "who's warm today?"
 
