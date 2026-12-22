@@ -389,6 +389,12 @@ A rule's `when` can say `signals` (any of these), `all_signals`, `without` (none
 
 Interest is worked out after each draft, again when you change the rules, and hourly, since "wrote this week" can stop being true without a new message. The Desk shows the level and its reasons; each change of level is kept with the reasons and the version of the rules that decided it, and sent as a `lead.interest_changed` event (for relay leads too). Interest only orders leads: every lead still gets a reply.
 
+#### The lead list: whom to deal with first
+
+The Leads page puts warm leads first, then cool (with leads not worked out yet), then cold; within each, the lead that wrote last comes first. Each row shows the level and its top reason, and the lead's offering. Filter by interest and by offering, as well as by status, priority, category and channel. Every lead is listed; interest only orders them.
+
+Your own system gets the same list, in the same order, with the API key: `GET /api/leads?interest=&offering=&status=&channel=&limit=&offset=`. Each lead has its `status`, `interest` (`level`, `reasons`, `rules_version`, `checked_at`, or null before it is worked out) and `offering` (`id`, `name`, `how`, `suggested`). `total` counts every match, and `next_offset` gives the next page (null on the last). An unknown offering id is refused with `422`. Interest can change while you page, so a lead can move from one page to another; the `lead.interest_changed` event tells you when it does.
+
 To check signals against the real model (costs a few cents; needs Claude credentials):
 
 ```bash

@@ -26,7 +26,7 @@ from sqlalchemy.sql.functions import FunctionElement
 
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore
 from wingman_leads.db.base import UTCDateTime
-from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.db.models import Draft, InterestLevel, Lead, LeadOffering, Message
 
 
 @dataclass(frozen=True)
@@ -79,6 +79,19 @@ PriorityLevel = Literal["high", "normal", "low"]
 
 
 @dataclass(frozen=True)
+class OfferingChoice:
+    """Leads about one offering, as `core.lead_offerings` decides it (BW-77): the newest link
+    by the owner, else by an ad, else the model's guess, counting only offerings still in the
+    knowledge; a lead with none of those is about the `current` offering, if there is one."""
+
+    id: str
+    # The offering ids in the knowledge.
+    known: frozenset[str]
+    # The offering marked current, which an unlinked lead falls back to.
+    current: str | None = None
+
+
+@dataclass(frozen=True)
 class ChatFilter:
     """What the Leads page narrows chats down to. None means any."""
 
@@ -90,6 +103,9 @@ class ChatFilter:
     q: str | None = None
     # Only leads first seen at or after this time.
     created_since: datetime | None = None
+    # How interested the lead looks (BW-76). A lead not worked out yet matches no level.
+    interest: InterestLevel | None = None
+    offering: OfferingChoice | None = None
 
 
 @dataclass(frozen=True)
@@ -114,14 +130,19 @@ def all_chats(
     rules: PriorityRules | None = None,
     page: int | None = None,
     per_page: int = PER_PAGE,
-    order: Literal["activity", "urgent"] = "activity",
+    order: Literal["activity", "urgent", "interest"] = "activity",
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[ChatSummary]:
     """Every lead's chat (or only `lead_ids`', or those matching `filters`), the most recent
     activity first (a lead without messages by when it was created). With `page` (from 1), only
-    that page of `per_page` rows. Filtering and paging happen in the database, in one query.
+    that page of `per_page` rows (or `limit` rows from `offset`). Filtering and paging happen in
+    the database, in one query.
 
     `order="urgent"` puts the chat whose reply window closes soonest first, then the one that
-    has waited longest. A `priority` filter needs `rules`."""
+    has waited longest. `order="interest"` puts warm leads first, then cool (with leads not
+    worked out yet), then cold, each the one that wrote last first (BW-77). A `priority`
+    filter needs `rules`."""
     parts = _ChatParts()
     query = parts.where(
         select(
@@ -146,6 +167,8 @@ def all_chats(
             parts.counts.c.waiting_since,
             Lead.id,
         )
+    elif order == "interest":
+        query = query.order_by(*BY_INTEREST)
     else:
         query = query.order_by(
             func.coalesce(parts.last.created_at, Lead.created_at).desc(),
@@ -153,6 +176,8 @@ def all_chats(
         )
     if page is not None:
         query = query.limit(per_page).offset((max(page, 1) - 1) * per_page)
+    elif limit is not None:
+        query = query.limit(limit).offset(offset)
     chats = []
     for lead, last, n, last_in_id, since, draft, reply, categories in session.execute(query):
         unanswered = (
@@ -189,6 +214,42 @@ def count_chats(
     parts = _ChatParts()
     inner = parts.where(select(Lead.id), None, filters, rules).subquery()
     return session.scalar(select(func.count()).select_from(inner)) or 0
+
+
+# Warm first, then cool and leads not worked out yet, then cold; within a level, the lead that
+# wrote last first (a lead that never wrote by when it was created, after those that did).
+BY_INTEREST = (
+    case((Lead.interest == "warm", 0), (Lead.interest == "cold", 2), else_=1),
+    Lead.last_inbound_at.is_(None),
+    Lead.last_inbound_at.desc(),
+    Lead.created_at.desc(),
+    Lead.id.desc(),
+)
+
+
+def offering_leads(choice: OfferingChoice):
+    """The condition for leads about `choice` (see `OfferingChoice`); agrees with
+    `core.lead_offerings.current_many`."""
+    how = case((LeadOffering.how == "owner", 0), (LeadOffering.how == "ad", 1), else_=2)
+    ranked = (
+        select(
+            LeadOffering.lead_id,
+            LeadOffering.offering_id,
+            func.row_number()
+            .over(partition_by=LeadOffering.lead_id, order_by=(how, LeadOffering.id.desc()))
+            .label("rank"),
+        )
+        .where(
+            LeadOffering.how.in_(("owner", "ad", "model")),
+            LeadOffering.offering_id.in_(sorted(choice.known)),
+        )
+        .subquery()
+    )
+    linked = select(ranked.c.lead_id).where(ranked.c.rank == 1)
+    about = Lead.id.in_(linked.where(ranked.c.offering_id == choice.id))
+    if choice.id == choice.current:
+        return or_(about, Lead.id.not_in(linked))
+    return about
 
 
 class _ChatParts:
@@ -296,6 +357,10 @@ class _ChatParts:
             query = query.where(Lead.channel == filters.channel)
         if filters.created_since is not None:
             query = query.where(Lead.created_at >= filters.created_since)
+        if filters.interest is not None:
+            query = query.where(Lead.interest == filters.interest)
+        if filters.offering is not None:
+            query = query.where(offering_leads(filters.offering))
         if filters.q:
             q = filters.q.strip()
             in_messages = select(Message.lead_id).where(_finds(Message.body, q))

@@ -4,6 +4,7 @@ That system passes each lead message it receives to `POST /api/messages/inbound`
 Wingman about every message it sent the lead itself (a template, a flow, a person in its own
 chat) with `POST /api/messages/outbound`. Leads passed in this way live on the `relay` channel.
 Drafts waiting for a person can be listed and decided under `/api/drafts` (web/approvals.py).
+Leads are listed, the warmest first, with `GET /api/leads` (web/leads_api.py).
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
 is passed in with `POST /api/leads/events`.
 The OpenAPI document is at `/api/openapi.json`.
@@ -522,6 +523,7 @@ def install(app: FastAPI, api_key: str) -> None:
 
     app.include_router(router)
     app.include_router(_approvals())
+    app.include_router(_leads())
     app.add_exception_handler(ApiError, lambda request, exc: _error(exc))
     app.add_exception_handler(RequestValidationError, _invalid)
     app.add_exception_handler(StarletteHTTPException, _http_error)
@@ -667,12 +669,19 @@ def _approvals() -> APIRouter:
     return approvals
 
 
+def _leads() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.leads_api import router as leads
+
+    return leads
+
+
 def _openapi() -> dict:
     document = get_openapi(
         title="Wingman messaging API",
         version="1",
         description=__doc__,
-        routes=[*router.routes, *_approvals().routes],
+        routes=[*router.routes, *_approvals().routes, *_leads().routes],
     )
     document.setdefault("components", {})["securitySchemes"] = {
         "apiKey": {"type": "http", "scheme": "bearer", "description": "WINGMAN_API_KEY"}

@@ -5,6 +5,9 @@
     <a href="/leads/{{ c.lead_id }}" class="lead-item">
       <span class="lead-row"><strong>{{ c.name }}</strong><span class="muted small">{{ c.at }}</span></span>
       <span class="lead-preview">{{ c.preview }}</span>
+      {%- if c.interest %}
+      <span class="lead-interest small"><span class="badge interest-{{ c.interest.level }}">{{ c.interest.label }}</span>{% if c.interest.reason %} <span class="muted">{{ c.interest.reason }}</span>{% endif %}</span>
+      {%- endif %}
       <span class="lead-row small">
         <span class="chat-status chat-{{ c.status }}">{{ c.status_label }}</span>
         <span class="muted">{{ c.channel }} · {{ c.messages }} message{{ "" if c.messages == 1 else "s" }}</span>

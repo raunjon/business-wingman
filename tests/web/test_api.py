@@ -149,6 +149,7 @@ def test_openapi_document(world):
         INBOUND,
         OUTBOUND,
         "/api/messages/{ref}/status",
+        "/api/leads",
         "/api/leads/events",
         "/api/drafts",
         "/api/drafts/{draft_id}",

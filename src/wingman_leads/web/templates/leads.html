@@ -3,6 +3,7 @@
 {% block title %}Leads · Wingman{% endblock %}
 {% block content %}
 <h1>Leads <span class="muted">{{ total }}</span></h1>
+<p class="muted small">Warm leads first, then cool, then cold; within each, whoever wrote last.</p>
 
 {# Folds into one "Filter" control on phones (closed unless a filter is on); always open on wider
    screens. Open by default, so without scripts every filter still shows. #}
@@ -60,9 +61,9 @@
 </ul>
 {% if prev_url or next_url %}
 <nav class="pager" aria-label="Pages">
-  {% if prev_url %}<a href="{{ prev_url }}" rel="prev">‹ Newer</a>{% else %}<span></span>{% endif %}
+  {% if prev_url %}<a href="{{ prev_url }}" rel="prev">‹ Previous</a>{% else %}<span></span>{% endif %}
   <span class="muted small">Page {{ page }} of {{ last_page }}</span>
-  {% if next_url %}<a href="{{ next_url }}" rel="next">Older ›</a>{% else %}<span></span>{% endif %}
+  {% if next_url %}<a href="{{ next_url }}" rel="next">Next ›</a>{% else %}<span></span>{% endif %}
 </nav>
 {% endif %}
 {% elif active %}
