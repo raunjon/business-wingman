@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Edit draft · Wingman{% endblock %}
+{% block content %}
+{% set d = view %}{% set t = d.draft %}
+<p class="small"><a href="/setup#draft-{{ d.row.id }}">← Setup</a></p>
+<h1>Edit the {{ d.row.purpose | replace("_", " ") }} template</h1>
+<p class="muted small">{{ purposes[d.row.purpose] | capitalize }}. Saving keeps your version alongside Wingman's ({{ d.versions }} so far).</p>
+
+{% if errors %}<div class="setup-banner banner-error" role="alert"><strong>Not saved.</strong><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% elif saved and d.row.problems %}<div class="setup-banner setup-warn" role="status"><strong>Saved as your version, but Meta would refuse it as it is:</strong><ul>{% for p in d.row.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>
+{% elif d.row.problems %}<div class="setup-banner setup-warn" role="status"><strong>Meta would refuse this as it is:</strong><ul>{% for p in d.row.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
+
+{% if t %}
+<form method="post" action="/setup/drafts/{{ d.row.id }}" class="card panel draft-form">
+  <div class="draft-grid">
+    <label>Name <input name="name" value="{{ t.name }}" required pattern="[a-z0-9_]+" title="lowercase letters, numbers and underscores"></label>
+    <label>Language <input name="language" value="{{ t.language }}" required></label>
+    <label>Category
+      <select name="category">{% for c in ["utility", "marketing"] %}<option value="{{ c }}"{% if t.category == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+    </label>
+  </div>
+  <label>Why this category <input name="category_reason" value="{{ t.category_reason }}"></label>
+  <p class="small muted">{{ cost_note }}</p>
+  <label>Header <span class="muted small">optional, at most 60 characters</span> <input name="header" value="{{ t.header }}" maxlength="60"></label>
+  <label>Message <span class="muted small">at most 1024 characters; variables are {{ "{{1}}" }}, {{ "{{2}}" }}, …</span> <textarea name="body" rows="6" maxlength="1024" required>{{ t.body }}</textarea></label>
+  <label>Footer <span class="muted small">optional, at most 60 characters, no variables</span> <input name="footer" value="{{ t.footer }}" maxlength="60"></label>
+
+  <fieldset>
+    <legend>Buttons <span class="muted small">label at most 25 characters; leave a row empty for none</span></legend>
+    {% for b in t.buttons %}{{ button_row(b.type, b.text, b.url or b.phone_number or "") }}{% endfor %}
+    {% for _ in range(blank_buttons) %}{{ button_row("quick_reply", "", "") }}{% endfor %}
+  </fieldset>
+
+  {% if d.variables %}
+  <fieldset>
+    <legend>Variables</legend>
+    {% for v in d.variables %}
+    <div class="draft-var">
+      <input type="hidden" name="var_part" value="{{ v.part }}"><input type="hidden" name="var_key" value="{{ v.key }}">
+      <span class="draft-var-name"><code>{{ "{{" ~ v.key ~ "}}" }}</code> <span class="small muted">{{ v.part }}</span></span>
+      <select name="var_source" aria-label="Where {{ '{{' ~ v.key ~ '}}' }} comes from"><option value="">choose…</option>{% for s in sources %}<option value="{{ s }}"{% if v.source == s %} selected{% endif %}>{{ s }}</option>{% endfor %}</select>
+      <input name="var_example" value="{{ v.example }}" placeholder="example" aria-label="Example for {{ '{{' ~ v.key ~ '}}' }}">
+    </div>
+    {% endfor %}
+    <p class="small muted">Added a variable? Save, and it gets a row here.</p>
+  </fieldset>
+  {% endif %}
+
+  <div class="setup-actions">
+    <a class="button button-quiet" href="/setup#draft-{{ d.row.id }}">Cancel</a>
+    <button type="submit" class="button">Save my version</button>
+  </div>
+</form>
+{% else %}
+<p class="card panel">There's no draft to edit yet: {{ d.row.error or "drafting gave nothing" }}. Regenerate it from the Setup page.</p>
+{% endif %}
+{% endblock %}
+
+{% macro button_row(kind, text, value) %}
+<div class="draft-button">
+  <select name="button_type" aria-label="Button type">{% for k, label in [("quick_reply", "Quick reply"), ("url", "Website"), ("phone_number", "Call")] %}<option value="{{ k }}"{% if kind == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <input name="button_text" value="{{ text }}" placeholder="Label" maxlength="25" aria-label="Button label">
+  <input name="button_value" value="{{ value }}" placeholder="https://… or +91…" aria-label="Link or phone number">
+</div>
+{% endmacro %}

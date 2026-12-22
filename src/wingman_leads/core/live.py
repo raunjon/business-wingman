@@ -16,7 +16,7 @@ from sqlalchemy import case, func, select, type_coerce, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.db.base import UTCDateTime
-from wingman_leads.db.models import Draft, Lead, Message, SetupProposal
+from wingman_leads.db.models import Draft, Lead, Message, SetupProposal, TemplateDraft
 
 # A message's delivery status only moves forward (and `failed` only once), so the sum of these
 # ranks over every message grows with each status change.
@@ -40,6 +40,8 @@ class Cursor:
     handled_at: int = 0
     # The newest setup proposal (BW-68): a run that finishes wakes an open Setup page.
     setup_id: int = 0
+    # Sum of every template draft's revision (BW-69): grows with each draft made or changed.
+    drafts: int = 0
 
     def encode(self) -> str:
         return ".".join(str(part) for part in astuple(self))
@@ -67,10 +69,13 @@ def cursor(session: Session) -> Cursor:
             select(func.sum(Lead.owner_seen_up_to_message_id)).scalar_subquery(),
             type_coerce(select(func.max(Lead.handled_at)).scalar_subquery(), UTCDateTime),
             select(func.max(SetupProposal.id)).scalar_subquery(),
+            select(func.sum(TemplateDraft.revision)).scalar_subquery(),
         )
     ).one()
-    *numbers, handled, setup = row
-    return Cursor(*(int(n or 0) for n in numbers), _micros(handled), int(setup or 0))
+    *numbers, handled, setup, drafts = row
+    return Cursor(
+        *(int(n or 0) for n in numbers), _micros(handled), int(setup or 0), int(drafts or 0)
+    )
 
 
 def mark_seen(session: Session, lead_id: int) -> None:

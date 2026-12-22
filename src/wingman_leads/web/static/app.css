@@ -1122,3 +1122,32 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   .setup-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 1.5rem; align-items: start; }
   .setup-older { position: sticky; top: 4.5rem; }
 }
+
+/* Template drafts (BW-69) */
+.setup-gap-name { flex: 1; }
+.inline-form { display: inline; }
+.button-small { padding: 0.3rem 0.65rem; font-size: 0.82rem; }
+.setup-drafts { display: grid; gap: 0.75rem; margin-bottom: 1.25rem; }
+.draft-ready { border-color: var(--ok, #2e7d32); }
+.wa-preview { max-width: 26rem; padding: 0.6rem 0.75rem; background: #e7f8dc; border-radius: 10px; color: #1b1b1b; }
+.wa-preview p { margin: 0 0 0.35rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wa-header { font-weight: 700; }
+.wa-footer { font-size: 0.8rem; color: #5b6b5b; }
+.wa-button { margin: 0.35rem 0 0 !important; padding-top: 0.35rem; border-top: 1px solid #c9dcc0; text-align: center; color: #0a7cff; font-weight: 600; }
+.draft-cost { margin: 0; }
+.draft-json { max-height: 16rem; overflow: auto; font-size: 0.78rem; background: var(--panel); padding: 0.5rem; border-radius: 6px; }
+.draft-regenerate { display: grid; gap: 0.25rem; }
+.draft-note-row { display: flex; gap: 0.5rem; }
+.draft-note-row input { flex: 1; min-width: 0; }
+.draft-form { display: grid; gap: 0.75rem; }
+.draft-form label { display: grid; gap: 0.25rem; font-weight: 600; }
+.draft-form fieldset { display: grid; gap: 0.5rem; border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem 0.75rem; }
+.draft-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.75rem; }
+.draft-card { scroll-margin-top: 4.5rem; }
+.draft-card .setup-actions .button { white-space: nowrap; }
+.draft-button, .draft-var { display: grid; grid-template-columns: 8rem 1fr 1fr; gap: 0.5rem; align-items: center; }
+.draft-var { grid-template-columns: 8rem 1fr 1fr; }
+@media (max-width: 600px) {
+  .draft-button, .draft-var { grid-template-columns: 1fr 1fr; }
+  .draft-button input[name="button_value"], .draft-var-name { grid-column: 1 / -1; }
+}

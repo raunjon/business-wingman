@@ -302,3 +302,32 @@ class SetupProposal(Base):
     # File name -> the `file_version` the proposal expects on disk, after its own approvals. A
     # file missing here is expected as it was when the proposal was made ("before").
     seen: Mapped[dict[str, str] | None] = mapped_column(JSON)
+
+
+class TemplateDraft(Base):
+    """A new template drafted for a gap (BW-69): the current version, its problems against
+    Meta's rules, and every version before it, the agent's and the owner's. `state` is draft,
+    approved (ready to submit) or discarded."""
+
+    __tablename__ = "template_drafts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    purpose: Mapped[str] = mapped_column(String(20))
+    state: Mapped[str] = mapped_column(String(20), default="draft")
+    # The current version (`drafts.Draft` as a dict); None if the first drafting failed.
+    draft: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    problems: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # The owner's latest note for regenerating, kept for the next regeneration.
+    note: Mapped[str | None] = mapped_column(Text)
+    # [{"by": "agent" | "owner", "at": ..., "draft": ..., "problems": [...], "note": ...,
+    #   "model": ..., "cost_usd": ...}], oldest first.
+    history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    # Why the last drafting gave no draft (a refusal, an API error), or None.
+    error: Mapped[str | None] = mapped_column(String(200))
+    model: Mapped[str] = mapped_column(String(100), default="")
+    # Every drafting call for it, at list price; None if any model isn't listed.
+    cost_usd: Mapped[float | None] = mapped_column(Float)
+    # Goes up with every change, so the live cursor (and open Setup pages) notice it.
+    revision: Mapped[int] = mapped_column(default=1)

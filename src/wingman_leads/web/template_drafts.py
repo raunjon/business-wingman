@@ -1,0 +1,252 @@
+"""Template drafts on the Setup page (BW-69): draft a missing template, then edit, regenerate,
+approve or throw it away.
+
+Drafting is one Claude call, made while the request waits (a few seconds): the business's files are
+read as they are now, like a setup run reads them. Every version is kept with the draft (see
+`setup_agent.draft_store`). An approved draft is ready to submit to Meta (BW-70); its request body
+is shown for businesses that submit templates their own way. Needs the dashboard login.
+"""
+
+import json
+from typing import Annotated, get_args
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from pydantic import ValidationError
+
+from wingman_leads.core.drafting import current_choice
+from wingman_leads.db.models import TemplateDraft
+from wingman_leads.knowledge.loader import read_folder
+from wingman_leads.knowledge.models import ValueSource
+from wingman_leads.setup_agent import draft_store
+from wingman_leads.setup_agent.drafter import PURPOSES, draft_template, existing_names
+from wingman_leads.setup_agent.drafts import (
+    COST_NOTE,
+    Draft,
+    check_draft,
+    meta_payload,
+    variable_rows,
+)
+from wingman_leads.setup_agent.service import fetch_offerings
+from wingman_leads.web.auth import require_login
+
+router = APIRouter(dependencies=[Depends(require_login)])
+
+NO_CLAUDE = "Claude isn't set up on this server (DRAFTER is fake), so drafting can't run here."
+BUTTON_ROWS = 1  # blank button rows offered on the edit page, after the draft's own
+
+
+class DraftView:
+    """A draft row as the pages show it."""
+
+    def __init__(self, row: TemplateDraft, existing: list[str]):
+        self.row = row
+        self.draft = Draft.model_validate(row.draft) if row.draft is not None else None
+        self.payload = (
+            json.dumps(meta_payload(self.draft), ensure_ascii=False, indent=2)
+            if self.draft is not None
+            else ""
+        )
+        self.variables = variable_rows(self.draft) if self.draft is not None else []
+        self.ready = row.state == draft_store.APPROVED
+        self.can_approve = (
+            self.draft is not None and not self.ready and not check_draft(self.draft, existing)
+        )
+        self.versions = len(row.history or [])
+        self.last_by = (row.history or [{}])[-1].get("by")
+
+
+def views(session, holder) -> list[DraftView]:
+    existing = existing_names(read_folder(holder.folder))
+    return [DraftView(row, existing) for row in draft_store.current(session)]
+
+
+@router.post("/setup/drafts")
+async def start(request: Request, purpose: Annotated[str, Form()]) -> Response:
+    if purpose not in PURPOSES:
+        raise HTTPException(status_code=422, detail="Unknown purpose.")
+    return await run_in_threadpool(_start, request, purpose)
+
+
+def _start(request: Request, purpose: str) -> Response:
+    deps = _claude_deps(request)
+    with deps.session_factory() as session:
+        files, body = _files(deps)
+        run = draft_template(
+            deps.claude, current_choice(session, deps.settings), files, purpose, body
+        )
+        row = draft_store.start(session, run, deps.clock())
+        return RedirectResponse(f"/setup#draft-{row.id}", status_code=303)
+
+
+@router.get("/setup/drafts/{did}")
+def edit_page(request: Request, did: int) -> Response:
+    return _edit(request, did)
+
+
+@router.get("/setup/drafts/{did}/meta.json")
+def meta_json(request: Request, did: int) -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        row = _row(session, did)
+        if row.draft is None:
+            raise HTTPException(status_code=404)
+        return JSONResponse(meta_payload(Draft.model_validate(row.draft)))
+
+
+@router.post("/setup/drafts/{did}")
+async def save(request: Request, did: int) -> Response:
+    form = await request.form()
+    try:
+        draft = _from_form(form)
+    except ValidationError as exc:
+        errors = [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
+        return _edit(request, did, errors=errors, status_code=422)
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        row = _row(session, did)
+        if row.state == draft_store.DISCARDED:
+            raise HTTPException(status_code=409, detail=draft_store.DISCARDED_ALREADY)
+        existing = existing_names(read_folder(deps.holder.folder))
+        problems = draft_store.edited(session, row, draft, existing, deps.clock())
+    if problems:
+        return _edit(request, did, saved=True)
+    return RedirectResponse(f"/setup#draft-{did}", status_code=303)
+
+
+@router.post("/setup/drafts/{did}/regenerate")
+async def regenerate(request: Request, did: int, note: Annotated[str, Form()] = "") -> Response:
+    return await run_in_threadpool(_regenerate, request, did, note.strip())
+
+
+def _regenerate(request: Request, did: int, note: str) -> Response:
+    deps = _claude_deps(request)
+    with deps.session_factory() as session:
+        row = _row(session, did)
+        if row.state == draft_store.DISCARDED:
+            raise HTTPException(status_code=409, detail=draft_store.DISCARDED_ALREADY)
+        files, body = _files(deps)
+        run = draft_template(
+            deps.claude,
+            current_choice(session, deps.settings),
+            files,
+            row.purpose,
+            body,
+            previous=row.draft,
+            note=note or None,
+        )
+        draft_store.regenerated(session, row, run, note, deps.clock())
+    return RedirectResponse(f"/setup#draft-{did}", status_code=303)
+
+
+@router.post("/setup/drafts/{did}/approve")
+def approve(request: Request, did: int) -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        row = _row(session, did)
+        existing = existing_names(read_folder(deps.holder.folder))
+        errors = draft_store.approve(session, row, existing, deps.clock())
+    if errors:
+        return _edit(request, did, errors=errors, status_code=422)
+    return RedirectResponse(f"/setup#draft-{did}", status_code=303)
+
+
+@router.post("/setup/drafts/{did}/discard")
+def discard(request: Request, did: int) -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        draft_store.discard(session, _row(session, did), deps.clock())
+    return RedirectResponse("/setup", status_code=303)
+
+
+def _claude_deps(request: Request):
+    deps = request.app.state.deps
+    if deps.claude is None:
+        raise HTTPException(status_code=409, detail=NO_CLAUDE)
+    return deps
+
+
+def _files(deps):
+    files = read_folder(deps.holder.folder)
+    body, _problems = fetch_offerings(files, deps.settings)
+    return files, body
+
+
+def _row(session, did: int) -> TemplateDraft:
+    row = session.get(TemplateDraft, did)
+    if row is None:
+        raise HTTPException(status_code=404)
+    return row
+
+
+def _from_form(form) -> Draft:
+    buttons = []
+    for kind, text, value in zip(
+        form.getlist("button_type"),
+        form.getlist("button_text"),
+        form.getlist("button_value"),
+        strict=False,
+    ):
+        if not text.strip() and not value.strip():
+            continue
+        buttons.append(
+            {
+                "type": kind,
+                "text": text.strip(),
+                "url": value.strip() if kind == "url" else None,
+                "phone_number": value.strip() if kind == "phone_number" else None,
+            }
+        )
+    variables = [
+        {"part": part, "key": key, "example": example.strip(), "source": source or None}
+        for part, key, example, source in zip(
+            form.getlist("var_part"),
+            form.getlist("var_key"),
+            form.getlist("var_example"),
+            form.getlist("var_source"),
+            strict=False,
+        )
+    ]
+    return Draft.model_validate(
+        {
+            "name": form.get("name", "").strip(),
+            "language": form.get("language", "").strip(),
+            "category": form.get("category", ""),
+            "category_reason": form.get("category_reason", "").strip(),
+            "header": form.get("header", "").strip(),
+            "body": form.get("body", "").strip(),
+            "footer": form.get("footer", "").strip(),
+            "buttons": buttons,
+            "variables": variables,
+        }
+    )
+
+
+def _edit(
+    request: Request,
+    did: int,
+    *,
+    errors: list[str] | None = None,
+    saved: bool = False,
+    status_code: int = 200,
+) -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        row = _row(session, did)
+        existing = existing_names(read_folder(deps.holder.folder))
+        context = {
+            "view": DraftView(row, existing),
+            "errors": errors,
+            "saved": saved,
+            "purposes": PURPOSES,
+            "cost_note": COST_NOTE,
+            "blank_buttons": BUTTON_ROWS,
+            "sources": _SOURCES,
+        }
+        return request.app.state.templates.TemplateResponse(
+            request, "template_draft.html", context, status_code=status_code
+        )
+
+
+_SOURCES = list(get_args(ValueSource))

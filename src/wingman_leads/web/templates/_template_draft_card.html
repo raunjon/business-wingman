@@ -1,0 +1,47 @@
+{# One template draft on the Setup page (BW-69). `d` is a template_drafts.DraftView. #}
+{% set t = d.draft %}
+<section class="card setup-card draft-card{% if d.ready %} draft-ready{% endif %}" id="draft-{{ d.row.id }}">
+  <p class="setup-kind">{{ d.row.purpose | replace("_", " ") | capitalize }} · {% if d.ready %}<span class="pill pill-ok">ready to submit</span>{% else %}draft{% endif %} <span class="muted">· version {{ d.versions }}, by {{ "you" if d.last_by == "owner" else "Wingman" }}</span></p>
+  {% if t %}
+  <h3><code class="entry-id">{{ t.name }}</code> <span class="muted small">{{ t.language }} · {{ t.category }}</span></h3>
+  <div class="wa-preview" aria-label="How the message looks">
+    {% if t.header %}<p class="wa-header">{{ t.header }}</p>{% endif %}
+    <p class="wa-body">{{ t.body }}</p>
+    {% if t.footer %}<p class="wa-footer">{{ t.footer }}</p>{% endif %}
+    {% for b in t.buttons %}<p class="wa-button">{{ b.text }}{% if b.type == 'url' %} ↗{% elif b.type == 'phone_number' %} ☎{% endif %}</p>{% endfor %}
+  </div>
+  {% if d.variables %}
+  <dl class="facts">
+    {% for v in d.variables %}
+    <dt><code>{{ "{{" ~ v.key ~ "}}" }}</code> {{ v.part }}</dt><dd>{% if v.source %}<code>{{ v.source }}</code>{% else %}<span class="muted">no source</span>{% endif %}{% if v.example %} <span class="muted small">e.g. {{ v.example }}</span>{% endif %}</dd>
+    {% endfor %}
+  </dl>
+  {% endif %}
+  <p class="small draft-cost"><strong>Category: {{ t.category }}.</strong> {{ t.category_reason }} <span class="muted">{{ cost_note }}</span></p>
+  {% endif %}
+  {% if d.row.error %}<div class="setup-refusal" role="alert"><strong>The last drafting gave no draft:</strong> {{ d.row.error }}. Try again.</div>{% endif %}
+  {% if d.row.problems %}<div class="setup-refusal" role="alert"><strong>Meta would refuse this as it is:</strong><ul>{% for p in d.row.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
+  {% if d.row.note %}<p class="small muted">Your last note: “{{ d.row.note }}”</p>{% endif %}
+
+  {% if t %}
+  <details class="setup-diff">
+    <summary>Copy for Meta</summary>
+    <p class="small muted">The template as Meta's create-template request, for submitting it your own way.</p>
+    <pre class="draft-json">{{ d.payload }}</pre>
+    <button type="button" class="button button-quiet button-small" data-copy="#draft-{{ d.row.id }} .draft-json">Copy</button>
+  </details>
+  {% endif %}
+
+  <form method="post" action="/setup/drafts/{{ d.row.id }}/regenerate" class="draft-regenerate">
+    <label class="small" for="note-{{ d.row.id }}">Ask for another version</label>
+    <div class="draft-note-row">
+      <input id="note-{{ d.row.id }}" name="note" type="text" placeholder="e.g. shorter, mention the venue" value="">
+      <button type="submit" class="button button-quiet button-small"{% if not can_run %} disabled{% endif %} data-busy="Drafting…">Regenerate</button>
+    </div>
+  </form>
+  <div class="setup-actions">
+    <form method="post" action="/setup/drafts/{{ d.row.id }}/discard"><button type="submit" class="button button-quiet">Throw away</button></form>
+    <a class="button button-quiet" href="/setup/drafts/{{ d.row.id }}">Edit</a>
+    {% if not d.ready %}<form method="post" action="/setup/drafts/{{ d.row.id }}/approve"><button type="submit" class="button"{% if not d.can_approve %} disabled title="Fix the problems first"{% endif %}>Approve</button></form>{% endif %}
+  </div>
+</section>

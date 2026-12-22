@@ -56,6 +56,7 @@ from wingman_leads.web import (
     settings_page,
     setup_page,
     simulator,
+    template_drafts,
     webhooks,
 )
 
@@ -250,6 +251,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(settings_page.router)
     app.include_router(knowledge_page.router)
     app.include_router(setup_page.router)
+    app.include_router(template_drafts.router)
     # Meta's webhook: public (Meta has no session), and only there when WhatsApp is set up.
     if deps.settings.whatsapp_configured:
         app.include_router(webhooks.router)

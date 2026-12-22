@@ -55,10 +55,20 @@
       <h2 id="gaps-title" class="section-title">Missing templates</h2>
       <ul class="plain">
         {% for gap in row.gaps %}
-        <li class="setup-gap"><span class="pill {{ 'pill-bad' if gap.state == 'missing' else 'pill-warn' }}">{{ 'missing' if gap.state == 'missing' else 'not approved' }}</span> {{ words(gap.purpose) }}{% if gap.templates %} <span class="muted small">{{ gap.templates | join(", ") }}</span>{% endif %}</li>
+        <li class="setup-gap"><span class="pill {{ 'pill-bad' if gap.state == 'missing' else 'pill-warn' }}">{{ 'missing' if gap.state == 'missing' else 'not approved' }}</span> <span class="setup-gap-name">{{ words(gap.purpose) }}{% if gap.templates %} <span class="muted small">{{ gap.templates | join(", ") }}</span>{% endif %}</span>
+          {% if gap.purpose in drafted %}<a class="small" href="#draft-{{ drafted[gap.purpose] }}">See the draft</a>
+          {% else %}<form method="post" action="/setup/drafts" class="inline-form"><input type="hidden" name="purpose" value="{{ gap.purpose }}"><button type="submit" class="button button-quiet button-small"{% if not can_run %} disabled{% endif %} data-busy="Drafting…">Draft it</button></form>{% endif %}
+        </li>
         {% endfor %}
       </ul>
-      <p class="muted small">Create these in WhatsApp Manager; drafting them from here comes next.</p>
+      <p class="muted small">Wingman drafts the template in your tone for you to shape and approve. Drafting takes a few seconds.</p>
+    </section>
+    {% endif %}
+
+    {% if drafts %}
+    <section class="setup-drafts" aria-labelledby="drafts-title">
+      <h2 id="drafts-title" class="section-title">Template drafts</h2>
+      {% for d in drafts %}{% include "_template_draft_card.html" %}{% endfor %}
     </section>
     {% endif %}
 

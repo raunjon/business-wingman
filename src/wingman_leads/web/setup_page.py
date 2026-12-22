@@ -29,8 +29,10 @@ from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.templates_refresh import refresh_holder
 from wingman_leads.setup_agent import review
 from wingman_leads.setup_agent.agent import run_setup
+from wingman_leads.setup_agent.drafts import COST_NOTE
 from wingman_leads.setup_agent.service import fetch_offerings
 from wingman_leads.setup_agent.store import save_run
+from wingman_leads.web import template_drafts
 from wingman_leads.web.auth import require_login
 
 log = logging.getLogger(__name__)
@@ -194,6 +196,9 @@ def _render(
             "state": _state(request, newest),
             "failed": failed,
             "card_failed": failed.change if failed else None,
+            "drafts": (drafts := template_drafts.views(session, deps.holder)),
+            "drafted": {d.row.purpose: d.row.id for d in drafts},
+            "cost_note": COST_NOTE,
         }
         return request.app.state.templates.TemplateResponse(
             request, "setup.html", context, status_code=status_code
