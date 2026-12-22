@@ -61,7 +61,7 @@ def from_ad(session: Session, lead_id: int, ad_id: str | None, k: Knowledge, now
     if not ad_id or k.path is None:
         return
     offering_id = next((a.offering for a in k.path.ads if a.ad_id == ad_id), None)
-    if offering_id is None or _offering(k, offering_id) is None or _settled(session, lead_id):
+    if offering_id is None or _offering(k, offering_id) is None or _settled(session, lead_id, k):
         return
     session.add(
         LeadOffering(
@@ -78,7 +78,7 @@ def from_model(
     offering isn't in the knowledge, or it is the guess already recorded."""
     if offering_id:
         offering_id = offering_id.removeprefix("offering:")
-    if not offering_id or _offering(k, offering_id) is None or _settled(session, lead_id):
+    if not offering_id or _offering(k, offering_id) is None or _settled(session, lead_id, k):
         return
     last = session.scalar(
         select(LeadOffering.offering_id)
@@ -120,11 +120,18 @@ def _resolve(lead_id: int, rows: list[LeadOffering], k: Knowledge) -> Link | Non
     return Link(lead_id, now_on, "current", suggested=False) if now_on else None
 
 
-def _settled(session: Session, lead_id: int) -> bool:
+def _settled(session: Session, lead_id: int, k: Knowledge) -> bool:
+    """Whether the owner or an ad links the lead to an offering still in the knowledge. A link
+    to a removed offering is skipped by `_resolve`, so it mustn't block new links either."""
+    known = [o.id for o in k.offerings]
     return (
         session.scalar(
             select(LeadOffering.id)
-            .where(LeadOffering.lead_id == lead_id, LeadOffering.how.in_(_SETTLED))
+            .where(
+                LeadOffering.lead_id == lead_id,
+                LeadOffering.how.in_(_SETTLED),
+                LeadOffering.offering_id.in_(known),
+            )
             .limit(1)
         )
         is not None

@@ -196,3 +196,16 @@ def test_a_later_guess_replaces_an_earlier_one(world):
 
     assert link(world, lead_id).offering_id == "ev1"
     assert history(world) == [("ev0", "model"), ("ev1", "model")]
+
+
+def test_a_link_to_a_removed_offering_no_longer_blocks_new_ones(world):
+    from wingman_leads.db.models import LeadOffering
+
+    lead_id = world.inbound()
+    with world.factory() as session:
+        session.add(LeadOffering(lead_id=lead_id, offering_id="gone", how="owner"))
+        session.add(LeadOffering(lead_id=lead_id, offering_id="gone", how="ad", ad_id="1"))
+        session.commit()
+    world.draft(result(offering="ev0"))
+
+    assert (link(world, lead_id).offering_id, link(world, lead_id).how) == ("ev0", "model")
