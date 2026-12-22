@@ -114,7 +114,13 @@ def test_insight_comes_after_the_message_and_before_the_draft(world):
 
     with world.factory() as session:
         types = list(session.scalars(select(Event.type).order_by(Event.id)))
-    assert types == ["lead.created", "message.received", "lead.insight", "draft.needs_approval"]
+    assert types == [
+        "lead.created",
+        "message.received",
+        "lead.insight",
+        "lead.interest_changed",
+        "draft.needs_approval",
+    ]
 
 
 def test_the_desk_shows_the_lead_s_signals_and_words(world):

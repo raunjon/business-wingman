@@ -101,6 +101,26 @@
   </ul>
 </section>
 
+<section class="card panel" aria-labelledby="interest-heading">
+  <h2 id="interest-heading">Interest rules</h2>
+  <p class="muted small">
+    How Wingman decides whether a lead is warm, cool or cold from its signals,
+    {% if rules_file %}from <code>rules.yaml</code>.
+    <a href="/knowledge/edit?file=rules.yaml">Edit rules.yaml</a>
+    {% else %}with the built-in rules. To change them, write <code>rules.yaml</code>
+    (<a href="/knowledge/edit?file=rules.yaml">in the editor</a>).
+    {% endif %}
+    Checked in order; the first that matches decides. Interest only orders leads: every lead
+    still gets a reply.
+  </p>
+  <ol class="rule-list">
+    {% for r in k.interest_rules.rules %}
+    <li id="rule-{{ loop.index }}"><span class="badge interest-{{ r.level }}">{{ r.level | capitalize }}</span> {{ r.reason }}</li>
+    {% endfor %}
+    <li><span class="badge interest-{{ k.interest_rules.otherwise.level }}">{{ k.interest_rules.otherwise.level | capitalize }}</span> Otherwise: {{ k.interest_rules.otherwise.reason }}</li>
+  </ol>
+</section>
+
 <section class="card panel" aria-labelledby="faqs-heading">
   <h2 id="faqs-heading">FAQs</h2>
   {% for entry_id, f in faqs %}

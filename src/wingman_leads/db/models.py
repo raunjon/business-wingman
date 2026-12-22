@@ -28,6 +28,8 @@ EventStatus = Literal["pending", "delivered", "dead"]
 # How far an outbound message got, as the channel reports it. Only moves forward, except that
 # `failed` always wins.
 DeliveryStatus = Literal["sent", "delivered", "read", "failed"]
+# How interested a lead looks (BW-76); the same levels as rules.yaml.
+InterestLevel = Literal["warm", "cool", "cold"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
@@ -59,6 +61,15 @@ class Lead(Base):
     # The newest message the owner has seen in this chat: a later inbound one makes it unread.
     # Never moves backwards.
     owner_seen_up_to_message_id: Mapped[int | None]
+    # How interested the lead looks (BW-76), as the interest rules last worked it out
+    # (`core.interest`): the level, the matching rules' reasons, the rules' version, and when.
+    # None until first worked out. Changes of level are kept in `lead_interest`.
+    # Plain text, unlike `lead_interest.level`: a CHECK here would make SQLite rebuild `leads`,
+    # which the tables pointing at it forbid. Only `core.interest` writes it.
+    interest: Mapped[str | None] = mapped_column(String(4))
+    interest_reasons: Mapped[list[str] | None] = mapped_column(JSON, default=list)
+    interest_rules_version: Mapped[str | None] = mapped_column(String(16))
+    interest_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"
@@ -242,6 +253,20 @@ class LeadSignal(Base):
     quote: Mapped[str] = mapped_column(Text)
     message_id: Mapped[int] = mapped_column(ForeignKey("messages.id"))
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class LeadInterest(Base):
+    """A change in how interested a lead looks (BW-76): one row each time the level changes,
+    with the reasons and the version of the rules that decided it."""
+
+    __tablename__ = "lead_interest"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    level: Mapped[str] = mapped_column(_choice(InterestLevel, "interest_level"))
+    reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
+    rules_version: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 

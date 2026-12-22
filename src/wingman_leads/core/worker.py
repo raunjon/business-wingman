@@ -32,7 +32,7 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
-from wingman_leads.core import lead_offerings, signals
+from wingman_leads.core import interest, lead_offerings, signals
 from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
@@ -144,6 +144,7 @@ def process_due(
     claim that has already expired.
     """
     _apply_waiting_reports(session, now, knowledge, notifier, base_url)
+    _rescore_interest(session, now, knowledge)
 
     due_ids = session.scalars(
         select(Lead.id).where(Lead.draft_due_at <= now).order_by(Lead.draft_due_at, Lead.id)
@@ -163,6 +164,16 @@ def process_due(
         if draft_id is not None:
             created.append(draft_id)
     return created
+
+
+def _rescore_interest(session: Session, now: datetime, k: Knowledge) -> None:
+    """Leads whose interest is missing, from rules since edited, or an hour old (BW-76)."""
+    try:
+        interest.rescore_due(session, k.interest_rules, now)
+        session.commit()
+    except Exception:
+        session.rollback()
+        log.exception("re-scoring interest failed; retried next pass")
 
 
 def _apply_waiting_reports(
@@ -333,6 +344,9 @@ def _publish(
         session.flush()
         signals.record(session, lead.id, covers, outcome.result.signals, draft.id, now, k.signals)
         lead_offerings.from_model(session, lead.id, outcome.result.offering, k, now)
+    if not lost_claim:
+        # The lead wrote, so its interest may have changed even when drafting failed (BW-76).
+        interest.rescore(session, lead, k.interest_rules, now)
     if lost_claim or new_inbound or owner_dealt or moved:
         # Kept for its token cost, but never sent or queued.
         draft.status = "superseded"

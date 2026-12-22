@@ -4,6 +4,7 @@ Every entry a reply can cite has an id of the form ``<kind>:<id>``: ``business:a
 ``offering:ev1``, ``faq:parking``, ``policy:refunds``.
 """
 
+import hashlib
 import re
 from datetime import datetime
 from decimal import Decimal
@@ -299,6 +300,108 @@ BUILTIN_SIGNALS = (
 )
 
 
+# Interest (rules.yaml, BW-76): rules turn a lead's current signals, and when it last wrote, into
+# a level with reasons. The model only reports signals; the rules decide.
+InterestLevel = Literal["warm", "cool", "cold"]
+
+
+class RuleWhen(_Model):
+    """When a rule matches. Every condition given must hold."""
+
+    # Any of these signals is among the lead's current ones.
+    signals: list[str] = Field(default_factory=list)
+    # All of these are.
+    all_signals: list[str] = Field(default_factory=list)
+    # None of these is.
+    without: list[str] = Field(default_factory=list)
+    # Only signals the lead said outright count for `signals` and `all_signals`.
+    strength: Literal["clear"] | None = None
+    # The lead's last message is at most this many days old.
+    wrote_within_days: float | None = Field(default=None, gt=0)
+    # The lead hasn't written for at least this many days.
+    quiet_for_days: float | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _says_something(self) -> "RuleWhen":
+        if not (
+            self.signals
+            or self.all_signals
+            or self.without
+            or self.wrote_within_days
+            or self.quiet_for_days
+        ):
+            raise ValueError(
+                "say when it matches: signals, all_signals, without, wrote_within_days or "
+                "quiet_for_days"
+            )
+        if self.strength and not (self.signals or self.all_signals):
+            raise ValueError("strength applies to signals or all_signals; name some")
+        return self
+
+    @property
+    def named(self) -> list[str]:
+        return list(dict.fromkeys([*self.signals, *self.all_signals, *self.without]))
+
+
+class InterestRule(_Model):
+    level: InterestLevel
+    # Why, in plain words the owner reads on the Desk.
+    reason: str = Field(min_length=1)
+    when: RuleWhen
+
+
+class Otherwise(_Model):
+    level: InterestLevel
+    reason: str = Field(min_length=1)
+
+
+class InterestRules(_Model):
+    """Checked in order: the first rule that matches decides the level, and every matching rule
+    of that level gives its reason. No rule matching: `otherwise`."""
+
+    rules: list[InterestRule] = Field(default_factory=list)
+    otherwise: Otherwise
+
+    @property
+    def version(self) -> str:
+        """Changes whenever a rule does (not with comments or layout): stored with every interest
+        snapshot, so results can be compared between rule versions."""
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:12]
+
+
+# The rules a business has when it has no rules.yaml, over the built-in signals.
+BUILTIN_RULES = InterestRules(
+    rules=[
+        InterestRule(
+            level="cold",
+            reason="Hasn't written in two weeks",
+            when=RuleWhen(quiet_for_days=14),
+        ),
+        InterestRule(
+            level="warm",
+            reason="Asked how to pay or to book",
+            when=RuleWhen(signals=["ready_to_book"]),
+        ),
+        InterestRule(
+            level="warm",
+            reason="Asked for a call",
+            when=RuleWhen(signals=["wants_a_call"]),
+        ),
+        InterestRule(
+            level="cold",
+            reason="Said no or not now",
+            when=RuleWhen(signals=["not_interested"]),
+        ),
+        InterestRule(
+            level="warm",
+            reason="Clearly interested and wrote this week",
+            when=RuleWhen(signals=["interested"], strength="clear", wrote_within_days=7),
+        ),
+    ],
+    otherwise=Otherwise(level="cool", reason="Nothing yet shows strong interest either way"),
+)
+
+
 class StageStart(_Model):
     """When a lead enters a stage: when it shows any of `signals`, or on one `event`."""
 
@@ -364,6 +467,12 @@ class Knowledge(_Model):
     path: ConversionPath | None = None
     # signals.yaml is optional: no file, the built-in signals.
     signals: list[SignalDef] = Field(default_factory=lambda: list(BUILTIN_SIGNALS))
+    # rules.yaml is optional too: None means the built-in rules (`interest_rules`).
+    rules: InterestRules | None = None
+
+    @property
+    def interest_rules(self) -> InterestRules:
+        return self.rules if self.rules is not None else BUILTIN_RULES
 
     def signal(self, signal_id: str) -> SignalDef | None:
         return next((s for s in self.signals if s.id == signal_id), None)

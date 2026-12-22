@@ -251,6 +251,7 @@ def _reply_parts(
         "draft": card,
         "draft_view": draft_view,
         "facts": [_fact(c, k) for c in draft.citations] if draft else [],
+        "interest": _interest(view.lead),
         "signals": [_signal(sig, k) for sig in signals.current(session, view.lead.id)],
         "events": _lead_events(session, view.lead.id, now, k.settings.zone),
         "info": _info(view, chat, k, now, k.settings.zone),
@@ -1090,6 +1091,17 @@ def _waiting(age: timedelta) -> str:
     if hours < 24:
         return f"{hours} h {minutes} min" if minutes else f"{hours} h"
     return f"{hours // 24} d {hours % 24} h"
+
+
+def _interest(lead) -> dict | None:
+    """How interested the lead looks and why (BW-76), or None until first worked out."""
+    if lead.interest is None:
+        return None
+    return {
+        "level": lead.interest,
+        "label": lead.interest.capitalize(),
+        "reasons": list(lead.interest_reasons or []),
+    }
 
 
 def _signal(signal, k: Knowledge) -> dict:

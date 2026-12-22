@@ -18,6 +18,7 @@ from wingman_leads.knowledge.models import (
 TEMPLATES_FILE = "templates.yaml"
 PATH_FILE = "path.yaml"
 SIGNALS_FILE = "signals.yaml"
+RULES_FILE = "rules.yaml"
 
 # The classifier files a question it cannot place under "other", so a business may
 # not define its own category with that name.
@@ -59,7 +60,22 @@ def check_knowledge(k: Knowledge) -> list[str]:
                 f"{k.offerings_source}: '{offering.id}' payment_link must start with https:// "
                 f"(got '{offering.payment_link}')"
             )
-    return problems + check_templates(k.templates) + check_path(k)
+    return problems + check_templates(k.templates) + check_path(k) + check_rules(k)
+
+
+def check_rules(k: Knowledge) -> list[str]:
+    """The interest rules name only signals signals.yaml lists (or the built-in ones)."""
+    known = {s.id for s in k.signals}
+    where = RULES_FILE if k.rules is not None else f"the built-in interest rules (no {RULES_FILE})"
+    problems = []
+    for number, rule in enumerate(k.interest_rules.rules, start=1):
+        for signal in rule.when.named:
+            if signal not in known:
+                problems.append(
+                    f"{where}: rule {number} ('{rule.reason}') names signal '{signal}', which "
+                    f"isn't listed in {SIGNALS_FILE}"
+                )
+    return problems
 
 
 def check_path(k: Knowledge) -> list[str]:

@@ -20,6 +20,16 @@
 
   {% include "_lead_offering.html" %}
 
+  {% if lead.interest %}
+  <section class="interest">
+    <h3>Interest</h3>
+    <p><span class="badge interest-{{ lead.interest.level }}">{{ lead.interest.label }}</span></p>
+    <ul class="interest-reasons small">
+      {% for reason in lead.interest.reasons %}<li>{{ reason }}</li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
   {% if lead.signals %}
   <section class="signals">
     <h3>What the lead said</h3>

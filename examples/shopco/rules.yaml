@@ -1,0 +1,46 @@
+# How interested a lead looks: warm, cool or cold. Wingman notices signals in the lead's
+# messages (signals.yaml); these rules decide the level, so you can read and change why.
+#
+# Rules are checked in order: the first that matches decides the level, and every matching rule
+# of that level gives its reason. No rule matching: `otherwise`.
+# A rule matches when everything under `when` holds:
+#   signals: [a, b]        the lead showed any of these
+#   all_signals: [a, b]    the lead showed all of these
+#   without: [a, b]        the lead showed none of these
+#   strength: clear        only signals the lead said outright count (for signals/all_signals)
+#   wrote_within_days: 7   the lead's last message is at most 7 days old
+#   quiet_for_days: 14     the lead hasn't written for 14 days or more
+# Interest only orders your leads; every lead still gets a reply.
+
+rules:
+  - level: cold
+    reason: Hasn't written in two weeks
+    when: {quiet_for_days: 14}
+
+  - level: warm
+    reason: Ready to order
+    when: {signals: [ready_to_order, ready_to_book]}
+
+  - level: warm
+    reason: Chose what they want this week
+    when: {signals: [chose_product], wrote_within_days: 7}
+
+  - level: warm
+    reason: Asked for a call
+    when: {signals: [wants_a_call]}
+
+  - level: cold
+    reason: Said no or not now
+    when: {signals: [not_interested]}
+
+  - level: warm
+    reason: Clearly interested and wrote this week
+    when: {signals: [interested], strength: clear, wrote_within_days: 7}
+
+  - level: cool
+    reason: Asking about prices
+    when: {signals: [asked_price]}
+
+otherwise:
+  level: cool
+  reason: Nothing yet shows strong interest either way

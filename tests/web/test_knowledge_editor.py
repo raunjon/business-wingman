@@ -180,6 +180,7 @@ def test_the_knowledge_page_lists_the_signals_and_edits_signals_yaml(world, fold
 
 def test_without_signals_yaml_the_page_shows_the_built_ins(world, folder):
     (folder / "signals.yaml").unlink()
+    (folder / "rules.yaml").unlink()
     path = folder / "path.yaml"
     path.write_text(
         path.read_text().replace("[asked_price, asked_venue, asked_who_comes]", "[interested]")

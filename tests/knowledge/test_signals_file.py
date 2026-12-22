@@ -41,6 +41,7 @@ def signals_of(folder: Path) -> list[dict]:
 
 def test_no_file_means_the_six_built_ins(folder):
     (folder / "signals.yaml").unlink()
+    (folder / "rules.yaml").unlink()
     path = yaml.safe_load((folder / "path.yaml").read_text())
     path["stages"][1]["when"] = {"signals": ["interested"]}
     (folder / "path.yaml").write_text(yaml.safe_dump(path, sort_keys=False))
@@ -107,10 +108,10 @@ def test_a_custom_signal_is_requested_from_the_model(folder):
 def test_a_path_signal_that_isnt_listed(folder):
     write_signals(folder, [s for s in signals_of(folder) if s["id"] != "asked_venue"])
 
-    assert check_knowledge(load_knowledge(folder)) == [
+    assert (
         "path.yaml: stage 'engaged' starts on signal 'asked_venue', which isn't listed in "
         "signals.yaml; add it there"
-    ]
+    ) in check_knowledge(load_knowledge(folder))
 
 
 def test_signal_ids_are_unique(folder):

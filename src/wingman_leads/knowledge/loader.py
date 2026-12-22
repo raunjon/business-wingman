@@ -19,12 +19,13 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from wingman_leads.knowledge.check import PATH_FILE, SIGNALS_FILE, TEMPLATES_FILE
+from wingman_leads.knowledge.check import PATH_FILE, RULES_FILE, SIGNALS_FILE, TEMPLATES_FILE
 from wingman_leads.knowledge.models import (
     BusinessSettings,
     Category,
     ConversionPath,
     Faq,
+    InterestRules,
     Knowledge,
     KnowledgeError,
     Offering,
@@ -43,11 +44,12 @@ FILES = (
     "templates.yaml",
     "path.yaml",
     "signals.yaml",
+    "rules.yaml",
 )
 # Files a folder may leave out: a business that sends no templates has no templates.yaml, and
 # one with no conversion path yet has no path.yaml. Without signals.yaml the drafter reports the
-# built-in signals.
-OPTIONAL_FILES = frozenset({"templates.yaml", "path.yaml", SIGNALS_FILE})
+# built-in signals, and without rules.yaml interest comes from the built-in rules.
+OPTIONAL_FILES = frozenset({"templates.yaml", "path.yaml", SIGNALS_FILE, RULES_FILE})
 OFFERINGS_FILE = "offerings.yaml"
 # How problems with offerings fetched from `offerings_url` are labelled.
 OFFERINGS_API = "offerings API"
@@ -146,6 +148,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
     templates = _load_list(TEMPLATES_FILE, Template, raw, errors)
     path = _load_path(raw, errors)
     signals = _load_list(SIGNALS_FILE, SignalDef, raw, errors) if SIGNALS_FILE in raw else None
+    rules = _load_rules(raw, errors) if RULES_FILE in raw else None
 
     if errors:
         raise KnowledgeError(errors)
@@ -165,6 +168,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
         templates=templates,
         path=path,
         **({"signals": signals} if signals is not None else {}),
+        rules=rules,
         version=_version(raw, offerings_digest),
     )
 
@@ -280,6 +284,20 @@ def _load_path(raw: dict[str, bytes], errors: list[str]) -> ConversionPath | Non
         return ConversionPath.model_validate(data)
     except ValidationError as exc:
         errors.extend(_describe(PATH_FILE, "", exc))
+        return None
+
+
+def _load_rules(raw: dict[str, bytes], errors: list[str]) -> InterestRules | None:
+    ok, data = _parse_yaml(RULES_FILE, raw, errors)
+    if not ok:
+        return None
+    if not isinstance(data, dict):
+        errors.append(f"{RULES_FILE}: should be a set of 'field: value' lines (rules, otherwise)")
+        return None
+    try:
+        return InterestRules.model_validate(data)
+    except ValidationError as exc:
+        errors.extend(_describe(RULES_FILE, "", exc))
         return None
 
 

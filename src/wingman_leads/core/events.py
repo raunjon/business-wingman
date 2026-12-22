@@ -13,6 +13,7 @@ What becomes an event:
 - a new draft that ends the transaction waiting for the owner → `draft.needs_approval`;
 - a draft that stops waiting, or one sent automatically → `draft.decided` with its status;
 - a new or changed signal about a lead (core/signals.py) → `lead.insight`;
+- a change in how interested a lead looks (core/interest.py) → `lead.interest_changed`;
 - a delivery status that moves forward → `message.status_changed` (written by
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
 
@@ -31,7 +32,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
-from wingman_leads.db.models import Draft, Event, Lead, LeadSignal, Message
+from wingman_leads.db.models import Draft, Event, Lead, LeadInterest, LeadSignal, Message
 
 EVENT_TYPES = (
     "lead.created",
@@ -45,7 +46,7 @@ EVENT_TYPES = (
 _ENABLED = "events"
 _SEEN = "_events_seen"
 # Within one commit: leads before their messages, messages before the drafts they decide.
-_RANK = {Lead: 0, Message: 1, LeadSignal: 2, Draft: 3}
+_RANK = {Lead: 0, Message: 1, LeadSignal: 2, LeadInterest: 3, Draft: 4}
 
 
 def watch(factory: sessionmaker) -> None:
@@ -135,6 +136,8 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
         return _event(kind, lead, {"message": message_data(obj)}, obj.created_at)
     if isinstance(obj, LeadSignal):
         return _event("lead.insight", lead, _insight(session, obj), obj.created_at)
+    if isinstance(obj, LeadInterest):
+        return _event("lead.interest_changed", lead, _interest(session, obj), obj.created_at)
     status = obj.status
     if before == "new":
         if status == "pending":
@@ -178,6 +181,26 @@ def _insight(session: Session, signal: LeadSignal) -> dict[str, Any]:
             {"strength": before.strength, "kind": before.kind, "objection": _objection(before)}
             if before
             else None
+        ),
+    }
+
+
+def _interest(session: Session, snapshot: LeadInterest) -> dict[str, Any]:
+    before = session.scalar(
+        select(LeadInterest)
+        .where(LeadInterest.lead_id == snapshot.lead_id, LeadInterest.id < snapshot.id)
+        .order_by(LeadInterest.id.desc())
+        .limit(1)
+    )
+    return {
+        "interest": {
+            "level": snapshot.level,
+            "reasons": list(snapshot.reasons or []),
+            "rules_version": snapshot.rules_version,
+            "at": _iso(snapshot.created_at),
+        },
+        "previous": (
+            {"level": before.level, "reasons": list(before.reasons or [])} if before else None
         ),
     }
 
