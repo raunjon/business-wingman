@@ -159,6 +159,15 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
     )
 
 
+def load_templates(content: bytes) -> list[Template]:
+    """templates.yaml on its own, validated as the loader does. Raises ``KnowledgeError``."""
+    errors: list[str] = []
+    templates = _load_list(TEMPLATES_FILE, Template, {TEMPLATES_FILE: content}, errors)
+    if errors:
+        raise KnowledgeError(errors)
+    return templates
+
+
 def _version(raw: dict[str, bytes], offerings_digest: bytes | None) -> str:
     digest = hashlib.sha256()
     for name in FILES:
