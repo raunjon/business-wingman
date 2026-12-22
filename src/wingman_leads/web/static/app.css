@@ -1062,3 +1062,6 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .template-vars { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-top: 0.5rem; }
 .template-vars th, .template-vars td { padding: 0.35rem 0.25rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .template-vars thead th { color: var(--muted); font-weight: 600; }
+.template-button { display: inline-block; margin-top: 0.25rem; padding: 0.15rem 0.6rem; font-size: 0.85rem; font-weight: 600; border: 1px solid var(--line); border-radius: 999px; }
+.template-vars code { white-space: nowrap; }
+.template-vars td:nth-child(2) { overflow-wrap: anywhere; }

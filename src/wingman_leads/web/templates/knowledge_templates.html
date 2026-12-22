@@ -60,7 +60,7 @@
   {% if t.buttons %}
   <ul class="plain">
     {% for b in t.buttons %}
-    <li><span class="badge">{{ b.text or b.type }}</span>{% if b.url %} <code>{{ b.url }}</code>{% endif %}{% if b.phone_number %} <code>{{ b.phone_number }}</code>{% endif %}</li>
+    <li><span class="template-button">{{ b.text or b.type }}</span>{% if b.url %} <code>{{ b.url }}</code>{% endif %}{% if b.phone_number %} <code>{{ b.phone_number }}</code>{% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}
