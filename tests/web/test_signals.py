@@ -120,6 +120,9 @@ def test_insight_comes_after_the_message_and_before_the_draft(world):
         "lead.insight",
         "lead.interest_changed",
         "draft.needs_approval",
+        # Then the worker moves it along the path: welcome, then straight to the call (BW-78).
+        "lead.stage_changed",
+        "lead.stage_changed",
     ]
 
 

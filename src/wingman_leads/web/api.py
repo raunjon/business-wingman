@@ -424,8 +424,9 @@ class EventStored(BaseModel):
         },
     },
     summary="Tell Wingman something happened to a lead",
-    description="Records the event on the lead and shows it in the chat's info panel. Wingman "
-    "takes no step on it yet.",
+    description="Records the event on the lead and shows it in the chat's info panel. A stage "
+    "of path.yaml that starts on it moves the lead on (applied in `occurred_at` order; a "
+    "repeated `external_event_id` moves nothing).",
 )
 def lead_event(body: LeadEventIn, request: Request) -> EventStored:
     deps = request.app.state.deps
@@ -722,6 +723,11 @@ _EVENT_TYPES = {
         "rules' reasons, in plain words), rules_version, at; `data.previous`: the level and "
         "reasons before, or null the first time. Interest only orders leads; every lead still "
         "gets a reply."
+    ),
+    "lead.stage_changed": (
+        "The lead entered a stage of path.yaml. `data.stage`: `id`, `reason` (what moved it), "
+        "`entered_at` (when that happened); `previous`: `id`, or null for its first stage. A "
+        "lead that skips stages gets one event per stage it enters."
     ),
     "draft.decided": (
         "A draft left the waiting list: sent, sent_edited, auto_sent, replied_by_owner, "

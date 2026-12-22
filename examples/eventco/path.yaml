@@ -1,5 +1,5 @@
 # EventCo's conversion path: the stages a lead moves through, in order, from first message to
-# ticket. Wingman doesn't move leads through it yet (that comes with phase 4); `wingman check`
+# ticket. Wingman moves each lead along it as its signals and events say; `wingman check`
 # makes sure it fits the templates and offerings.
 #
 # Each stage: id, name, kind (assistant: Wingman proposes the step; human: you do it, such as a

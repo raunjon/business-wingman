@@ -13,9 +13,10 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
-from wingman_leads.core import lead_offerings
+from wingman_leads.core import lead_offerings, stages
 from wingman_leads.core.views import ChatFilter, ChatStatus, ChatSummary, all_chats, count_chats
 from wingman_leads.db.models import InterestLevel
+from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
 
 DEFAULT_LIMIT = 50
@@ -41,6 +42,17 @@ class LeadOffering(BaseModel):
     suggested: bool = Field(description="The model's guess, not yet confirmed by the owner.")
 
 
+class LeadStageOut(BaseModel):
+    id: str = Field(description="The stage's id in path.yaml.")
+    name: str
+    kind: Literal["human", "assistant"] | None = Field(
+        description="`human`: a person does it (a call); null when the path no longer has it."
+    )
+    removed: bool = Field(description="The path no longer has this stage.")
+    entered_at: datetime | None
+    reason: str | None = Field(description="What moved the lead in.")
+
+
 class LeadSummary(BaseModel):
     id: int = Field(description="Wingman's lead id.")
     channel: str
@@ -55,6 +67,9 @@ class LeadSummary(BaseModel):
         description="How interested the lead looks; null until first worked out."
     )
     offering: LeadOffering | None = Field(description="Which offering the lead is about.")
+    stage: LeadStageOut | None = Field(
+        description="Where the lead is on path.yaml; null before its first stage."
+    )
     created_at: datetime
     last_inbound_at: datetime | None = Field(description="When the lead last wrote.")
     last_message_at: datetime | None = Field(description="The newest message either way.")
@@ -93,6 +108,10 @@ def list_leads(
         Query(description="`open` is `waiting` or `unanswered`."),
     ] = None,
     channel: Annotated[str | None, Query(description="`whatsapp_cloud` or `relay`.")] = None,
+    stage: Annotated[str | None, Query(description="Only leads at this stage (its id).")] = None,
+    to_call: Annotated[
+        bool, Query(description="Only leads at a stage a person does (`kind: human`).")
+    ] = False,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> LeadList:
@@ -103,17 +122,25 @@ def list_leads(
         about = lead_offerings.choice(k, offering)
         if about is None:
             raise ApiError(422, "invalid_request", f"No offering '{offering}' in the knowledge.")
-    filters = ChatFilter(status=status, channel=channel, interest=interest, offering=about)
+    if stage is not None and (k.path is None or stages.index(k.path, stage) is None):
+        raise ApiError(422, "invalid_request", f"No stage '{stage}' in path.yaml.")
+    filters = ChatFilter(
+        status=status,
+        channel=channel,
+        interest=interest,
+        offering=about,
+        stages=stages.stage_filter(k.path, stage, to_call),
+    )
     with deps.session_factory() as session:
         total = count_chats(session, filters=filters)
         chats = all_chats(session, filters=filters, order="interest", limit=limit, offset=offset)
         links = lead_offerings.current_many(session, [c.lead.id for c in chats], k)
-        leads = [_summary(c, links[c.lead.id]) for c in chats]
+        leads = [_summary(c, links[c.lead.id], k) for c in chats]
     more = offset + limit < total
     return LeadList(leads=leads, total=total, next_offset=offset + limit if more else None)
 
 
-def _summary(chat: ChatSummary, link: lead_offerings.Link | None) -> LeadSummary:
+def _summary(chat: ChatSummary, link: lead_offerings.Link | None, k: Knowledge) -> LeadSummary:
     lead = chat.lead
     if chat.waiting:
         status = "waiting"
@@ -148,7 +175,14 @@ def _summary(chat: ChatSummary, link: lead_offerings.Link | None) -> LeadSummary
             if link
             else None
         ),
+        stage=_stage(stages.stage_view(k.path, lead)),
         created_at=lead.created_at,
         last_inbound_at=lead.last_inbound_at,
         last_message_at=chat.last_message.created_at if chat.last_message else None,
     )
+
+
+def _stage(view: dict | None) -> LeadStageOut | None:
+    if view is None:
+        return None
+    return LeadStageOut(**view)

@@ -1171,3 +1171,10 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .offering-change label { flex-basis: 100%; }
 .offering-change select { flex: 1; min-width: 0; }
 .lead-offering { font-weight: 600; }
+
+/* Where the lead is on the path, and recording a payment or cancellation (BW-78). */
+.lead-stage p { margin: 0.25rem 0; }
+.stage-record summary { cursor: pointer; color: var(--muted); }
+.stage-record-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+/* The lead's stage on a list row: outlined, so it reads apart from the offering beside it. */
+.lead-stage-name { border: 1px solid var(--line); border-radius: 999px; padding: 0 0.45rem; }

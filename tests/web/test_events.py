@@ -64,7 +64,8 @@ def test_a_waiting_draft_needs_approval_without_knowledge_content(world):
     before = len(events(world))
     [draft_id] = world.draft(result(needs_human=True, needs_human_reason="asks for a discount"))
 
-    interest, event = events(world)[before:]
+    interest, event, stage = events(world)[before:]
+    assert stage.type == "lead.stage_changed"  # the lead's first stage (BW-78)
     assert interest.type == "lead.interest_changed"  # the lead's first level (BW-76)
     assert event.type == "draft.needs_approval"
     draft = event.payload["data"]["draft"]
@@ -111,9 +112,14 @@ def test_an_automatic_send_never_asks_for_approval(world):
 
     world.draft(result())
 
-    assert since(world, before) == ["message.sent", "lead.interest_changed", "draft.decided"]
-    assert events(world)[-1].payload["data"]["draft"]["status"] == "auto_sent"
-    assert events(world)[-3].payload["data"]["message"]["sender"] == "assistant"
+    assert since(world, before) == [
+        "message.sent",
+        "lead.interest_changed",
+        "draft.decided",
+        "lead.stage_changed",  # the lead's first stage, worked out after the draft (BW-78)
+    ]
+    assert events(world)[-2].payload["data"]["draft"]["status"] == "auto_sent"
+    assert events(world)[-4].payload["data"]["message"]["sender"] == "assistant"
 
 
 def test_handled_outside_and_replied_are_decisions(world):

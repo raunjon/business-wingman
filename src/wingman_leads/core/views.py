@@ -106,6 +106,8 @@ class ChatFilter:
     # How interested the lead looks (BW-76). A lead not worked out yet matches no level.
     interest: InterestLevel | None = None
     offering: OfferingChoice | None = None
+    # Only leads at one of these stages of the path (BW-78), e.g. its human stages to call.
+    stages: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -361,6 +363,8 @@ class _ChatParts:
             query = query.where(Lead.interest == filters.interest)
         if filters.offering is not None:
             query = query.where(offering_leads(filters.offering))
+        if filters.stages is not None:
+            query = query.where(Lead.stage.in_(sorted(filters.stages)))
         if filters.q:
             q = filters.q.strip()
             in_messages = select(Message.lead_id).where(_finds(Message.body, q))
