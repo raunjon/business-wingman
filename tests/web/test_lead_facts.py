@@ -287,3 +287,16 @@ def test_a_changed_price_is_no_longer_seen(world):
         lead = session.get(Lead, lead_id)
         offering = next(o for o in cheaper.offerings if o.id == "ev1")
         assert "offering.price" not in lead_facts.seen_facts(session, lead.id, offering, cheaper)
+
+
+def test_a_date_without_a_year_is_the_one_it_meant_when_sent(world):
+    lead_id = sent_reply(world, "It's on 19 Dec.")  # sent in December 2026: 19 Dec 2026
+    set_status(world, "delivered")
+    assert "offering.date" in facts(world, lead_id).seen
+
+    # Moved to the same day a year later: the lead hasn't been told that date.
+    k = world.holder.current
+    [ev1] = [o for o in k.offerings if o.id == "ev1"]
+    later = ev1.model_copy(update={"starts_at": ev1.starts_at.replace(year=2027)})
+    with world.factory() as session:
+        assert "offering.date" not in lead_facts.seen_facts(session, lead_id, later, k)

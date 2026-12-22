@@ -23,7 +23,7 @@ longer "seen" by leads who were told the old one.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -34,7 +34,6 @@ from wingman_leads.checks.facts import (
     extract_dates,
     extract_times,
     extract_urls,
-    same_date,
 )
 from wingman_leads.checks.run import url_key
 from wingman_leads.core import stages
@@ -167,8 +166,14 @@ def _in_text(text: str, offering: Offering, k: Knowledge, at: datetime) -> set[s
         found.add("offering.price")
     if offering.starts_at is not None:
         local = offering.starts_at.astimezone(zone)
-        # A date as the lead read it when the message went out ("this Saturday").
-        if any(same_date(d, local.date()) for d in extract_dates(text, at, k.settings.timezone)):
+        # A date as the lead read it when the message went out ("this Saturday", "19 Dec" then
+        # meaning the next 19 Dec), year included: unlike the checks' `same_date`, a date with
+        # no year written doesn't match the same day in another year after a reschedule.
+        day = local.date()
+        if any(
+            date(d.year, d.month, d.day) == day
+            for d in extract_dates(text, at, k.settings.timezone)
+        ):
             found.add("offering.date")
         if local.time().replace(tzinfo=None) in extract_times(text):
             found.add("offering.time")
