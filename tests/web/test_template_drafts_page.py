@@ -248,3 +248,13 @@ def test_draft_pages_need_the_login(tmp_path, folder):
     ]:
         r = getattr(w.client, method)(url)
         assert r.status_code in (303, 401), (url, r.status_code)
+
+
+def test_an_open_setup_page_reloads_when_a_draft_changes_elsewhere(tmp_path, folder):
+    w = make_world(tmp_path, folder, drafted(GOOD))
+    state = page(w).split("/setup/live?s=")[1].split('"')[0]
+    assert w.client.get(f"/setup/live?s={state}").status_code == 204
+
+    w.client.post("/setup/drafts", data={"purpose": "thank_you"})
+
+    assert w.client.get(f"/setup/live?s={state}").headers.get("HX-Refresh") == "true"

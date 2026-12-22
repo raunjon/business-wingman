@@ -22,6 +22,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
 from wingman_leads.core.drafting import current_choice
+from wingman_leads.core.live import cursor
 from wingman_leads.db.models import SetupProposal
 from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
 from wingman_leads.knowledge.loader import build_knowledge, read_folder
@@ -117,7 +118,7 @@ def start_run(request: Request) -> Response:
 def live(request: Request, s: str = "") -> Response:
     """204 while the page's state `s` is current; otherwise tells htmx to reload the page."""
     with request.app.state.deps.session_factory() as session:
-        if _state(request, review.latest(session)) == s:
+        if _state(request, session) == s:
             return Response(status_code=204)
     return Response(headers={"HX-Refresh": "true"})
 
@@ -156,9 +157,11 @@ def _decide(request: Request, pid: int, action, change: str | None, every: str |
     return _render(request, pid, failed=outcome, status_code=status)
 
 
-def _state(request: Request, newest: SetupProposal | None) -> str:
+def _state(request: Request, session) -> str:
+    """The latest proposal, whether a run is going, and how far the drafts have changed."""
     running = request.app.state.setup_runner.running
-    return f"{newest.id if newest else 0}.{int(running)}"
+    now = cursor(session)
+    return f"{now.setup_id}.{int(running)}.{now.drafts}"
 
 
 def _render(
@@ -193,7 +196,7 @@ def _render(
             "running": runner.running,
             "failure": runner.failure,
             "can_run": deps.claude is not None,
-            "state": _state(request, newest),
+            "state": _state(request, session),
             "failed": failed,
             "card_failed": failed.change if failed else None,
             "drafts": (drafts := template_drafts.views(session, deps.holder)),
