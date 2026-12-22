@@ -364,11 +364,9 @@ class LeadEventIn(BaseModel):
         description="Your system's id for this event. Sending the same id again changes nothing "
         "and answers `duplicate: true`."
     )
-    event: str = Field(
-        pattern=r"^[a-z0-9][a-z0-9_]*$",
-        max_length=64,
+    event: ExternalId = Field(
         description="`payment_received`, `cancelled`, or one of your own events listed under "
-        "`events` in path.yaml.",
+        "`events` in path.yaml, spelled exactly as there.",
     )
     occurred_at: AwareDatetime = Field(description="When it happened, with a time zone.")
     data: dict[str, Any] | None = Field(

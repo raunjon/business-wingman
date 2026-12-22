@@ -708,7 +708,7 @@ def _lead_events(session: Session, lead_id: int, now: datetime, zone: ZoneInfo) 
     )
     return [
         {
-            "label": row.event.replace("_", " ").capitalize(),
+            "label": row.event.replace("_", " ").replace("-", " ").capitalize(),
             "when": f"{day_label(row.occurred_at, now, zone)}, "
             f"{row.occurred_at.astimezone(zone):%H:%M}",
             "iso": row.occurred_at.isoformat(),

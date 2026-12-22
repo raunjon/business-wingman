@@ -121,6 +121,26 @@ def test_a_lead_on_another_channel_is_not_found(world):
     assert post(world, event()).status_code == 404
 
 
+def test_any_event_name_the_path_accepts_can_be_sent(tmp_path, folder):
+    # path.yaml puts no pattern on its own events' names, so neither does the API.
+    path = yaml.safe_load((folder / "path.yaml").read_text())
+    path["events"] = ["Ticket-Issued", "x" * 120]
+    (folder / "path.yaml").write_text(yaml.safe_dump(path, sort_keys=False))
+    world = World(tmp_path, api_key=KEY, holder=KnowledgeHolder(folder))
+    try:
+        lead_id = lead_in(world)
+        assert post(world, event(1, event="Ticket-Issued")).status_code == 200
+        assert post(world, event(2, event="x" * 120)).status_code == 200
+        # Spelled exactly as in path.yaml.
+        assert (
+            post(world, event(3, event="ticket-issued")).json()["error"]["code"] == "unknown_event"
+        )
+        world.login()
+        assert "Ticket issued" in world.client.get(f"/leads/{lead_id}").text
+    finally:
+        world.engine.dispose()
+
+
 def test_an_event_the_path_does_not_know_is_422_unknown_event(world):
     lead_in(world)
 
@@ -200,7 +220,7 @@ def test_without_a_path_only_the_built_in_events_are_accepted(tmp_path, folder):
     [
         ({"external_event_id": ""}, "external_event_id"),
         ({"event": ""}, "event"),
-        ({"event": "Payment Received"}, "event"),
+        ({"event": " "}, "event"),
         ({"occurred_at": "2026-12-16T10:00:00"}, "occurred_at"),
         ({"data": ["not", "an", "object"]}, "data"),
         ({"data": {"note": "x" * 3000}}, "data"),
