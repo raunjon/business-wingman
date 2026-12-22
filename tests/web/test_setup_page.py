@@ -312,3 +312,43 @@ def test_path_card_lists_the_stages_in_order(tmp_path, folder):
     stages = [s["name"] for s in PROPOSAL["path"]["stages"]]
     positions = [html.index(f'<span class="step-name">{name}</span>') for name in stages]
     assert positions == sorted(positions)
+
+
+def test_approve_all_does_not_overwrite_a_path_edited_while_it_runs(tmp_path, folder):
+    w = make_world(tmp_path, folder)
+    pid = save_proposal(w, folder)
+    save = w.holder.save
+    edited = "# written by hand while the templates were being saved\n"
+
+    def save_then_edit_path(name, content, opened):
+        result = save(name, content, opened)
+        if name == "templates.yaml":
+            (folder / "path.yaml").write_text(edited)
+        return result
+
+    w.holder.save = save_then_edit_path
+    r = decide(w, pid, "approve")
+
+    assert r.status_code == 409
+    assert (folder / "path.yaml").read_text() == edited
+    assert purposes(folder)["event_welcome"] == "welcome"
+
+
+def test_a_decision_made_from_an_older_copy_keeps_the_others(tmp_path, folder):
+    from datetime import UTC, datetime
+
+    from wingman_leads.setup_agent import review
+
+    w = make_world(tmp_path, folder)
+    pid = save_proposal(w, folder)
+    now = datetime(2026, 12, 22, 11, 0, tzinfo=UTC)
+    with w.factory() as first:
+        stale = first.get(SetupProposal, pid)
+        assert stale.decisions is None
+        # Another tab decides meanwhile.
+        assert decide(w, pid, "reject", PAYMENT).status_code == 303
+        review.reject(first, stale, w.holder, [REMINDER], now)
+    with w.factory() as session:
+        decisions = session.get(SetupProposal, pid).decisions
+    assert decisions[PAYMENT]["state"] == "rejected"
+    assert decisions[REMINDER]["state"] == "rejected"

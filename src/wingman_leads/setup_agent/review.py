@@ -15,6 +15,7 @@ remembers the `file_version` it expects of each file (`seen`), as it was when th
 and then after each of its approvals. Out of date, nothing in it can be approved; run setup again.
 """
 
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -41,6 +42,11 @@ OUT_OF_DATE = (
 NOT_LATEST = "Only the latest proposal can be approved. Run setup again, or open the latest one."
 
 Key = tuple[str, str]  # (name, language)
+
+# Decisions are made one at a time, each on a fresh copy of its proposal: two tabs deciding at once
+# would otherwise each replace the decisions JSON with their own stale copy. Wingman is one process
+# (decision 77), so a lock is enough.
+_DECIDING = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -192,14 +198,27 @@ def out_of_date(row: SetupProposal, holder: KnowledgeHolder) -> bool:
 def approve(
     session: Session, row: SetupProposal, holder: KnowledgeHolder, ids: list[str], now: datetime
 ) -> Outcome:
-    """Save the open changes among `ids`: the template changes together, then the path."""
+    """Save the open changes among `ids`: the template changes together, then the path. Each
+    save is checked against the file version the proposal expects, so a file edited meanwhile
+    (even while this runs) is never overwritten."""
+    with _DECIDING:
+        session.refresh(row)
+        return _approve(session, row, holder, ids, now)
+
+
+def _approve(
+    session: Session, row: SetupProposal, holder: KnowledgeHolder, ids: list[str], now: datetime
+) -> Outcome:
     refused = _closed(session, row, holder)
     if refused:
         return refused
     wanted = [c for c in changes(row) if c.id in ids and c.state == OPEN]
     templates = [c for c in wanted if c.is_template]
     if templates:
-        content, opened = holder.read_file(TEMPLATES_FILE)
+        content, version = holder.read_file(TEMPLATES_FILE)
+        opened = expected(row)[TEMPLATES_FILE]
+        if version != opened:
+            return Outcome(ok=False, errors=[OUT_OF_DATE])
         proposed = {(t.name, t.language): t for t in _templates(row.files[TEMPLATES_FILE]["after"])}
         try:
             current = load_templates(content) if content is not None else []
@@ -212,7 +231,7 @@ def approve(
         _record(session, row, templates, APPROVED, now, {TEMPLATES_FILE: new}, result.version)
     path = next((c for c in wanted if not c.is_template), None)
     if path is not None:
-        _, opened = holder.read_file(PATH_FILE)
+        opened = expected(row)[PATH_FILE]
         new = row.files[PATH_FILE]["after"].encode("utf-8")
         result = holder.save(PATH_FILE, new, opened)
         if not result.ok:
@@ -224,12 +243,14 @@ def approve(
 def reject(
     session: Session, row: SetupProposal, holder: KnowledgeHolder, ids: list[str], now: datetime
 ) -> Outcome:
-    refused = _closed(session, row, holder)
-    if refused:
-        return refused
-    wanted = [c for c in changes(row) if c.id in ids and c.state == OPEN]
-    _record(session, row, wanted, REJECTED, now)
-    return Outcome(ok=True)
+    with _DECIDING:
+        session.refresh(row)
+        refused = _closed(session, row, holder)
+        if refused:
+            return refused
+        wanted = [c for c in changes(row) if c.id in ids and c.state == OPEN]
+        _record(session, row, wanted, REJECTED, now)
+        return Outcome(ok=True)
 
 
 def open_ids(row: SetupProposal) -> list[str]:
