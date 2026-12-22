@@ -106,10 +106,13 @@ async def save(request: Request, did: int) -> Response:
     deps = request.app.state.deps
     with deps.session_factory() as session:
         row = _row(session, did)
-        if row.state == draft_store.DISCARDED:
-            raise HTTPException(status_code=409, detail=draft_store.DISCARDED_ALREADY)
         existing = existing_names(read_folder(deps.holder.folder))
-        problems = draft_store.edited(session, row, draft, existing, deps.clock())
+        try:
+            problems = draft_store.edited(
+                session, row, draft, existing, deps.clock(), _revision(form.get("revision"))
+            )
+        except draft_store.Stale as exc:
+            return _edit(request, did, errors=[str(exc)], status_code=409)
     if problems:
         return _edit(request, did, saved=True)
     return RedirectResponse(f"/setup#draft-{did}", status_code=303)
@@ -126,6 +129,7 @@ def _regenerate(request: Request, did: int, note: str) -> Response:
         row = _row(session, did)
         if row.state == draft_store.DISCARDED:
             raise HTTPException(status_code=409, detail=draft_store.DISCARDED_ALREADY)
+        revision = row.revision
         files, body = _files(deps)
         run = draft_template(
             deps.claude,
@@ -136,17 +140,20 @@ def _regenerate(request: Request, did: int, note: str) -> Response:
             previous=row.draft,
             note=note or None,
         )
-        draft_store.regenerated(session, row, run, note, deps.clock())
+        try:
+            draft_store.regenerated(session, row, run, note, deps.clock(), revision)
+        except draft_store.Stale as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
     return RedirectResponse(f"/setup#draft-{did}", status_code=303)
 
 
 @router.post("/setup/drafts/{did}/approve")
-def approve(request: Request, did: int) -> Response:
+def approve(request: Request, did: int, revision: Annotated[str | None, Form()] = None) -> Response:
     deps = request.app.state.deps
     with deps.session_factory() as session:
         row = _row(session, did)
         existing = existing_names(read_folder(deps.holder.folder))
-        errors = draft_store.approve(session, row, existing, deps.clock())
+        errors = draft_store.approve(session, row, existing, deps.clock(), _revision(revision))
     if errors:
         return _edit(request, did, errors=errors, status_code=422)
     return RedirectResponse(f"/setup#draft-{did}", status_code=303)
@@ -171,6 +178,14 @@ def _files(deps):
     files = read_folder(deps.holder.folder)
     body, _problems = fetch_offerings(files, deps.settings)
     return files, body
+
+
+def _revision(value) -> int | None:
+    """The draft revision a form was made from, if it says."""
+    try:
+        return int(value) if value not in (None, "") else None
+    except ValueError:
+        return None
 
 
 def _row(session, did: int) -> TemplateDraft:

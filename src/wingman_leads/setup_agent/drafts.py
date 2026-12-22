@@ -186,8 +186,8 @@ def _buttons(draft: Draft) -> list[str]:
             url = b.url or ""
             if not url.startswith("https://") or len(url) > URL_LENGTH:
                 problems.append(f"{label}: the link must start with https:// (at most 2000)")
-            keys = placeholders(url)
-            if len(keys) > 1 or (keys and not url.rstrip().endswith("}}")):
+            found = list(PLACEHOLDER.finditer(url))
+            if len(found) > 1 or (found and found[0].end() != len(url)):
                 problems.append(f"{label}: a link can have one variable, at the end of the link")
         if b.type == "phone_number" and not PHONE.match(b.phone_number or ""):
             problems.append(

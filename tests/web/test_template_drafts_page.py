@@ -258,3 +258,50 @@ def test_an_open_setup_page_reloads_when_a_draft_changes_elsewhere(tmp_path, fol
     w.client.post("/setup/drafts", data={"purpose": "thank_you"})
 
     assert w.client.get(f"/setup/live?s={state}").headers.get("HX-Refresh") == "true"
+
+
+def test_drafts_stay_on_the_page_when_the_latest_run_failed(tmp_path, folder):
+    w = make_world(tmp_path, folder, drafted(GOOD))
+    w.client.post("/setup/drafts", data={"purpose": "thank_you"})
+    save_proposal(w, folder, error="refusal: cyber")
+
+    html = page(w)
+
+    assert "No proposal" in html
+    assert "event_thank_you" in html and "Regenerate" in html
+
+
+def test_a_regeneration_overtaken_by_another_change_is_not_saved(tmp_path, folder):
+    def discard_meanwhile(**kwargs):
+        with w.factory() as session:
+            row = session.get(TemplateDraft, 1)
+            row.state, row.revision = "discarded", row.revision + 1
+            session.commit()
+        return response(tool_use("record_draft", SHORTER, "t9"))
+
+    client = drafted(GOOD)
+    w = make_world(tmp_path, folder, client)
+    w.client.post("/setup/drafts", data={"purpose": "thank_you"})
+    client.beta.messages.create = discard_meanwhile
+
+    r = w.client.post("/setup/drafts/1/regenerate", data={"note": "shorter"})
+
+    assert r.status_code == 409
+    saved = row(w)
+    assert saved.state == "discarded"
+    assert saved.draft == GOOD
+    assert len(saved.history) == 1
+
+
+def test_an_edit_from_an_older_copy_is_not_saved(tmp_path, folder):
+    w = make_world(tmp_path, folder, drafted(GOOD, SHORTER))
+    w.client.post("/setup/drafts", data={"purpose": "thank_you"})
+    edit = page(w, "/setup/drafts/1")
+    revision = edit.split('name="revision" value="')[1].split('"')[0]
+    w.client.post("/setup/drafts/1/regenerate", data={"note": "shorter"})
+
+    r = w.client.post("/setup/drafts/1", data=form(GOOD, footer="Old tab", revision=revision))
+
+    assert r.status_code == 409
+    assert "changed since you opened it" in unescape(r.text)
+    assert row(w).draft == SHORTER

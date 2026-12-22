@@ -180,3 +180,11 @@ def test_meta_payload_has_each_component_with_examples():
         "url": "https://tickets.example.com/{{1}}",
         "example": ["https://tickets.example.com/AB12"],
     }
+
+
+def test_a_url_with_the_same_variable_twice_is_refused():
+    twice = draft(
+        buttons=[button("url", "View ticket", url="https://t.example.com/{{1}}/view/{{1}}")],
+        variables=[*draft().model_dump()["variables"], var("button 1", "1", "AB12", "given")],
+    )
+    assert any("end of the link" in p for p in check_draft(twice))

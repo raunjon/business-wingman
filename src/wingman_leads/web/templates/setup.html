@@ -144,6 +144,14 @@
 {% endif %}
 {% endif %}
 
+{# Drafts outlive a run that ended without a proposal: they are shown here then. #}
+{% if drafts and (not row or row.error) %}
+<section class="setup-drafts" aria-labelledby="drafts-title-2">
+  <h2 id="drafts-title-2" class="section-title">Template drafts</h2>
+  {% for d in drafts %}{% include "_template_draft_card.html" %}{% endfor %}
+</section>
+{% endif %}
+
 {% if older and (not row or row.error) %}
 <aside class="setup-older" aria-labelledby="older-title-2">
   <h2 id="older-title-2" class="section-title">Earlier proposals</h2>

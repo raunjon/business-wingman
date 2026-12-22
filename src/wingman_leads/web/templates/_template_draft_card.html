@@ -42,6 +42,6 @@
   <div class="setup-actions">
     <form method="post" action="/setup/drafts/{{ d.row.id }}/discard"><button type="submit" class="button button-quiet">Throw away</button></form>
     <a class="button button-quiet" href="/setup/drafts/{{ d.row.id }}">Edit</a>
-    {% if not d.ready %}<form method="post" action="/setup/drafts/{{ d.row.id }}/approve"><button type="submit" class="button"{% if not d.can_approve %} disabled title="Fix the problems first"{% endif %}>Approve</button></form>{% endif %}
+    {% if not d.ready %}<form method="post" action="/setup/drafts/{{ d.row.id }}/approve"><input type="hidden" name="revision" value="{{ d.row.revision }}"><button type="submit" class="button"{% if not d.can_approve %} disabled title="Fix the problems first"{% endif %}>Approve</button></form>{% endif %}
   </div>
 </section>

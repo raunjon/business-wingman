@@ -8,6 +8,7 @@ are not changed again, except that an edit or regeneration of an approved one ma
 again.
 """
 
+import threading
 from datetime import datetime
 
 from sqlalchemy import select
@@ -20,6 +21,25 @@ from wingman_leads.setup_agent.drafts import Draft, check_draft
 DRAFT, APPROVED, DISCARDED = "draft", "approved", "discarded"
 HAS_PROBLEMS = "Fix the problems listed on the draft before approving it."
 DISCARDED_ALREADY = "This draft was thrown away."
+CHANGED = (
+    "This draft changed since you opened it (in another tab, or by a regeneration). "
+    "Look at it again and redo your change."
+)
+# Changes are made one at a time, each on a fresh copy of the row checked against the revision
+# the owner saw, so a slow regeneration or an old tab can't overwrite what happened meanwhile.
+_CHANGING = threading.Lock()
+
+
+class Stale(Exception):
+    """The draft is not as the owner (or the regeneration) last saw it."""
+
+
+def _check(session: Session, row: TemplateDraft, revision: int | None) -> None:
+    session.refresh(row)
+    if row.state == DISCARDED:
+        raise Stale(DISCARDED_ALREADY)
+    if revision is not None and row.revision != revision:
+        raise Stale(CHANGED)
 
 
 def current(session: Session) -> list[TemplateDraft]:
@@ -52,6 +72,20 @@ def start(session: Session, run: DraftRun, now: datetime) -> TemplateDraft:
 
 
 def regenerated(
+    session: Session,
+    row: TemplateDraft,
+    run: DraftRun,
+    note: str | None,
+    now: datetime,
+    revision: int | None = None,
+) -> None:
+    """Keep a new agent version; raises `Stale` if the draft changed since `revision`."""
+    with _CHANGING:
+        _check(session, row, revision)
+        _regenerated(session, row, run, note, now)
+
+
+def _regenerated(
     session: Session, row: TemplateDraft, run: DraftRun, note: str | None, now: datetime
 ) -> None:
     row.note = note or None
@@ -61,9 +95,23 @@ def regenerated(
 
 
 def edited(
+    session: Session,
+    row: TemplateDraft,
+    draft: Draft,
+    existing: list[str],
+    now: datetime,
+    revision: int | None = None,
+) -> list[str]:
+    """Save the owner's version; its problems against Meta's rules (it is saved either way).
+    Raises `Stale` if the draft changed since `revision`."""
+    with _CHANGING:
+        _check(session, row, revision)
+        return _edited(session, row, draft, existing, now)
+
+
+def _edited(
     session: Session, row: TemplateDraft, draft: Draft, existing: list[str], now: datetime
 ) -> list[str]:
-    """Save the owner's version; its problems against Meta's rules (it is saved either way)."""
     problems = check_draft(draft, existing)
     data = draft.model_dump()
     row.history = [
@@ -77,10 +125,24 @@ def edited(
     return problems
 
 
-def approve(session: Session, row: TemplateDraft, existing: list[str], now: datetime) -> list[str]:
-    """Mark it ready to submit, if it passes Meta's rules now; otherwise the reasons."""
-    if row.state == DISCARDED:
-        return [DISCARDED_ALREADY]
+def approve(
+    session: Session,
+    row: TemplateDraft,
+    existing: list[str],
+    now: datetime,
+    revision: int | None = None,
+) -> list[str]:
+    """Mark it ready to submit, if it is the version the owner saw and passes Meta's rules now;
+    otherwise the reasons."""
+    with _CHANGING:
+        try:
+            _check(session, row, revision)
+        except Stale as exc:
+            return [str(exc)]
+        return _approve(session, row, existing, now)
+
+
+def _approve(session: Session, row: TemplateDraft, existing: list[str], now: datetime) -> list[str]:
     if row.draft is None:
         return [HAS_PROBLEMS]
     problems = check_draft(Draft.model_validate(row.draft), existing)
@@ -95,9 +157,11 @@ def approve(session: Session, row: TemplateDraft, existing: list[str], now: date
 
 
 def discard(session: Session, row: TemplateDraft, now: datetime) -> None:
-    row.state = DISCARDED
-    _changed(row, now)
-    session.commit()
+    with _CHANGING:
+        session.refresh(row)
+        row.state = DISCARDED
+        _changed(row, now)
+        session.commit()
 
 
 def _agent_version(row: TemplateDraft, run: DraftRun, note: str | None, now: datetime) -> None:
