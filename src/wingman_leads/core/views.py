@@ -108,6 +108,8 @@ class ChatFilter:
     offering: OfferingChoice | None = None
     # Only leads at one of these stages of the path (BW-78), e.g. its human stages to call.
     stages: frozenset[str] | None = None
+    # Leave out leads closed as lost (BW-80): the call list does.
+    open_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -365,6 +367,8 @@ class _ChatParts:
             query = query.where(offering_leads(filters.offering))
         if filters.stages is not None:
             query = query.where(Lead.stage.in_(sorted(filters.stages)))
+        if filters.open_only:
+            query = query.where(Lead.lost_at.is_(None))
         if filters.q:
             q = filters.q.strip()
             in_messages = select(Message.lead_id).where(_finds(Message.body, q))

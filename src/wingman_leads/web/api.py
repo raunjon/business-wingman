@@ -6,7 +6,7 @@ chat) with `POST /api/messages/outbound`. Leads passed in this way live on the `
 Drafts waiting for a person can be listed and decided under `/api/drafts` (web/approvals.py).
 Leads are listed, the warmest first, with `GET /api/leads` (web/leads_api.py).
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
-is passed in with `POST /api/leads/events`.
+is passed in with `POST /api/leads/events`, and how a call went with `POST /api/leads/outcomes`.
 The OpenAPI document is at `/api/openapi.json`.
 
 Every `/api/` route needs `Authorization: Bearer <WINGMAN_API_KEY>`, checked in constant time
@@ -45,10 +45,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from wingman_leads.core import lead_offerings
+from wingman_leads.core import lead_offerings, outcomes
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
-from wingman_leads.db.models import Lead, LeadEvent, Message
+from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message
 from wingman_leads.knowledge.models import SYSTEM_EVENTS
 
 log = logging.getLogger(__name__)
@@ -494,6 +494,114 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
     return result
 
 
+class LeadOutcomeIn(BaseModel):
+    """How a step a person does (a call) went, recorded in your system."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    external_lead_id: ExternalId = Field(
+        description="The lead's id in your system: the same id used for their messages."
+    )
+    external_outcome_id: ExternalId = Field(
+        description="Your system's id for this outcome. Sending the same id again changes "
+        "nothing and answers `duplicate: true`."
+    )
+    outcome: Literal["converted", "maybe", "not_interested", "no_answer"] = Field(
+        description="`converted` moves the lead on along path.yaml (as `outcome_positive`); "
+        "`not_interested` closes it as lost; `maybe` and `no_answer` keep it where it is."
+    )
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = Field(
+        "", description="Why, in a few words."
+    )
+
+
+class OutcomeStored(BaseModel):
+    lead_id: int = Field(description="Wingman's id for the lead.")
+    outcome_id: int = Field(description="Wingman's id for the outcome.")
+    duplicate: bool = Field(description="True when this outcome id was already stored.")
+    stage: str | None = Field(description="The lead's stage after it.")
+
+
+@router.post(
+    "/leads/outcomes",
+    response_model=OutcomeStored,
+    responses={
+        **_ERRORS,
+        404: {
+            "model": ErrorBody,
+            "description": "`lead_not_found`: Wingman never heard from this lead. Safe to ignore.",
+        },
+        409: {"model": ErrorBody, "description": "The outcome id is already used differently."},
+    },
+    summary="Record how a call went",
+    description="Records the outcome on the lead, as Converted / Maybe / Not interested / No "
+    "answer on the Desk's brief does, and sends `lead.outcome_recorded`.",
+)
+def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        lead = session.scalar(
+            select(Lead)
+            .where(Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id)
+            .with_for_update()
+        )
+        if lead is None:
+            raise ApiError(
+                404,
+                "lead_not_found",
+                "Wingman has no lead with this external_lead_id: it never had a message from "
+                "them. Safe to ignore.",
+            )
+        stored = _stored_outcome(session, body.external_outcome_id)
+        duplicate = stored is not None
+        if stored is None:
+            try:
+                stored = outcomes.record(
+                    session,
+                    lead,
+                    body.outcome,
+                    body.reason,
+                    "api",
+                    deps.holder.current,
+                    deps.clock(),
+                    external_id=body.external_outcome_id,
+                )
+                session.commit()
+            except IntegrityError:
+                # A concurrent request stored this id first.
+                session.rollback()
+                stored = _stored_outcome(session, body.external_outcome_id)
+                duplicate = True
+                if stored is None:
+                    log.error("API: storing an outcome failed (IntegrityError)")
+                    raise ApiError(
+                        500, "storage_failed", "Wingman couldn't store this outcome. Try again."
+                    ) from None
+            except Exception as error:
+                session.rollback()
+                log.error("API: storing an outcome failed (%s)", type(error).__name__)
+                raise ApiError(
+                    500, "storage_failed", "Wingman couldn't store this outcome. Try again."
+                ) from None
+        if stored.lead_id != lead.id or stored.outcome != body.outcome:
+            raise ApiError(
+                409,
+                "outcome_id_conflict",
+                "This external_outcome_id is already stored for another lead or another "
+                "outcome. Each outcome needs its own id.",
+            )
+        session.refresh(lead)
+        result = OutcomeStored(
+            lead_id=lead.id, outcome_id=stored.id, duplicate=duplicate, stage=lead.stage
+        )
+    log.info("API: outcome '%s' (duplicate: %s)", body.outcome, duplicate)
+    return result
+
+
+def _stored_outcome(session: Session, external_id: str) -> LeadOutcome | None:
+    return session.scalar(select(LeadOutcome).where(LeadOutcome.external_id == external_id))
+
+
 def _stored_event(session: Session, external_id: str) -> LeadEvent | None:
     return session.scalar(select(LeadEvent).where(LeadEvent.external_id == external_id))
 
@@ -728,6 +836,13 @@ _EVENT_TYPES = {
         "The lead entered a stage of path.yaml. `data.stage`: `id`, `reason` (what moved it), "
         "`entered_at` (when that happened); `previous`: `id`, or null for its first stage. A "
         "lead that skips stages gets one event per stage it enters."
+    ),
+    "lead.outcome_recorded": (
+        "How a step a person does went (a call), recorded on the Desk or with "
+        "`POST /api/leads/outcomes`. `data.outcome`: `outcome` (converted, maybe, not_interested "
+        "or no_answer), `reason`, `stage` (the lead's stage then), `source` (desk or api), "
+        "`external_id` and `recorded_at`. Converted moves the lead on (a `lead.stage_changed` "
+        "follows when path.yaml has a stage for it); not_interested closes it as lost."
     ),
     "draft.decided": (
         "A draft left the waiting list: sent, sent_edited, auto_sent, replied_by_owner, "

@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}Brief: {{ lead.name }} · Wingman{% endblock %}
+{% block content %}
+{# The hand-off brief (BW-80): read it before the call, record how it went after. Phone first:
+   one column, the opening line and the outcome within a thumb's reach. #}
+<article class="brief">
+  <p class="small"><a href="/leads/{{ lead.id }}">← The chat</a> · <a href="/leads?call=1">To call</a></p>
+  <header class="brief-head">
+    <h1>{{ lead.name }}</h1>
+    {% if lead.phone %}<a class="button brief-call" href="tel:+{{ lead.phone | replace('+', '') }}">Call {{ lead.phone }}</a>{% endif %}
+    <p class="muted small">
+      {%- if stage %}{{ stage.name }}{% if stage.removed %} (no longer in the path){% endif %}{% endif %}
+      {%- if offering %} · {{ offering }}{% endif %}
+      {%- if lead.lost %} · <strong>Closed as lost</strong>{% endif -%}
+    </p>
+  </header>
+
+  <section class="brief-part" id="opening">
+    <h2>Opening line <span class="muted small">(a suggestion)</span></h2>
+    {% if opening.line %}
+    <blockquote class="brief-suggestion">{{ opening.line }}</blockquote>
+    {% if opening.stale %}<p class="muted small">The conversation has moved on since this was written.</p>{% endif %}
+    {% else %}
+    <p class="muted small">Wingman can suggest a first line for the call, from the conversation.</p>
+    {% endif %}
+    {% if not opening.line or opening.stale %}
+    <form method="post" action="/leads/{{ lead.id }}/brief/opening">
+      <button type="submit" class="button button-quiet button-small">{{ "Suggest again" if opening.line else "Suggest an opening line" }}</button>
+    </form>
+    {% endif %}
+  </section>
+
+  {% if interest %}
+  <section class="brief-part">
+    <h2>Interest <span class="badge interest-{{ interest.level }}">{{ interest.label }}</span></h2>
+    {% if interest.reasons %}<ul class="small">{% for r in interest.reasons %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if facts %}
+  <section class="brief-part">
+    <h2>What they've been told</h2>
+    <p class="small"><span class="muted">Has seen:</span> {{ facts.seen | join(", ") if facts.seen else "nothing yet" }}</p>
+    {% if facts.missing %}<p class="small"><span class="muted">Still to tell{% if facts.next %} before {{ facts.next }}{% endif %}:</span> {{ facts.missing | join(", ") }}</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if objections %}
+  <section class="brief-part">
+    <h2>Objections, in their words</h2>
+    <ul class="brief-quotes">
+      {% for o in objections %}<li>{% if o.kind %}<span class="muted small">{{ o.kind }}:</span> {% endif %}<q>{{ o.quote }}</q></li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if asked %}
+  <section class="brief-part">
+    <h2>What they asked</h2>
+    <ul class="brief-quotes">
+      {% for s in asked %}<li><span class="muted small">{{ s.label }}:</span> <q>{{ s.quote }}</q></li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="brief-part">
+    <h2>In their own words</h2>
+    {% if their_words %}
+    <ol class="brief-quotes">{% for m in their_words %}<li><q>{{ m }}</q></li>{% endfor %}</ol>
+    {% else %}<p class="muted small">No text messages from them.</p>{% endif %}
+  </section>
+
+  {% if told %}
+  <section class="brief-part">
+    <h2>What was sent</h2>
+    <ol class="brief-sent small">{% for m in told %}<li>{{ m.text }}{% if not m.delivered %} <span class="muted">(not delivered)</span>{% endif %}</li>{% endfor %}</ol>
+  </section>
+  {% endif %}
+
+  <section class="brief-part" id="notes">
+    <h2>Notes</h2>
+    <form method="post" action="/leads/{{ lead.id }}/brief/notes" class="brief-form">
+      <label for="brief-notes" class="visually-hidden">Your notes on {{ lead.name }}</label>
+      <textarea id="brief-notes" name="notes" rows="4" maxlength="5000" placeholder="Anything to remember for the call">{{ notes }}</textarea>
+      <button type="submit" class="button button-quiet button-small">Save notes</button>
+      {% if saved == "notes" %}<span class="muted small" role="status">Saved.</span>{% endif %}
+    </form>
+  </section>
+
+  <section class="brief-part" id="outcome">
+    <h2>How did it go?</h2>
+    {% if saved == "outcome" %}<p class="small brief-saved" role="status">Outcome recorded.</p>{% endif %}
+    <form method="post" action="/leads/{{ lead.id }}/outcome" class="brief-form">
+      <fieldset class="brief-choices">
+        <legend class="visually-hidden">Outcome</legend>
+        {% for value, label in choices.items() %}
+        <label class="brief-choice"><input type="radio" name="outcome" value="{{ value }}" required> {{ label }}</label>
+        {% endfor %}
+      </fieldset>
+      <label for="brief-reason" class="small muted">Why, in a few words</label>
+      <input id="brief-reason" name="reason" type="text" maxlength="1000">
+      <button type="submit" class="button">Record outcome</button>
+    </form>
+    {% if outcomes %}
+    <ol class="brief-history small">
+      {% for o in outcomes %}<li><strong>{{ o.label }}</strong>{% if o.reason %}: {{ o.reason }}{% endif %} <span class="muted">· {{ o.at }}{% if o.source %}, from {{ o.source }}{% endif %}</span></li>{% endfor %}
+    </ol>
+    {% endif %}
+  </section>
+</article>
+{% endblock %}

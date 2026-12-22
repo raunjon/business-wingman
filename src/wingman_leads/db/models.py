@@ -30,6 +30,10 @@ EventStatus = Literal["pending", "delivered", "dead"]
 DeliveryStatus = Literal["sent", "delivered", "read", "failed"]
 # How interested a lead looks (BW-76); the same levels as rules.yaml.
 InterestLevel = Literal["warm", "cool", "cold"]
+# How a call or other step a person does went (BW-80).
+Outcome = Literal["converted", "maybe", "not_interested", "no_answer"]
+# Where an outcome was recorded: on the Desk, or through the messaging API.
+OutcomeSource = Literal["desk", "api"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
@@ -78,6 +82,9 @@ class Lead(Base):
     stage_entered_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     stage_reason: Mapped[str | None] = mapped_column(Text)
     stage_due: Mapped[bool | None] = mapped_column(default=False, index=True)
+    # When the lead was closed as lost: an outcome of not interested (BW-80). Cleared when a later
+    # outcome is anything else.
+    lost_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"
@@ -318,6 +325,41 @@ class LeadStage(Base):
     # When what moved it happened (an event's occurred_at); `created_at` is when it was worked out.
     entered_at: Mapped[datetime] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class LeadOutcome(Base):
+    """How a step a person does went (BW-80): a call converted the lead, maybe, not interested
+    or no answer, with the owner's reason. Converted also stores an `outcome_positive` lead event,
+    which moves the lead on along the path; not interested closes the lead as lost."""
+
+    __tablename__ = "lead_outcomes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    outcome: Mapped[Outcome] = mapped_column(_choice(Outcome, "outcome"))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    # The lead's stage when it was recorded.
+    stage: Mapped[str | None] = mapped_column(String(64))
+    source: Mapped[OutcomeSource] = mapped_column(_choice(OutcomeSource, "outcome_source"))
+    # The business's system's id for it (API), stored once; None from the Desk.
+    external_id: Mapped[str | None] = mapped_column(String(255), unique=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class LeadBrief(Base):
+    """The owner's notes on a lead and the suggested opening line for a call (BW-80), one row a
+    lead. The opening line is the only model-written part of the brief; it was written for the
+    conversation up to `opening_message_id`, and is offered again once a newer message arrives."""
+
+    __tablename__ = "lead_briefs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), unique=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    notes_updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    opening_line: Mapped[str | None] = mapped_column(Text)
+    opening_message_id: Mapped[int | None]
+    opening_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class LeadEvent(Base):

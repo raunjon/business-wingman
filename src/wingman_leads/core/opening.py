@@ -1,0 +1,163 @@
+"""The suggested opening line for a call (BW-80): the only model-written part of the brief.
+
+Written only when the owner asks, kept with the newest message it was written for
+(`LeadBrief.opening_message_id`), and written again when asked after the conversation moved on.
+Never sent to the lead: the owner reads it before calling.
+"""
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Protocol
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from wingman_leads.assistant.models import DraftingChoice, supported_model
+from wingman_leads.db.models import LeadBrief, Message
+from wingman_leads.knowledge.models import Knowledge, Offering
+
+log = logging.getLogger(__name__)
+
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# The conversation the line is written from: the newest messages, oldest first.
+HISTORY = 30
+MAX_LINE = 400
+
+
+@dataclass(frozen=True)
+class Turn:
+    who: str  # "lead" or "business"
+    text: str
+
+
+class OpeningWriter(Protocol):
+    def write(
+        self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
+    ) -> str | None:
+        """One or two sentences to open the call with, or None when it can't be written."""
+
+
+@dataclass(frozen=True)
+class Opening:
+    line: str | None
+    # The conversation has a newer message than the one the line was written for.
+    stale: bool
+    at: datetime | None
+
+
+def current(session: Session, lead_id: int) -> Opening:
+    """The cached line, and whether the conversation moved on since."""
+    brief = session.scalar(select(LeadBrief).where(LeadBrief.lead_id == lead_id))
+    if brief is None or brief.opening_line is None:
+        return Opening(None, False, None)
+    stale = brief.opening_message_id != _newest(session, lead_id)
+    return Opening(brief.opening_line, stale, brief.opening_at)
+
+
+def suggest(
+    session: Session,
+    lead_id: int,
+    name: str | None,
+    offering: Offering | None,
+    k: Knowledge,
+    writer: OpeningWriter,
+    now: datetime,
+) -> Opening:
+    """The cached line when it is still for the newest message; otherwise a new one, stored.
+    The caller commits."""
+    newest = _newest(session, lead_id)
+    brief = brief_row(session, lead_id)
+    if brief.opening_line is not None and brief.opening_message_id == newest:
+        return Opening(brief.opening_line, False, brief.opening_at)
+    line = writer.write(k, name, offering, _turns(session, lead_id))
+    if line:
+        brief.opening_line = line.strip()[:MAX_LINE]
+        brief.opening_message_id = newest
+        brief.opening_at = now
+    return current(session, lead_id)
+
+
+def brief_row(session: Session, lead_id: int) -> LeadBrief:
+    """The lead's brief row, made when first needed."""
+    brief = session.scalar(select(LeadBrief).where(LeadBrief.lead_id == lead_id))
+    if brief is None:
+        brief = LeadBrief(lead_id=lead_id, notes="")
+        session.add(brief)
+        session.flush()
+    return brief
+
+
+def _newest(session: Session, lead_id: int) -> int | None:
+    return session.scalar(select(func.max(Message.id)).where(Message.lead_id == lead_id))
+
+
+def _turns(session: Session, lead_id: int) -> list[Turn]:
+    rows = session.scalars(
+        select(Message)
+        .where(Message.lead_id == lead_id, Message.body.is_not(None))
+        .order_by(Message.id.desc())
+        .limit(HISTORY)
+    ).all()
+    return [
+        Turn("lead" if m.direction == "in" else "business", m.body or "") for m in reversed(rows)
+    ]
+
+
+SYSTEM = """You help the owner of {business} get ready to phone a lead who wrote to them on \
+WhatsApp. Write the first thing the owner could say when the lead picks up: one or two short, \
+warm, natural spoken sentences that greet them by name if known, say who is calling, and pick up \
+from what the lead last asked or said. Use only what the conversation says. Don't invent facts, \
+prices, dates or promises, and don't sell. Answer with the line only, no quotes or labels."""
+
+
+class ClaudeOpener:
+    """Writes the line with the drafting model chosen on the Settings page, at low effort."""
+
+    def __init__(self, client: Any, choose) -> None:
+        self._client = client
+        self._choose = choose
+
+    def write(
+        self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
+    ) -> str | None:
+        choice: DraftingChoice = self._choose()
+        lines = [f"Lead's name: {name or 'unknown'}"]
+        if offering is not None:
+            lines.append(f"They are asking about: {offering.name}")
+        lines += ["", "Conversation, oldest first:"]
+        lines += [f"[{t.who}] {t.text}" for t in turns]
+        request: dict[str, Any] = {
+            "model": choice.model,
+            "max_tokens": 2000,
+            "system": SYSTEM.format(business=k.settings.name),
+            "messages": [{"role": "user", "content": "\n".join(lines)}],
+            "output_config": {"effort": "low"},
+        }
+        model = supported_model(choice.model)
+        if model is None or model.server_fallback:
+            request["betas"] = [FALLBACK_BETA]
+            request["fallbacks"] = "default"
+        try:
+            response = self._client.beta.messages.create(**request)
+        except Exception as error:
+            log.warning("opening line failed (%s)", type(error).__name__)
+            return None
+        if response.stop_reason == "refusal":
+            return None
+        text = next((b.text for b in response.content if b.type == "text"), "").strip()
+        return text.strip('"“” ') or None
+
+
+class FakeOpener:
+    """For DRAFTER=fake and tests: a fixed line from the name and offering; keeps each call."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[Turn]] = []
+
+    def write(
+        self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
+    ) -> str | None:
+        self.calls.append(turns)
+        about = f" about {offering.name}" if offering else ""
+        return f"Hi {name or 'there'}, it's {k.settings.name} calling{about}."

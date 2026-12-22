@@ -35,6 +35,7 @@ from wingman_leads.core.changes import ChangeFeed
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.event_sender import EventSender, EventThread
 from wingman_leads.core.messaging import MessagingCore
+from wingman_leads.core.opening import ClaudeOpener, FakeOpener, OpeningWriter
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft
@@ -48,6 +49,7 @@ from wingman_leads.settings import Settings
 from wingman_leads.web import (
     api,
     auth,
+    brief_page,
     dashboard,
     events,
     knowledge_page,
@@ -84,6 +86,8 @@ class AppDeps:
     templates_source: TemplateSource | None = None
     # The Claude client the Setup page's runs use (BW-68); None when drafting is faked.
     claude: Any = None
+    # Writes the brief's suggested opening line (BW-80).
+    opener: OpeningWriter = field(default_factory=FakeOpener)
 
 
 def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> AppDeps:
@@ -96,12 +100,16 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
     client = None
     if settings.drafter == "fake":
         drafter: Drafter = FakeDrafter([])
+        opener = FakeOpener()
     else:
         key = settings.anthropic_api_key
         client = (
             anthropic.Anthropic(api_key=key.get_secret_value()) if key else anthropic.Anthropic()
         )
         drafter = ClaudeDrafter(client, lambda: _stored_choice(session_factory, settings))
+        opener: OpeningWriter = ClaudeOpener(
+            client, lambda: _stored_choice(session_factory, settings)
+        )
     if settings.ntfy_url and settings.ntfy_topic:
         notifier: Notifier = NtfyNotifier(settings.ntfy_url, settings.ntfy_topic, httpx.Client())
     else:
@@ -116,6 +124,7 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         notifier=notifier,
         templates_source=make_templates_source(settings),
         claude=client,
+        opener=opener,
     )
 
 
@@ -247,6 +256,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(dashboard.router)
     app.include_router(events.router)
     app.include_router(leads_page.router)
+    app.include_router(brief_page.router)
     app.include_router(overview_page.router)
     app.include_router(settings_page.router)
     app.include_router(knowledge_page.router)
