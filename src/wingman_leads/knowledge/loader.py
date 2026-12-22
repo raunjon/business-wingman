@@ -19,10 +19,11 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from wingman_leads.knowledge.check import TEMPLATES_FILE
+from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE
 from wingman_leads.knowledge.models import (
     BusinessSettings,
     Category,
+    ConversionPath,
     Faq,
     Knowledge,
     KnowledgeError,
@@ -39,9 +40,11 @@ FILES = (
     "policies.md",
     "categories.yaml",
     "templates.yaml",
+    "path.yaml",
 )
-# Files a folder may leave out: a business that sends no templates has no templates.yaml.
-OPTIONAL_FILES = frozenset({"templates.yaml"})
+# Files a folder may leave out: a business that sends no templates has no templates.yaml, and
+# one with no conversion path yet has no path.yaml.
+OPTIONAL_FILES = frozenset({"templates.yaml", "path.yaml"})
 OFFERINGS_FILE = "offerings.yaml"
 # How problems with offerings fetched from `offerings_url` are labelled.
 OFFERINGS_API = "offerings API"
@@ -138,6 +141,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
     policies = _load_sections("policies.md", raw, errors)
     categories = _load_list("categories.yaml", Category, raw, errors)
     templates = _load_list(TEMPLATES_FILE, Template, raw, errors)
+    path = _load_path(raw, errors)
 
     if errors:
         raise KnowledgeError(errors)
@@ -155,6 +159,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
         policies=policies,
         categories=categories,
         templates=templates,
+        path=path,
         version=_version(raw, offerings_digest),
     )
 
@@ -253,6 +258,23 @@ def _load_settings(raw: dict[str, bytes], errors: list[str]) -> BusinessSettings
         return BusinessSettings.model_validate(data)
     except ValidationError as exc:
         errors.extend(_describe(name, "", exc))
+        return None
+
+
+def _load_path(raw: dict[str, bytes], errors: list[str]) -> ConversionPath | None:
+    ok, data = _parse_yaml(PATH_FILE, raw, errors)
+    if not ok:
+        return None
+    if not isinstance(data, dict):
+        errors.append(
+            f"{PATH_FILE}: should be a set of 'field: value' lines "
+            "(ending, confirmation_template, stages, ...)"
+        )
+        return None
+    try:
+        return ConversionPath.model_validate(data)
+    except ValidationError as exc:
+        errors.extend(_describe(PATH_FILE, "", exc))
         return None
 
 

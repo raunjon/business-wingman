@@ -79,6 +79,7 @@ def test_lists_each_template_with_its_status_category_purpose_and_text(tmp_path,
 
 def test_without_a_templates_file_it_says_how_to_get_one(tmp_path, folder):
     (folder / "templates.yaml").unlink()
+    (folder / "path.yaml").unlink()
 
     html = page(make_world(tmp_path, folder, FakeSource()))
 

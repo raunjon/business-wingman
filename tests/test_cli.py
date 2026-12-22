@@ -57,6 +57,22 @@ def test_check_fails_on_check_problem(tmp_path: Path):
     assert "other" in result.output and "reserved" in result.output
 
 
+def test_check_passes_with_a_note_when_the_path_sends_a_template_that_isnt_approved(
+    tmp_path: Path,
+):
+    folder = tmp_path / "eventco"
+    shutil.copytree(EXAMPLES / "eventco", folder)
+    text = (folder / "templates.yaml").read_text()
+    (folder / "templates.yaml").write_text(text.replace("status: approved", "status: paused", 1))
+
+    result = CliRunner().invoke(app, ["check", str(folder)])
+
+    assert result.exit_code == 0
+    lines = result.output.strip().splitlines()
+    assert lines[0].startswith("OK ")
+    assert lines[1].startswith("Note: path.yaml: stage 'welcome' sends template 'event_welcome'")
+
+
 def test_check_fails_on_load_problems(tmp_path: Path):
     folder = tmp_path / "eventco"
     shutil.copytree(EXAMPLES / "eventco", folder)

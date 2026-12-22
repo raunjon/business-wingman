@@ -28,13 +28,14 @@ from fastapi.responses import RedirectResponse, Response
 
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.knowledge import forms
+from wingman_leads.knowledge.check import path_notices
 from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
     CHANGED_SINCE_OPENED,
     ReloadResult,
 )
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE
-from wingman_leads.knowledge.models import Knowledge, Offering
+from wingman_leads.knowledge.models import Knowledge, Offering, Stage
 from wingman_leads.knowledge.templates_refresh import RefreshOutcome, refresh_holder
 from wingman_leads.knowledge.versions import KEEP, SavedVersion, VersionLog, as_text
 from wingman_leads.web.auth import require_login
@@ -222,8 +223,49 @@ def knowledge_page(request: Request) -> Response:
             "offerings": [(f"offering:{o.id}", o, _when(o, zone)) for o in k.offerings],
             "faqs": [(f"faq:{f.id}", f) for f in k.faqs],
             "policies": [(f"policy:{s.id}", s) for s in k.policies],
+            "path_steps": _path_steps(k),
+            "path_notices": path_notices(k),
+            "ad_offerings": {o.id: o.name for o in k.offerings},
         },
     )
+
+
+_EVENT_WORDS = {
+    "first_message": "the lead's first message",
+    "payment_received": "payment received",
+    "cancelled": "cancelled",
+}
+
+
+@dataclass(frozen=True)
+class PathStep:
+    stage: Stage
+    starts: str
+    facts: str
+
+
+def _path_steps(k: Knowledge) -> list[PathStep]:
+    """path.yaml's stages as the owner reads them: when each starts and what the lead must know."""
+    if k.path is None:
+        return []
+    steps = []
+    for index, stage in enumerate(k.path.stages):
+        before = k.path.stages[index - 1].name if index else "the previous step"
+        event = stage.when.event
+        if event is None:
+            signals = ", ".join(s.replace("_", " ") for s in stage.when.signals)
+            starts = f"the lead shows: {signals}"
+        elif event == "template_sent":
+            starts = f"{before}'s template is sent"
+        elif event == "outcome_positive":
+            starts = f"{before} went well"
+        else:
+            starts = _EVENT_WORDS.get(event, f"event {event}")
+        facts = ", ".join(
+            f.removeprefix("offering.").replace("_", " ") for f in stage.required_facts
+        )
+        steps.append(PathStep(stage, starts, facts))
+    return steps
 
 
 NO_TEMPLATE_CREDENTIALS = (

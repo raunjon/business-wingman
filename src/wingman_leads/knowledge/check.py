@@ -7,9 +7,16 @@ some other way than from files.
 
 from collections.abc import Sequence
 
-from wingman_leads.knowledge.models import PLACEHOLDER, Knowledge, Template
+from wingman_leads.knowledge.models import (
+    BUILTIN_EVENTS,
+    PLACEHOLDER,
+    REQUIRED_FACTS,
+    Knowledge,
+    Template,
+)
 
 TEMPLATES_FILE = "templates.yaml"
+PATH_FILE = "path.yaml"
 
 # The classifier files a question it cannot place under "other", so a business may
 # not define its own category with that name.
@@ -50,7 +57,157 @@ def check_knowledge(k: Knowledge) -> list[str]:
                 f"{k.offerings_source}: '{offering.id}' payment_link must start with https:// "
                 f"(got '{offering.payment_link}')"
             )
-    return problems + check_templates(k.templates)
+    return problems + check_templates(k.templates) + check_path(k)
+
+
+def check_path(k: Knowledge) -> list[str]:
+    """path.yaml against itself, templates.yaml and the offerings: unique stage and event names,
+    events that exist and make sense where they are used, templates that can be sent, required
+    facts every current offering can supply, and ads that map to real offerings."""
+    path = k.path
+    if path is None:
+        return []
+    problems: list[str] = []
+
+    seen: set[str] = set()
+    for stage in path.stages:
+        if stage.id in seen:
+            problems.append(f"{PATH_FILE}: stage id '{stage.id}' is used more than once")
+        seen.add(stage.id)
+
+    listed: set[str] = set()
+    for event in path.events:
+        if event in BUILTIN_EVENTS:
+            problems.append(f"{PATH_FILE}: '{event}' is a built-in event; take it out of events")
+        elif event in listed:
+            problems.append(f"{PATH_FILE}: event '{event}' is listed more than once under events")
+        listed.add(event)
+
+    for index, stage in enumerate(path.stages):
+        event = stage.when.event
+        if event is None:
+            continue
+        if event not in BUILTIN_EVENTS and event not in listed:
+            problems.append(
+                f"{PATH_FILE}: stage '{stage.id}' starts on event '{event}', which is neither a "
+                "built-in event nor listed under events"
+            )
+        if event not in ("template_sent", "outcome_positive"):
+            continue
+        if index == 0:
+            problems.append(
+                f"{PATH_FILE}: stage '{stage.id}' starts on {event}, but it is the first stage"
+            )
+            continue
+        before = path.stages[index - 1]
+        if event == "template_sent" and before.template is None:
+            problems.append(
+                f"{PATH_FILE}: stage '{stage.id}' starts on template_sent, but the stage before "
+                f"it ('{before.id}') sends no template"
+            )
+        if event == "outcome_positive" and before.kind != "human":
+            problems.append(
+                f"{PATH_FILE}: stage '{stage.id}' starts on outcome_positive, but the stage "
+                f"before it ('{before.id}') is not a human step"
+            )
+
+    problems += _path_templates(k)
+
+    current = [o for o in k.offerings if o.status == "current"]
+    for stage in path.stages:
+        for fact in stage.required_facts:
+            field = REQUIRED_FACTS[fact]
+            for offering in current:
+                if getattr(offering, field) in (None, ""):
+                    problems.append(
+                        f"{PATH_FILE}: stage '{stage.id}' needs {fact}, but current offering "
+                        f"'{offering.id}' has no {field} in {k.offerings_source}"
+                    )
+
+    offering_ids = {o.id for o in k.offerings}
+    mapped: set[str] = set()
+    for ad in path.ads:
+        if ad.ad_id in mapped:
+            problems.append(f"{PATH_FILE}: ad '{ad.ad_id}' is mapped more than once")
+        mapped.add(ad.ad_id)
+        if ad.offering not in offering_ids:
+            problems.append(
+                f"{PATH_FILE}: ad '{ad.ad_id}' maps to offering '{ad.offering}', which isn't in "
+                f"{k.offerings_source}"
+            )
+    return problems
+
+
+def _path_templates(k: Knowledge) -> list[str]:
+    path = k.path
+    assert path is not None
+    sent = [s for s in path.stages if s.template is not None]
+    named = path.template_names
+    if not k.templates:
+        return [
+            f"{PATH_FILE}: names templates ({', '.join(named)}), but there is no "
+            f"{TEMPLATES_FILE}; add it, or run `wingman templates refresh`"
+        ]
+    problems: list[str] = []
+    for stage in sent:
+        what = f"stage '{stage.id}' sends template '{stage.template}'"
+        problems += _sendable(k.templates, stage.template, what, f"{what}, which")
+    confirmation = path.confirmation_template
+    if confirmation not in {s.template for s in sent}:
+        what = f"the confirmation template '{confirmation}'"
+        problems += _sendable(k.templates, confirmation, what, what)
+    return problems
+
+
+def path_notices(k: Knowledge) -> list[str]:
+    """Things about the path worth knowing that don't make the knowledge unsafe: a template the
+    path sends that isn't approved on WhatsApp right now. Meta approves, pauses and disables
+    templates on its own, so that can't stop a Reload, a refresh or an edit; phase 4 won't send
+    such a template, and this says so."""
+    path = k.path
+    if path is None or not k.templates:
+        return []
+    notices: list[str] = []
+    stage_templates = {s.template for s in path.stages}
+    named = [
+        (f"stage '{s.id}' sends template '{s.template}', which", s.template)
+        for s in path.stages
+        if s.template is not None
+    ]
+    if path.confirmation_template not in stage_templates:
+        confirmation = path.confirmation_template
+        named.append((f"the confirmation template '{confirmation}'", confirmation))
+    for which, name in named:
+        entries = [t for t in k.templates if t.name == name]
+        if entries and not any(t.status == "approved" for t in entries):
+            statuses = " or ".join(sorted({t.status for t in entries}))
+            notices.append(
+                f"{PATH_FILE}: {which} isn't approved on WhatsApp (it is {statuses}), so it "
+                "can't be sent yet"
+            )
+    return notices
+
+
+def _sendable(templates: Sequence[Template], name: str, what: str, which: str) -> list[str]:
+    """Problems with sending template `name`: not there, not approved, or a variable Wingman
+    wouldn't know how to fill. `what` names it in a message, `which` starts one about it."""
+    entries = [t for t in templates if t.name == name]
+    if not entries:
+        return [f"{PATH_FILE}: {which} isn't in {TEMPLATES_FILE}"]
+    # Approval is Meta's to give and take away, so it is a notice (path_notices), not a problem.
+    # Sources are the owner's: every language needs them, whatever its status, so a status change
+    # on WhatsApp never changes what this reports.
+    problems = []
+    for t in entries:
+        language = f" ({t.language})" if len(entries) > 1 else ""
+        for v in t.variables:
+            if v.source is None:
+                where = v.part if v.part.startswith("button") else f"the {v.part}"
+                problems.append(
+                    f"{PATH_FILE}: {what}{language}, but {{{{{v.key}}}}} in {where} has no "
+                    f"source in {TEMPLATES_FILE}: say where its value comes from"
+                )
+    return problems
 
 
 def check_templates(templates: Sequence[Template]) -> list[str]:

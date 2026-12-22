@@ -16,6 +16,7 @@ FILES = (
     "policies.md",
     "categories.yaml",
     "templates.yaml",
+    "path.yaml",
 )
 URL = re.compile(r"https?://[^\s)>\"']+")
 
