@@ -15,6 +15,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wingman_leads.core.views import OfferingChoice
 from wingman_leads.db.models import Draft, Lead, LeadOffering, Message
 from wingman_leads.knowledge.models import Knowledge, Offering
 
@@ -52,6 +53,15 @@ def current_many(session: Session, lead_ids: Iterable[int], k: Knowledge) -> dic
         for row in found:
             rows[row.lead_id].append(row)
     return {lead_id: _resolve(lead_id, rows[lead_id], k) for lead_id in ids}
+
+
+def choice(k: Knowledge, offering_id: str) -> OfferingChoice | None:
+    """A filter for the leads about this offering (see `core.views.offering_leads`), or None
+    when the knowledge has no such offering."""
+    if _offering(k, offering_id) is None:
+        return None
+    now_on = next((o.id for o in k.offerings if o.status == "current"), None)
+    return OfferingChoice(offering_id, frozenset(o.id for o in k.offerings), now_on)
 
 
 def from_ad(session: Session, lead_id: int, ad_id: str | None, k: Knowledge, now: datetime) -> None:

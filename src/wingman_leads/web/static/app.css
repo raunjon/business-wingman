@@ -952,6 +952,9 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .lead-row > .muted { white-space: nowrap; }
 .lead-row.small { justify-content: flex-start; flex-wrap: wrap; gap: 0.15rem 0.6rem; }
 .lead-preview { min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* How interested the lead looks and why (BW-77): the reason gives way on a narrow screen. */
+.lead-interest { display: flex; align-items: baseline; gap: 0.4rem; min-width: 0; }
+.lead-interest > .muted { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .age-text { font-size: 0.8rem; font-weight: 700; color: var(--waiting-ink); white-space: nowrap; }
 .chat-status { font-weight: 700; }
 .chat-waiting { color: var(--waiting-ink); }

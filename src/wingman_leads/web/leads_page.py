@@ -31,9 +31,10 @@ STATUSES = {
     "answered": "Answered",
 }
 PRIORITIES = {"high": "High priority", "normal": "Normal priority", "low": "Low priority"}
+INTEREST = {"warm": "Warm", "cool": "Cool", "cold": "Cold"}
 NEW = {"today": "New today"}
 # The order filters are shown and kept in links.
-FILTERS = ("status", "priority", "category", "channel", "new", "q")
+FILTERS = ("interest", "offering", "status", "priority", "category", "channel", "new", "q")
 
 
 @router.get("/leads")
@@ -50,6 +51,8 @@ def leads(request: Request) -> Response:
         channel=chosen["channel"],
         q=chosen["q"],
         created_since=start_of_day(now, k.settings.zone) if chosen["new"] else None,
+        interest=chosen["interest"],
+        offering=lead_offerings.choice(k, chosen["offering"]) if chosen["offering"] else None,
     )
     rules = priority.rules(k, now)
     page = _page(request.query_params.get("page"))
@@ -57,10 +60,13 @@ def leads(request: Request) -> Response:
         total = count_chats(session, filters=filters, rules=rules)
         last_page = max(1, -(-total // PER_PAGE))
         page = min(page, last_page)
-        found = all_chats(session, filters=filters, rules=rules, page=page)
+        # Whom to deal with first (BW-77): warm, then cool, then cold; the latest writer first.
+        found = all_chats(session, filters=filters, rules=rules, page=page, order="interest")
         links = lead_offerings.current_many(session, [c.lead.id for c in found], k)
         chats = [chat_row(c, k, now, links[c.lead.id]) for c in found]
     labels = {
+        "interest": INTEREST,
+        "offering": _offerings(k),
         "status": STATUSES,
         "priority": PRIORITIES,
         "category": _categories(k),
@@ -71,7 +77,11 @@ def leads(request: Request) -> Response:
         "chats": chats,
         "total": total,
         "chosen": chosen,
-        "options": {name: labels[name] for name in ("status", "priority", "category", "channel")},
+        "options": {
+            name: labels[name]
+            for name in ("interest", "offering", "status", "priority", "category", "channel")
+            if labels[name]
+        },
         "active": [
             {
                 "label": f"“{value}”" if name == "q" else labels[name][value],
@@ -99,6 +109,7 @@ def chat_row(
         **_row(chat, k.settings.zone),
         "offering": shown.offering.name if shown else None,
         "offering_suggested": bool(shown and shown.suggested),
+        "interest": _interest(chat.lead),
         "priority": chat_priority(chat, k=k, now=now),
         "categories": tags(k, chat.categories),
         "not_sorted": NOT_SORTED if chat.categories is None else None,
@@ -113,6 +124,8 @@ def start_of_day(now: datetime, zone: ZoneInfo) -> datetime:
 def _chosen(params, k: Knowledge, channels: list[str]) -> dict[str, str | None]:
     """The filters in the query string. A value the page doesn't know is ignored."""
     known = {
+        "interest": INTEREST,
+        "offering": _offerings(k),
         "status": STATUSES,
         "priority": PRIORITIES,
         "category": _categories(k),
@@ -126,6 +139,24 @@ def _chosen(params, k: Knowledge, channels: list[str]) -> dict[str, str | None]:
     q = (params.get("q") or "").strip()
     chosen["q"] = q[:200] or None
     return chosen
+
+
+def _offerings(k: Knowledge) -> dict[str, str]:
+    """The knowledge's offerings by name: current ones first, then upcoming, then past."""
+    rank = {"current": 0, "upcoming": 1, "past": 2}
+    return {o.id: o.name for o in sorted(k.offerings, key=lambda o: rank[o.status])}
+
+
+def _interest(lead) -> dict | None:
+    """How interested the lead looks and the first reason, or None before it is worked out."""
+    if not lead.interest:
+        return None
+    reasons = lead.interest_reasons or []
+    return {
+        "level": lead.interest,
+        "label": INTEREST.get(lead.interest, lead.interest.capitalize()),
+        "reason": reasons[0] if reasons else None,
+    }
 
 
 def _categories(k: Knowledge) -> dict[str, str]:
