@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE
+from wingman_leads.knowledge.check import PATH_FILE, SIGNALS_FILE, TEMPLATES_FILE
 from wingman_leads.knowledge.models import (
     BusinessSettings,
     Category,
@@ -29,6 +29,7 @@ from wingman_leads.knowledge.models import (
     KnowledgeError,
     Offering,
     Section,
+    SignalDef,
     Template,
 )
 
@@ -41,10 +42,12 @@ FILES = (
     "categories.yaml",
     "templates.yaml",
     "path.yaml",
+    "signals.yaml",
 )
 # Files a folder may leave out: a business that sends no templates has no templates.yaml, and
-# one with no conversion path yet has no path.yaml.
-OPTIONAL_FILES = frozenset({"templates.yaml", "path.yaml"})
+# one with no conversion path yet has no path.yaml. Without signals.yaml the drafter reports the
+# built-in signals.
+OPTIONAL_FILES = frozenset({"templates.yaml", "path.yaml", SIGNALS_FILE})
 OFFERINGS_FILE = "offerings.yaml"
 # How problems with offerings fetched from `offerings_url` are labelled.
 OFFERINGS_API = "offerings API"
@@ -142,6 +145,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
     categories = _load_list("categories.yaml", Category, raw, errors)
     templates = _load_list(TEMPLATES_FILE, Template, raw, errors)
     path = _load_path(raw, errors)
+    signals = _load_list(SIGNALS_FILE, SignalDef, raw, errors) if SIGNALS_FILE in raw else None
 
     if errors:
         raise KnowledgeError(errors)
@@ -160,6 +164,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
         categories=categories,
         templates=templates,
         path=path,
+        **({"signals": signals} if signals is not None else {}),
         version=_version(raw, offerings_digest),
     )
 

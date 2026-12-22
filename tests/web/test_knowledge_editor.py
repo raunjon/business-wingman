@@ -165,3 +165,28 @@ def test_offerings_from_an_api_are_read_only(tmp_path, folder):
     assert URL in page
     assert _save(w, "offerings.yaml", "- id: ev1\n", "").status_code == 422
     assert not (folder / "offerings.yaml").exists()
+
+
+def test_the_knowledge_page_lists_the_signals_and_edits_signals_yaml(world, folder):
+    page = html.unescape(world.client.get("/knowledge").text)
+    assert 'id="signal-asked_venue"' in page
+    assert "Objection: a reason holding them back" in page
+    assert "price, timing, safety, other" in page
+    assert '/knowledge/edit?file=signals.yaml">Edit signals.yaml' in page
+
+    editor = world.client.get("/knowledge/edit?file=signals.yaml").text
+    assert "- id: asked_venue" in _textarea(editor)
+
+
+def test_without_signals_yaml_the_page_shows_the_built_ins(world, folder):
+    (folder / "signals.yaml").unlink()
+    path = folder / "path.yaml"
+    path.write_text(
+        path.read_text().replace("[asked_price, asked_venue, asked_who_comes]", "[interested]")
+    )
+    world.holder.reload()
+
+    page = html.unescape(world.client.get("/knowledge").text)
+    assert "the built-in signals" in page
+    assert 'id="signal-wants_a_call"' in page
+    assert 'id="signal-asked_venue"' not in page

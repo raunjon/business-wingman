@@ -46,7 +46,8 @@ SETUP_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Read one knowledge file as text: business.md (how the business sells), "
             "offerings.yaml (what it sells), faqs.yaml, policies.md, categories.yaml, "
-            "settings.yaml, templates.yaml or path.yaml (the current conversion path, if any)."
+            "settings.yaml, templates.yaml, path.yaml (the current conversion path, if any) or "
+            "signals.yaml (the signals a stage can start on, if the business lists its own)."
         ),
         "input_schema": {
             "type": "object",

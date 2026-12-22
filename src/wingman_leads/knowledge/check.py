@@ -17,6 +17,7 @@ from wingman_leads.knowledge.models import (
 
 TEMPLATES_FILE = "templates.yaml"
 PATH_FILE = "path.yaml"
+SIGNALS_FILE = "signals.yaml"
 
 # The classifier files a question it cannot place under "other", so a business may
 # not define its own category with that name.
@@ -31,6 +32,7 @@ def check_knowledge(k: Knowledge) -> list[str]:
         ("faqs.yaml", k.faqs),
         ("policies.md", k.policies),
         ("categories.yaml", k.categories),
+        (SIGNALS_FILE, k.signals),
     ):
         problems += _duplicate_ids(file_name, [item.id for item in items])
 
@@ -61,9 +63,10 @@ def check_knowledge(k: Knowledge) -> list[str]:
 
 
 def check_path(k: Knowledge) -> list[str]:
-    """path.yaml against itself, templates.yaml and the offerings: unique stage and event names,
-    events that exist and make sense where they are used, templates that can be sent, required
-    facts every current offering can supply, and ads that map to real offerings."""
+    """path.yaml against itself, templates.yaml, signals.yaml and the offerings: unique stage and
+    event names, signals that are listed, events that exist and make sense where they are used,
+    templates that can be sent, required facts every current offering can supply, and ads that
+    map to real offerings."""
     path = k.path
     if path is None:
         return []
@@ -82,6 +85,15 @@ def check_path(k: Knowledge) -> list[str]:
         elif event in listed:
             problems.append(f"{PATH_FILE}: event '{event}' is listed more than once under events")
         listed.add(event)
+
+    known = {s.id for s in k.signals}
+    for stage in path.stages:
+        for signal in dict.fromkeys(stage.when.signals):
+            if signal not in known:
+                problems.append(
+                    f"{PATH_FILE}: stage '{stage.id}' starts on signal '{signal}', which isn't "
+                    f"listed in {SIGNALS_FILE}; add it there"
+                )
 
     for index, stage in enumerate(path.stages):
         event = stage.when.event

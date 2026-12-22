@@ -42,7 +42,7 @@ def test_the_cases_cover_the_ticket_and_name_real_types():
 def test_the_judge_passes_a_quoted_signal():
     case = cases()["clear_how_do_i_pay"]
     items = eval_signals.history(case["conversation"], NOW)
-    signal = Signal(type="ready_to_book", strength="clear", objection=None, quote="how do I pay")
+    signal = Signal(type="ready_to_book", strength="clear", kind=None, quote="how do I pay")
 
     assert eval_signals.judge(case, items, [signal]) == []
 
@@ -51,7 +51,7 @@ def test_the_judge_drops_an_invented_quote():
     case = cases()["clear_how_do_i_pay"]
     items = eval_signals.history(case["conversation"], NOW)
     invented = Signal(
-        type="ready_to_book", strength="clear", objection=None, quote="I'll take two tickets"
+        type="ready_to_book", strength="clear", kind=None, quote="I'll take two tickets"
     )
 
     assert eval_signals.judge(case, items, [invented]) == [
@@ -63,7 +63,7 @@ def test_the_business_words_are_not_evidence():
     case = cases()["price_objection"]
     items = eval_signals.history(case["conversation"], NOW)
     quoting_business = Signal(
-        type="objection", strength="clear", objection="price", quote="including one drink"
+        type="objection", strength="clear", kind="price", quote="including one drink"
     )
 
     assert eval_signals.judge(case, items, [quoting_business])[0].startswith("missing objection")

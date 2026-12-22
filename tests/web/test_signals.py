@@ -1,15 +1,18 @@
 """Signals (BW-37): what the drafter noticed about a lead, kept only with the lead's own words,
 stored when new or changed, shown on the Desk and sent as `lead.insight`."""
 
+import shutil
 from html import unescape
 
 import pytest
+import yaml
 from sqlalchemy import select
-from world import World, result
+from world import EVENTCO, World, result
 
 from wingman_leads.assistant.schema import Signal
 from wingman_leads.core import signals
 from wingman_leads.db.models import Event, LeadSignal
+from wingman_leads.knowledge.holder import KnowledgeHolder
 
 
 @pytest.fixture
@@ -20,8 +23,8 @@ def world(tmp_path):
     w.engine.dispose()
 
 
-def signal(type="ready_to_book", quote="how do I pay", strength="clear", objection=None):
-    return Signal(type=type, strength=strength, objection=objection, quote=quote)
+def signal(type="ready_to_book", quote="how do I pay", strength="clear", kind=None):
+    return Signal(type=type, strength=strength, kind=kind, quote=quote)
 
 
 def stored(world: World) -> list[LeadSignal]:
@@ -79,12 +82,13 @@ def test_the_business_own_words_are_not_the_lead_s(world):
 
 def test_the_same_signal_again_is_neither_stored_nor_sent_twice(world):
     world.inbound("Maybe next time, it's a bit pricey")
-    world.draft(result(signals=[signal(type="objection", quote="a bit pricey", objection="price")]))
+    world.draft(result(signals=[signal(type="objection", quote="a bit pricey", kind="price")]))
     world.inbound("Hmm still thinking, a bit pricey", n=2)
-    world.draft(result(signals=[signal(type="objection", quote="a bit pricey", objection="price")]))
+    world.draft(result(signals=[signal(type="objection", quote="a bit pricey", kind="price")]))
 
     assert len(stored(world)) == 1
     [event] = insights(world)
+    assert event["data"]["signal"]["kind"] == "price"
     assert event["data"]["signal"]["objection"] == "price"
     assert event["data"]["previous"] is None
 
@@ -100,7 +104,7 @@ def test_a_signal_that_changes_strength_is_sent_again(world):
     first, second = insights(world)
     assert first["data"]["signal"]["strength"] == "weak"
     assert second["data"]["signal"]["strength"] == "clear"
-    assert second["data"]["previous"] == {"strength": "weak", "objection": None}
+    assert second["data"]["previous"] == {"strength": "weak", "kind": None, "objection": None}
     assert second["data"]["signal"]["quote"] == "definitely coming"
 
 
@@ -123,7 +127,7 @@ def test_the_desk_shows_the_lead_s_signals_and_words(world):
                     type="objection",
                     strength="weak",
                     quote="safe to come alone",
-                    objection="safety",
+                    kind="safety",
                 ),
             ]
         )
@@ -140,7 +144,7 @@ def test_the_desk_shows_the_lead_s_signals_and_words(world):
 def test_quotes_match_ignoring_case_spacing_and_curly_quotes(world):
     world.inbound("It’s   TOO expensive for me")
     world.draft(
-        result(signals=[signal(type="objection", quote="it's too expensive", objection="price")])
+        result(signals=[signal(type="objection", quote="it's too expensive", kind="price")])
     )
 
     assert [s.type for s in stored(world)] == ["objection"]
@@ -153,12 +157,12 @@ def test_a_one_word_quote_proves_nothing(world):
     assert stored(world) == []
 
 
-def test_objection_kind_is_kept_only_for_objections(world):
+def test_a_kind_is_kept_only_for_a_signal_that_lists_it(world):
     world.inbound("How do I pay?")
-    world.draft(result(signals=[signal(objection="price")]))
+    world.draft(result(signals=[signal(kind="price")]))
 
     [row] = stored(world)
-    assert row.objection is None
+    assert row.kind is None
 
 
 def test_current_view_is_the_latest_of_each_type(world):
@@ -177,3 +181,69 @@ def test_current_view_is_the_latest_of_each_type(world):
     with world.factory() as session:
         view = {s.type: s.strength for s in signals.current(session, lead_id)}
     assert view == {"interested": "clear", "ready_to_book": "clear"}
+
+
+# ---------------------------------------------------------------- signals.yaml (BW-75)
+
+
+@pytest.fixture
+def parking_world(tmp_path):
+    """EventCo with its own signal: asked_parking, about a car or a bike."""
+    folder = tmp_path / "eventco"
+    shutil.copytree(EVENTCO, folder)
+    listed = yaml.safe_load((folder / "signals.yaml").read_text())
+    listed.append(
+        {
+            "id": "asked_parking",
+            "name": "Asked about parking",
+            "description": "asks where to park",
+            "kinds": ["car", "bike"],
+        }
+    )
+    (folder / "signals.yaml").write_text(yaml.safe_dump(listed, sort_keys=False))
+    w = World(tmp_path, events=True, holder=KnowledgeHolder(folder))
+    w.login()
+    yield w
+    w.engine.dispose()
+
+
+def test_a_custom_signal_is_stored_with_its_quote_and_kind(parking_world):
+    world = parking_world
+    lead_id = world.inbound("Is there somewhere to park my car?")
+    world.draft(
+        result(signals=[signal(type="asked_parking", quote="somewhere to park my car", kind="car")])
+    )
+
+    [row] = stored(world)
+    assert (row.type, row.kind, row.quote) == ("asked_parking", "car", "somewhere to park my car")
+    [event] = insights(world)
+    assert event["data"]["signal"]["kind"] == "car"
+    assert event["data"]["signal"]["objection"] is None
+    page = unescape(world.client.get(f"/leads/{lead_id}").text)
+    assert "Asked about parking: car" in page[page.index('id="chat-info"') :]
+
+
+def test_an_unlisted_signal_from_the_model_is_dropped(parking_world):
+    world = parking_world
+    world.inbound("Is there somewhere to park? How do I pay?")
+    world.draft(
+        result(
+            signals=[
+                signal(type="asked_toilets", quote="somewhere to park"),
+                signal(),
+            ]
+        )
+    )
+
+    assert [s.type for s in stored(world)] == ["ready_to_book"]
+
+
+def test_a_kind_from_another_signal_is_cleared(parking_world):
+    world = parking_world
+    world.inbound("Is there somewhere to park?")
+    world.draft(
+        result(signals=[signal(type="asked_parking", quote="somewhere to park", kind="price")])
+    )
+
+    [row] = stored(world)
+    assert row.kind is None

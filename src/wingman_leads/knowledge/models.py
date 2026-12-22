@@ -7,11 +7,18 @@ Every entry a reply can cite has an id of the form ``<kind>:<id>``: ``business:a
 import re
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 # A URL may contain balanced parentheses (Mumbai_(city)); an unbalanced ")" ends it,
 # so "(see https://example.com/a)" and "[map](https://example.com/map)" stay clean.
@@ -236,6 +243,62 @@ RequiredFact = Literal[
 _NAME = r"^[a-z0-9][a-z0-9_]*$"
 
 
+SignalKind = Annotated[str, StringConstraints(pattern=_NAME, max_length=16)]
+
+
+class SignalDef(_Model):
+    """A signal the drafter reports (signals.yaml, BW-75): what the lead's messages show about
+    where they are, such as ready_to_book or asked_price."""
+
+    id: str = Field(pattern=_NAME, max_length=32)
+    # What the owner sees, e.g. "Ready to book". Left out, it comes from the id.
+    name: str | None = None
+    # What it means, for the model.
+    description: str = Field(min_length=1)
+    # What the signal is about, when it carries one (objection: price, timing, safety, other).
+    kinds: list[SignalKind] = Field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return self.name or self.id.replace("_", " ").capitalize()
+
+
+# The signals a business has when it has no signals.yaml: the ones Wingman always reported.
+BUILTIN_SIGNALS = (
+    SignalDef(
+        id="interested",
+        name="Interested",
+        description="wants to know more or come",
+    ),
+    SignalDef(
+        id="ready_to_book",
+        name="Ready to book",
+        description="asks how to pay, wants to reserve or sign up now",
+    ),
+    SignalDef(
+        id="objection",
+        name="Objection",
+        description="a reason holding them back",
+        kinds=["price", "timing", "safety", "other"],
+    ),
+    SignalDef(
+        id="not_interested",
+        name="Not interested",
+        description="declines or says not now",
+    ),
+    SignalDef(
+        id="asked_for_a_person",
+        name="Asked for a person",
+        description="wants to talk to a human",
+    ),
+    SignalDef(
+        id="wants_a_call",
+        name="Wants a call",
+        description="asks for a phone call",
+    ),
+)
+
+
 class StageStart(_Model):
     """When a lead enters a stage: when it shows any of `signals`, or on one `event`."""
 
@@ -299,6 +362,11 @@ class Knowledge(_Model):
     templates: list[Template] = Field(default_factory=list)
     # path.yaml is optional too: no file, no conversion path yet.
     path: ConversionPath | None = None
+    # signals.yaml is optional: no file, the built-in signals.
+    signals: list[SignalDef] = Field(default_factory=lambda: list(BUILTIN_SIGNALS))
+
+    def signal(self, signal_id: str) -> SignalDef | None:
+        return next((s for s in self.signals if s.id == signal_id), None)
 
     @property
     def offerings_source(self) -> str:

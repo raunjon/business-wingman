@@ -1,20 +1,15 @@
 """The contract between drafting and checking: what a draft says, and how drafting went."""
 
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-SignalType = Literal[
-    "interested",
-    "ready_to_book",
-    "objection",
-    "not_interested",
-    "asked_for_a_person",
-    "wants_a_call",
-]
+if TYPE_CHECKING:
+    from wingman_leads.knowledge.models import SignalDef
+
 SignalStrength = Literal["weak", "clear"]
-ObjectionKind = Literal["price", "timing", "safety", "other"]
 
 
 class Signal(BaseModel):
@@ -22,10 +17,12 @@ class Signal(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: SignalType
+    # A signal id from the knowledge folder's signals.yaml (or the built-ins without one); the
+    # request's schema lists them (see `request_schema`), and core/signals.py drops any other.
+    type: str
     strength: SignalStrength
-    # What the objection is about; null for every other type.
-    objection: ObjectionKind | None
+    # What the signal is about, from that signal's kinds (objection: price); null otherwise.
+    kind: str | None
     # The lead's words, copied exactly from one of their messages.
     quote: str
 
@@ -58,10 +55,21 @@ class DraftResult(BaseModel):
     offering: str | None = None
 
     @classmethod
-    def request_schema(cls) -> dict:
-        """The JSON schema sent for structured output: closed, every property required."""
+    def request_schema(cls, signals: "Sequence[SignalDef]" = ()) -> dict:
+        """The JSON schema sent for structured output: closed, every property required, with a
+        signal's type and kind limited to the business's `signals` (signals.yaml)."""
         schema = cls.model_json_schema()
         schema["required"] = list(schema["properties"])
+        properties = schema["$defs"]["Signal"]["properties"]
+        ids = [s.id for s in signals]
+        if ids:
+            properties["type"] = {"type": "string", "enum": ids}
+        kinds = list(dict.fromkeys(kind for s in signals for kind in s.kinds))
+        properties["kind"] = (
+            {"anyOf": [{"type": "string", "enum": kinds}, {"type": "null"}]}
+            if kinds
+            else {"type": "null"}
+        )
         return schema
 
 

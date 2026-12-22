@@ -166,16 +166,24 @@ def _insight(session: Session, signal: LeadSignal) -> dict[str, Any]:
         "signal": {
             "type": signal.type,
             "strength": signal.strength,
-            "objection": signal.objection,
+            "kind": signal.kind,
+            # Kept for systems built before kinds (BW-75): the kind of an objection, else null.
+            "objection": _objection(signal),
             "quote": signal.quote,
             "message_id": signal.message_id,
             "draft_id": signal.draft_id,
             "noticed_at": _iso(signal.created_at),
         },
         "previous": (
-            {"strength": before.strength, "objection": before.objection} if before else None
+            {"strength": before.strength, "kind": before.kind, "objection": _objection(before)}
+            if before
+            else None
         ),
     }
+
+
+def _objection(signal: LeadSignal) -> str | None:
+    return signal.kind if signal.type == "objection" else None
 
 
 def _draft_waiting(draft: Draft) -> dict[str, Any]:

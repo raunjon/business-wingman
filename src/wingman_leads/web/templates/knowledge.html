@@ -78,6 +78,29 @@
   {% endif %}
 </section>
 
+<section class="card panel" aria-labelledby="signals-heading">
+  <h2 id="signals-heading">Signals</h2>
+  <p class="muted small">
+    {% if signals_file %}
+    What Wingman looks for in a lead's messages, from <code>signals.yaml</code>; a stage in
+    the conversion path can start on any of them.
+    <a href="/knowledge/edit?file=signals.yaml">Edit signals.yaml</a>
+    {% else %}
+    What Wingman looks for in a lead's messages: the built-in signals. To name your own (such
+    as asked_price), write <code>signals.yaml</code>
+    (<a href="/knowledge/edit?file=signals.yaml">in the editor</a>), starting with these.
+    {% endif %}
+  </p>
+  <ul class="plain">
+    {% for s in k.signals %}
+    <li id="signal-{{ s.id }}">
+      <code class="entry-id">{{ s.id }}</code> {{ s.label }}: {{ s.description }}
+      {% if s.kinds %}<span class="muted">({{ s.kinds | join(", ") }})</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
 <section class="card panel" aria-labelledby="faqs-heading">
   <h2 id="faqs-heading">FAQs</h2>
   {% for entry_id, f in faqs %}
