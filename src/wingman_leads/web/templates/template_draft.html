@@ -15,8 +15,8 @@
 <form method="post" action="/setup/drafts/{{ d.row.id }}" class="card panel draft-form">
   <input type="hidden" name="revision" value="{{ d.row.revision }}">
   <div class="draft-grid">
-    <label>Name <input name="name" value="{{ t.name }}" required pattern="[a-z0-9_]+" title="lowercase letters, numbers and underscores"></label>
-    <label>Language <input name="language" value="{{ t.language }}" required></label>
+    <label>Name <input name="name" value="{{ t.name }}"{% if d.row.meta_id %} readonly{% endif %} required pattern="[a-z0-9_]+" title="lowercase letters, numbers and underscores"></label>
+    <label>Language <input name="language" value="{{ t.language }}"{% if d.row.meta_id %} readonly{% endif %} required></label>
     <label>Category
       <select name="category">{% for c in ["utility", "marketing"] %}<option value="{{ c }}"{% if t.category == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
     </label>

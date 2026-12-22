@@ -23,6 +23,10 @@ DRAFT, APPROVED, DISCARDED = "draft", "approved", "discarded"
 SUBMITTED = "submitted"
 # Meta's statuses on which the owner can change a submitted template and send it again.
 CAN_RESUBMIT = {"rejected", "paused"}
+KEEP_IDENTITY = (
+    "A template sent to WhatsApp keeps its name and language: Meta reviews it again under the "
+    "same ones. Change the rest, or draft a new template."
+)
 WITH_META = (
     "This template is with WhatsApp ({status}). It can be changed again if Meta rejects or "
     "pauses it."
@@ -127,7 +131,9 @@ def edited(
 def _edited(
     session: Session, row: TemplateDraft, draft: Draft, existing: list[str], now: datetime
 ) -> list[str]:
-    problems = check_draft(draft, existing)
+    if row.meta_id and row.draft and (draft.name, draft.language) != identity(row):
+        raise Stale(KEEP_IDENTITY)
+    problems = check_draft(draft, taken_by_others(existing, row))
     data = draft.model_dump()
     row.history = [
         *row.history,
@@ -160,7 +166,7 @@ def approve(
 def _approve(session: Session, row: TemplateDraft, existing: list[str], now: datetime) -> list[str]:
     if row.draft is None:
         return [HAS_PROBLEMS]
-    problems = check_draft(Draft.model_validate(row.draft), existing)
+    problems = check_draft(Draft.model_validate(row.draft), taken_by_others(existing, row))
     if problems:
         row.problems = problems
         session.commit()
@@ -179,7 +185,23 @@ def discard(session: Session, row: TemplateDraft, now: datetime) -> None:
         session.commit()
 
 
+def identity(row: TemplateDraft) -> tuple[str | None, str | None]:
+    d = row.draft or {}
+    return d.get("name"), d.get("language")
+
+
+def taken_by_others(existing: list[str], row: TemplateDraft) -> list[str]:
+    """The template names a draft can't use: all of them, except its own once it is on
+    WhatsApp (an approved-then-paused template is in templates.yaml under its own name)."""
+    own = identity(row)[0] if row.meta_id else None
+    return [n for n in existing if n != own]
+
+
 def _agent_version(row: TemplateDraft, run: DraftRun, note: str | None, now: datetime) -> None:
+    if row.meta_id and row.draft and run.draft is not None:
+        # Meta reviews a resubmitted template under the name and language it already has.
+        name, language = identity(row)
+        run.draft = {**run.draft, "name": name, "language": language}
     entry = {
         "by": "agent",
         "at": now.isoformat(),

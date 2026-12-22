@@ -332,3 +332,114 @@ def test_a_template_in_review_cant_be_edited(tmp_path, folder):
 
     assert r.status_code == 409
     assert "with WhatsApp" in unescape(r.text)
+
+
+def edit_form(w: World, **overrides) -> dict:
+    edit = page(w, "/setup/drafts/1")
+    data = {
+        "revision": edit.split('name="revision" value="')[1].split('"')[0],
+        "name": "event_thank_you",
+        "language": "en",
+        "category": "marketing",
+        "category_reason": "r",
+        "header": "",
+        "body": "Hi {{1}}, thanks for coming!",
+        "footer": "",
+        "button_type": ["quick_reply"],
+        "button_text": [""],
+        "button_value": [""],
+        "var_part": ["body"],
+        "var_key": ["1"],
+        "var_example": ["Asha"],
+        "var_source": ["lead.name"],
+    }
+    data.update(overrides)
+    return data
+
+
+def test_a_paused_template_can_be_changed_and_resubmitted_under_its_own_name(tmp_path, folder):
+    w, graph = submitted(tmp_path, folder)
+    webhook(w, "message_template_status_update", status("APPROVED"))
+    webhook(w, "message_template_status_update", status("PAUSED"))
+    assert ("event_thank_you", "en") in templates(folder)
+
+    r = w.client.post("/setup/drafts/1", data=edit_form(w))
+
+    assert r.status_code == 303, unescape(r.text)
+    assert row(w).problems == []
+    assert w.client.post("/setup/drafts/1/approve").status_code == 303
+    graph.answers.append(httpx.Response(200, json={"success": True}))
+    assert w.client.post("/setup/drafts/1/submit").status_code == 303
+    assert graph.requests[-1].url.path == f"/v23.0/{META_ID}"
+
+
+def test_a_submitted_templates_name_and_language_cant_change(tmp_path, folder):
+    w, _ = submitted(tmp_path, folder)
+    webhook(w, "message_template_status_update", status("REJECTED"))
+
+    r = w.client.post("/setup/drafts/1", data=edit_form(w, name="event_thanks"))
+
+    assert r.status_code == 409
+    assert "keeps its name and language" in unescape(r.text)
+    assert row(w).draft["name"] == "event_thank_you"
+    assert 'name="name" value="event_thank_you" readonly' in page(w, "/setup/drafts/1")
+
+
+def test_regenerating_a_submitted_template_keeps_its_name(tmp_path, folder):
+    w, _ = submitted(tmp_path, folder)
+    webhook(w, "message_template_status_update", status("REJECTED"))
+    renamed = {**GOOD, "name": "event_thanks_again"}
+    w.client.app.state.deps.claude.replies[:] = [response(tool_use("record_draft", renamed, "r"))]
+
+    assert w.client.post("/setup/drafts/1/regenerate", data={"note": "x"}).status_code == 303
+
+    assert row(w).draft["name"] == "event_thank_you"
+
+
+def test_a_templates_yaml_conflict_is_retried(tmp_path, folder, monkeypatch):
+    w, _ = submitted(tmp_path, folder)
+    from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, ReloadResult
+
+    real = w.holder.save
+    calls = []
+
+    def once_stale(name, content, opened):
+        calls.append(name)
+        if len(calls) == 1:
+            return ReloadResult(False, w.holder.current.version, [CHANGED_SINCE_OPENED])
+        return real(name, content, opened)
+
+    monkeypatch.setattr(w.holder, "save", once_stale)
+    webhook(w, "message_template_status_update", status("APPROVED"))
+
+    assert len(calls) == 2
+    assert ("event_thank_you", "en") in templates(folder)
+
+
+def test_a_templates_yaml_that_keeps_conflicting_makes_meta_retry(tmp_path, folder, monkeypatch):
+    w, _ = submitted(tmp_path, folder)
+    from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, ReloadResult
+
+    monkeypatch.setattr(
+        w.holder,
+        "save",
+        lambda *a: ReloadResult(False, w.holder.current.version, [CHANGED_SINCE_OPENED]),
+    )
+    body = json.dumps(
+        {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "id": "102290129340398",
+                    "changes": [
+                        {"field": "message_template_status_update", "value": status("APPROVED")}
+                    ],
+                }
+            ],
+        }
+    ).encode()
+    sig = "sha256=" + hmac.new(WHATSAPP_APP_SECRET.encode(), body, hashlib.sha256).hexdigest()
+
+    r = w.client.post("/webhooks/whatsapp", content=body, headers={"X-Hub-Signature-256": sig})
+
+    assert r.status_code == 500

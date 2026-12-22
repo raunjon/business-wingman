@@ -52,7 +52,9 @@ class DraftView:
         self.variables = variable_rows(self.draft) if self.draft is not None else []
         self.ready = row.state == draft_store.APPROVED
         self.can_approve = (
-            self.draft is not None and not self.ready and not check_draft(self.draft, existing)
+            self.draft is not None
+            and not self.ready
+            and not check_draft(self.draft, draft_store.taken_by_others(existing, row))
         )
         self.submitted = row.state == draft_store.SUBMITTED
         self.with_meta = self.submitted and row.meta_status not in draft_store.CAN_RESUBMIT

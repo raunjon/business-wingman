@@ -14,6 +14,7 @@ draft again), approved and submitted again; Meta's reason stays on it until then
 """
 
 import logging
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.channels.whatsapp_templates import FetchedTemplates, TemplateSubmitError
 from wingman_leads.db.models import TemplateDraft
 from wingman_leads.knowledge.check import TEMPLATES_FILE
-from wingman_leads.knowledge.holder import KnowledgeHolder
+from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, KnowledgeHolder
 from wingman_leads.knowledge.loader import load_templates
 from wingman_leads.knowledge.models import Template
 from wingman_leads.knowledge.templates_refresh import to_yaml
@@ -233,6 +234,17 @@ def _on_draft(row: TemplateDraft, update: TemplateUpdate, now: datetime) -> Deci
     return None
 
 
+class TemplatesFileBusy(Exception):
+    """templates.yaml kept changing while Meta's update was being written; the caller should
+    let Meta retry the delivery."""
+
+
+# One read-modify-save of templates.yaml at a time from here; edits made elsewhere (the editor,
+# a refresh) are caught by the holder's version check and retried.
+_FILE = threading.Lock()
+FILE_ATTEMPTS = 3
+
+
 def _on_file(
     session: Session,
     holder: KnowledgeHolder,
@@ -241,7 +253,33 @@ def _on_file(
     now: datetime,
 ) -> None:
     """Write the change into templates.yaml: the new status or category of a template listed
-    there, and an approved draft that isn't there yet."""
+    there, and an approved draft that isn't there yet. Raises TemplatesFileBusy if the file
+    keeps changing underneath."""
+    with _FILE:
+        for _ in range(FILE_ATTEMPTS):
+            result = _write_file(holder, update, row)
+            if result is None or result.errors != [CHANGED_SINCE_OPENED]:
+                break
+        else:
+            raise TemplatesFileBusy()
+    if result is None:
+        return
+    if row is None:
+        if not result.ok:
+            log.warning("Template status not written to templates.yaml: %s", result.errors)
+        return
+    with draft_store._CHANGING:
+        session.refresh(row)
+        if result.ok and update.status == "approved":
+            row.added_version, row.error = result.version, None
+        elif not result.ok:
+            row.error = "Not added to templates.yaml: " + "; ".join(result.errors)
+        draft_store._changed(row, now)
+        session.commit()
+
+
+def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDraft | None):
+    """One attempt: the holder's result, or None when the file needs no change."""
     content, version = holder.read_file(TEMPLATES_FILE)
     templates = load_templates(content or b"")
     name = update.name or ((row.draft or {}).get("name") if row else None)
@@ -267,20 +305,8 @@ def _on_file(
         templates.append(as_template(row, "approved"))
         changed = True
     if not changed:
-        return
-    result = holder.save(TEMPLATES_FILE, to_yaml(templates), version)
-    if row is None:
-        if not result.ok:
-            log.warning("Template status not written to templates.yaml: %s", result.errors)
-        return
-    with draft_store._CHANGING:
-        session.refresh(row)
-        if result.ok and update.status == "approved":
-            row.added_version, row.error = result.version, None
-        elif not result.ok:
-            row.error = "Not added to templates.yaml: " + "; ".join(result.errors)
-        draft_store._changed(row, now)
-        session.commit()
+        return None
+    return holder.save(TEMPLATES_FILE, to_yaml(templates), version)
 
 
 def _fill(existing: Template, drafted: Template) -> bool:
