@@ -32,7 +32,7 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
-from wingman_leads.core import interest, lead_offerings, signals, stages
+from wingman_leads.core import interest, lead_facts, lead_offerings, signals, stages
 from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
@@ -72,8 +72,10 @@ class _Work:
     covers_up_to_message_id: int
     history: list[HistoryItem]
     non_text: bool
-    # The offering the lead is about (BW-74), told to the drafter.
+    # The offering the lead is about (BW-74), told to the drafter, with the facts about it the
+    # next stage needs that the lead hasn't received (BW-79), as the drafter reads them.
     offering_id: str | None = None
+    missing: list[str] | None = None
 
 
 class WorkerThread(threading.Thread):
@@ -227,7 +229,7 @@ def _process_lead(
     if work.non_text:
         outcome = None
     else:
-        outcome = _draft(drafter, k, work.history, now, work.offering_id)
+        outcome = _draft(drafter, k, work.history, now, work.offering_id, work.missing)
 
     # Drafting takes time: the window and the send are judged when the draft is published.
     published_at = max(now, clock())
@@ -287,6 +289,8 @@ def _read(
     if _fresh_lead(session, lead_id).draft_due_at != due_at:
         session.commit()
         return None
+    link = lead_offerings.current(session, lead_id, k)
+    facts = lead_facts.for_lead(session, lead, link.offering if link else None, k)
     work = _Work(
         lead_id=lead_id,
         due_at=due_at,
@@ -294,9 +298,8 @@ def _read(
         covers_up_to_message_id=pending[-1].id,
         history=history,
         non_text=any(m.kind == "other" for m in pending),
-        offering_id=link.offering_id
-        if (link := lead_offerings.current(session, lead_id, k))
-        else None,
+        offering_id=link.offering_id if link else None,
+        missing=lead_facts.labels(facts.missing) if facts and facts.missing else None,
     )
     session.commit()  # hold nothing open while the model is called
     return work
@@ -308,8 +311,13 @@ def _draft(
     history: list[HistoryItem],
     now: datetime,
     offering_id: str | None = None,
+    missing: list[str] | None = None,
 ) -> DraftOutcome:
     try:
+        # Told only when there is something to tell, so a drafter written before BW-79 still
+        # works.
+        if missing:
+            return drafter.draft(k, history, now, offering_id, missing)
         return drafter.draft(k, history, now, offering_id)
     except Exception as error:
         # The drafter promises not to raise; if it does, a person still gets the lead.

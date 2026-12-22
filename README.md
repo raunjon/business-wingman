@@ -136,6 +136,14 @@ Leads only move forward, and can skip stages: a lead at Welcome who pays goes st
 
 The Desk shows the lead's stage, its step on the path and what moved it in. On the Leads page, rows show the stage, a Stage filter narrows the list to one stage, and **To call** lists the leads at a stage you do yourself (`kind: human`), warmest first. Each move is sent as `lead.stage_changed`, for every lead, relay leads too, and `GET /api/leads` has each lead's `stage` and the `stage` and `to_call` filters.
 
+#### What the lead has been told
+
+Leads often miss what the ad said: the date, the price, that it is a paid event. For each lead, Wingman works out which facts about its offering it has actually received, from the messages sent to it that were delivered (WhatsApp's delivered or read; for a relay lead, the status your system reports with `POST /api/messages/{ref}/status`). A message still at sent, or one that failed, counts for nothing.
+
+A fact counts when a delivered message carries it: the date, time or price written in the text and the same as the offering's; the payment link; the name or location written out; the details when the reply was a draft that cited the offering; and each `offering.*` variable of a template that went out. It is worked out against `offerings.yaml` as it is now, so after a price change, leads who were told the old price haven't seen the new one.
+
+The drafter is told which of the next stage's `required_facts` the lead hasn't received yet (only those the offering has), and works them into its reply where they fit. The Desk's Stage section shows what the lead has seen and what is still to tell before the next stage. When the next stage asks for money (its template carries `offering.payment_link`), it says the stage waits until the lead has seen the rest; Wingman will hold such a template back when it sends templates.
+
 ### Which offering a lead is about
 
 Every lead is about one offering, so its drafts are written for that event or product. Wingman picks it in this order:

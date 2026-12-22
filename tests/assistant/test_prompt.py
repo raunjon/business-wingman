@@ -145,7 +145,7 @@ def test_user_turn_names_the_offering_when_known():
 
 
 def test_prompt_version_fits_the_draft_column():
-    assert PROMPT_VERSION == "draft-v4"
+    assert PROMPT_VERSION == "draft-v5"
     assert len(PROMPT_VERSION) <= 64
 
 
@@ -157,3 +157,11 @@ def test_a_bare_offering_id_is_named_as_cited():
 
 def test_the_prompt_asks_for_the_offering(eventco):
     assert "Set offering to the id of the offering" in build_system_prompt(eventco)
+
+
+def test_the_user_turn_names_the_facts_the_lead_still_needs():
+    turn = build_user_turn([msg("in", "hi")], NOW, TZ, offering_id="ev1", missing=["date", "price"])
+    assert "hasn't been told its date and price yet" in turn
+    assert turn.index("asking about offering:ev1") < turn.index("date and price")
+    # Nothing missing, nothing said.
+    assert "hasn't been told" not in build_user_turn([msg("in", "hi")], NOW, TZ, "ev1", [])

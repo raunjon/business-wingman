@@ -1178,3 +1178,5 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .stage-record-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 /* The lead's stage on a list row: outlined, so it reads apart from the offering beside it. */
 .lead-stage-name { border: 1px solid var(--line); border-radius: 999px; padding: 0 0.45rem; }
+/* What the lead has been told about its offering, and what it still needs (BW-79). */
+.facts-blocked { color: var(--waiting-ink); background: var(--waiting-soft); border-radius: 6px; padding: 0.25rem 0.5rem; }
