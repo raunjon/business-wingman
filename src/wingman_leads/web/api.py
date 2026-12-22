@@ -45,10 +45,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from wingman_leads.core import lead_offerings, outcomes
+from wingman_leads.channels.base import ChannelError
+from wingman_leads.core import lead_offerings, outcomes, template_sends
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
-from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message
+from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message, TemplateSend
 from wingman_leads.knowledge.models import SYSTEM_EVENTS
 
 log = logging.getLogger(__name__)
@@ -596,6 +597,117 @@ def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
         )
     log.info("API: outcome '%s' (duplicate: %s)", body.outcome, duplicate)
     return result
+
+
+class TemplateSendIn(BaseModel):
+    """A template for Wingman to send a lead on its own WhatsApp number."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lead_id: int = Field(description="Wingman's lead id, as `GET /api/leads` gives it.")
+    external_send_id: ExternalId = Field(
+        description="Your system's id for this send. Sending the same id again sends nothing "
+        "and answers `duplicate: true`."
+    )
+    template: ExternalId = Field(description="An approved template's name in templates.yaml.")
+    values: dict[str, Annotated[str, StringConstraints(max_length=1000)]] = Field(
+        default_factory=dict,
+        description="Values for the template's variables, by `<part> <key>` (`body 1`, "
+        "`header 1`, `button 1 1`). Any you leave out is filled from its source in "
+        "templates.yaml (the lead's name, its offering); a `given` one must be sent.",
+    )
+
+
+class TemplateSent(BaseModel):
+    lead_id: int
+    send_id: int = Field(description="Wingman's id for the send.")
+    message_id: int | None = Field(description="Wingman's id for the message sent.")
+    duplicate: bool
+
+
+@router.post(
+    "/leads/templates",
+    response_model=TemplateSent,
+    responses={
+        **_ERRORS,
+        404: {"model": ErrorBody, "description": "`lead_not_found`."},
+        409: {
+            "model": ErrorBody,
+            "description": "`relay_lead`: this lead writes through your system, which sends "
+            "its templates. `send_id_conflict`: the id is already used for another send.",
+        },
+        502: {"model": ErrorBody, "description": "`send_failed`: WhatsApp didn't take it."},
+    },
+    summary="Send a template",
+    description="Sends an approved template to a lead on Wingman's own WhatsApp number, after "
+    "the 24-hour window too. `template_not_approved` or `missing_value` (422) send nothing.",
+)
+def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
+    deps = request.app.state.deps
+    k = deps.holder.current
+    now = deps.clock()
+    with deps.session_factory() as session:
+        lead = session.get(Lead, body.lead_id, with_for_update=True)
+        if lead is None:
+            raise ApiError(404, "lead_not_found", "Wingman has no lead with this lead_id.")
+        stored = _stored_send(session, body.external_send_id)
+        if stored is not None:
+            if stored.lead_id != lead.id or stored.template != body.template:
+                raise ApiError(
+                    409,
+                    "send_id_conflict",
+                    "This external_send_id is already used for another lead or template.",
+                )
+            return TemplateSent(
+                lead_id=lead.id, send_id=stored.id, message_id=stored.message_id, duplicate=True
+            )
+        if lead.channel in template_sends.NOT_SENDING:
+            raise ApiError(
+                409,
+                "relay_lead",
+                "This lead writes through your own system, which sends its templates. Wingman "
+                "tells it when the lead reaches a stage (lead.stage_changed).",
+            )
+        template = template_sends.pick(k, body.template)
+        if template is None:
+            raise ApiError(422, "template_not_approved", "No approved template with this name.")
+        link = lead_offerings.current(session, lead.id, k)
+        values = template_sends.fill(template, lead, link.offering if link else None, k)
+        values |= template_sends.clean(template, {**values, **body.values})
+        try:
+            message_id = template_sends.send(
+                session, deps.core, lead, template, values, sender="api", now=now
+            )
+        except template_sends.CantSend as error:
+            raise ApiError(422, "missing_value", str(error)) from None
+        except ChannelError as error:
+            session.rollback()
+            raise ApiError(502, "send_failed", str(error)) from None
+        row = TemplateSend(
+            lead_id=lead.id,
+            template=template.name,
+            language=template.language,
+            source="api",
+            status="sent",
+            proposed=values,
+            values=values,
+            message_id=message_id,
+            external_id=body.external_send_id,
+            created_at=now,
+            decided_at=now,
+            decided_by="api",
+        )
+        session.add(row)
+        session.commit()
+        result = TemplateSent(
+            lead_id=lead.id, send_id=row.id, message_id=message_id, duplicate=False
+        )
+    log.info("API: template sent")
+    return result
+
+
+def _stored_send(session: Session, external_id: str) -> TemplateSend | None:
+    return session.scalar(select(TemplateSend).where(TemplateSend.external_id == external_id))
 
 
 def _stored_outcome(session: Session, external_id: str) -> LeadOutcome | None:

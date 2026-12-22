@@ -152,6 +152,14 @@ The one part a model writes is the suggested opening line, labelled as a suggest
 
 After the call, record how it went: **Converted**, **Maybe**, **Not interested** or **No answer**, with a reason if you like. Converted counts as `outcome_positive`, so the lead moves on along the path (to EventCo's Payment link); Not interested closes the lead as lost and takes it off the To call view; Maybe and No answer keep it where it is. A later outcome replaces an earlier Not interested. Your own system can record the same with `POST /api/leads/outcomes` (`external_lead_id`, your own `external_outcome_id`, `outcome`, `reason`); sending the same id again changes nothing. Each outcome sends a `lead.outcome_recorded` event.
 
+#### Sending the path's templates
+
+For leads on Wingman's own WhatsApp number, Wingman sends the templates in `path.yaml`. (A lead that writes through your own system gets nothing from Wingman: your system sends its templates, and `lead.stage_changed` is its cue.) A template can reach a lead after the 24-hour window, when a free-text reply can't.
+
+When a lead reaches an assistant stage with a template (EventCo's Welcome or Payment link), Wingman proposes sending it: the Desk's Stage section shows the template as the lead will read it, with each value filled from its `source` in `templates.yaml` (the lead's name, the offering's name, date, time, location, price or payment link). Change any value before sending, or dismiss it. A value with no source, or one the offering doesn't have, has to be filled in; Wingman won't send a template with a blank. **Send a template…** on the Stage section sends any approved template by hand, and your own system can ask for one with `POST /api/leads/templates` (`lead_id`, your `external_send_id`, `template`, and any `values` by `<part> <key>`, such as `button 1 1`).
+
+Like a category, each stage's template can be switched to automatic on the Settings page (Stage templates), which marks it ready once you've sent enough of its proposals unchanged. A stage that asks for money (its template carries the payment link) never sends by itself before the lead has seen its other required facts: the proposal waits, with a note saying what the lead hasn't seen yet. You can still send it yourself.
+
 ### Which offering a lead is about
 
 Every lead is about one offering, so its drafts are written for that event or product. Wingman picks it in this order:

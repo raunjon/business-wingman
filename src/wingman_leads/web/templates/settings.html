@@ -195,6 +195,50 @@
     </table>
   </div>
 </section>
+{% if stage_actions %}
+<section class="card panel" aria-labelledby="stage-actions-heading" id="stage-actions">
+  <h2 id="stage-actions-heading">Stage templates</h2>
+  <p class="muted small">
+    When a lead on your own WhatsApp number reaches one of these stages, Wingman proposes sending
+    its template. Decided counts the proposals you sent, changed or dismissed; unedited is the
+    share you sent as proposed. A stage that asks for money never sends by itself before the
+    lead has seen its other facts.
+  </p>
+  <div class="table-scroll">
+    <table class="categories">
+      <thead>
+        <tr><th scope="col">Stage</th><th scope="col">Decided</th><th scope="col">Unedited</th><th scope="col">Template</th></tr>
+      </thead>
+      <tbody>
+        {% for s in stage_actions %}
+        <tr id="stage-{{ s.stage_id }}">
+          <th scope="row">
+            {{ s.name }}
+            <span class="muted small block"><code>{{ s.template }}</code>{% if s.asks_for_money %} · asks for money{% endif %}</span>
+            {% if s.ready_for_auto %}<span class="badge">Ready for automatic</span>{% endif %}
+          </th>
+          <td>{{ s.decided }}</td>
+          <td>{% if s.unedited_rate is none %}–{% else %}{{ "%.0f%%" | format(s.unedited_rate * 100) }}{% endif %}</td>
+          <td>
+            <form method="post" action="/settings/stages/{{ s.stage_id }}/mode">
+              {% if s.mode == "auto" %}
+              <span class="mode">Automatic</span>
+              <input type="hidden" name="mode" value="approval">
+              <button type="submit" class="button button-quiet">Switch to approval</button>
+              {% else %}
+              <span class="mode">Approval</span>
+              <input type="hidden" name="mode" value="auto">
+              <button type="submit" class="button button-quiet">Switch to automatic</button>
+              {% endif %}
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 <form method="post" action="/logout" class="secondary">
   <button type="submit" class="button button-quiet">Log out</button>
 </form>

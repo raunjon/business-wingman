@@ -24,7 +24,7 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.checks.run import FactMark, check_reply, mark_facts
-from wingman_leads.core import actions, lead_facts, lead_offerings, signals, stages
+from wingman_leads.core import actions, lead_facts, lead_offerings, signals, stages, template_sends
 from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messages_after
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
@@ -794,7 +794,36 @@ def _stage(session: Session, lead: Lead, k: Knowledge) -> dict | None:
         at = stages.index(k.path, lead.stage)
         view["position"] = f"Step {at + 1} of {len(k.path.stages)}"
         view["kind_label"] = "You do this" if view["kind"] == "human" else "Wingman proposes it"
-    return {"current": view, "record": stages.DESK_EVENTS, "facts": _facts(facts)}
+    return {
+        "current": view,
+        "record": stages.DESK_EVENTS,
+        "facts": _facts(facts),
+        "proposal": _proposal(session, lead, k),
+        # Wingman sends templates only to leads on its own number; a relay lead's system does.
+        "can_send": lead.channel not in template_sends.NOT_SENDING
+        and bool(template_sends.approved(k)),
+    }
+
+
+def _proposal(session: Session, lead: Lead, k: Knowledge) -> dict | None:
+    """A template a stage proposes sending, waiting for the owner (BW-81)."""
+    row = template_sends.pending(session, lead.id)
+    if row is None or row.source != "stage":
+        return None
+    template = template_sends.pick(k, row.template)
+    stage = next((s for s in k.path.stages if s.id == row.stage), None) if k.path else None
+    if template is None or stage is None:
+        return None
+    return {
+        "id": row.id,
+        "template": template.name,
+        "stage": stage.name,
+        "text": template_sends.render(template, row.values),
+        "fields": template_sends.fields(template, row.values),
+        "missing": template_sends.missing(template, row.values),
+        "blocked_on": lead_facts.labels(template_sends.blocked_on(session, lead, stage, k)),
+        "error": row.send_error,
+    }
 
 
 def _facts(facts: lead_facts.Facts | None) -> dict | None:

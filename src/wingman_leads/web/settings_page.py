@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
+from wingman_leads.core import template_sends
 from wingman_leads.core.automation import category_stats, set_mode
 from wingman_leads.core.drafting import current_choice, save_choice
 from wingman_leads.core.reply_wait import MAX_SECONDS, clear_wait, current_wait, save_wait
@@ -42,6 +43,22 @@ def change_mode(request: Request, category_id: str, mode: Annotated[str, Form()]
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
     return RedirectResponse("/settings", status_code=303)
+
+
+@router.post("/settings/stages/{stage_id}/mode")
+def change_stage_mode(
+    request: Request, stage_id: str, mode: Annotated[str, Form()] = ""
+) -> Response:
+    """A stage's template: proposed for approval, or sent automatically (BW-81)."""
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        try:
+            template_sends.set_mode(
+                session, stage_id, mode, k=deps.holder.current, now=deps.clock()
+            )
+        except ValueError as exc:
+            return _render(request, error=str(exc), status_code=400)
+    return RedirectResponse("/settings#stage-actions", status_code=303)
 
 
 @router.post("/settings/drafting")
@@ -167,6 +184,12 @@ def _render(
             min_decided=deps.settings.auto_ready_min_decided,
             min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
         )
+        stage_actions = template_sends.stage_stats(
+            session,
+            knowledge,
+            min_decided=deps.settings.auto_ready_min_decided,
+            min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
+        )
         choice = current_choice(session, deps.settings)
         reply_wait = current_wait(session, knowledge.settings.debounce_seconds)
         whatsapp = whatsapp_status(session, deps.settings)
@@ -177,6 +200,7 @@ def _render(
         {
             "knowledge_version": knowledge.version,
             "categories": stats,
+            "stage_actions": stage_actions,
             "descriptions": {c.id: c.description for c in knowledge.categories},
             "error": error,
             "reload": reload,

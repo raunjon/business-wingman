@@ -152,6 +152,7 @@ def test_openapi_document(world):
         "/api/leads",
         "/api/leads/events",
         "/api/leads/outcomes",
+        "/api/leads/templates",
         "/api/drafts",
         "/api/drafts/{draft_id}",
         "/api/drafts/{draft_id}/send",

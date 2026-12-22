@@ -1,0 +1,485 @@
+"""Sending templates to leads on Wingman's own number (BW-81): proposed by the stage a lead
+reaches, sent by hand from the Desk or through the API; never to a relay lead.
+
+EventCo's path: Welcome (event_welcome: name, offering, date) on the first message; Call on
+ready_to_book; Payment link (event_payment_link: name, offering, payment link, price; needs the
+date, price and payment link seen) on outcome_positive.
+"""
+
+from datetime import timedelta
+from html import unescape
+
+import pytest
+from sqlalchemy import select
+from world import EVENTCO, World, result
+
+from wingman_leads.assistant.schema import Signal
+from wingman_leads.core import template_sends
+from wingman_leads.core.messaging import WindowClosed
+from wingman_leads.db.models import Lead, Message, StageSetting, TemplateSend
+from wingman_leads.knowledge.holder import KnowledgeHolder
+
+KEY = "wk_test_0123456789abcdef0123456789abcdef"
+AUTH = {"Authorization": f"Bearer {KEY}"}
+WELCOME = {"body 1": "Asha", "body 2": "Saturday Mixer, Bandra", "body 3": "Sat 19 Dec"}
+
+
+@pytest.fixture
+def world(tmp_path):
+    w = World(tmp_path, api_key=KEY)
+    w.login()
+    yield w
+    w.engine.dispose()
+
+
+def rows(world) -> list[TemplateSend]:
+    with world.factory() as session:
+        return list(session.scalars(select(TemplateSend).order_by(TemplateSend.id)))
+
+
+def lead_row(world, lead_id) -> Lead:
+    with world.factory() as session:
+        return session.get(Lead, lead_id)
+
+
+def welcomed(world, name="Asha"):
+    """A lead who just wrote: at Welcome, its template proposed."""
+    lead_id = world.inbound("Hi! Is the Saturday one still on?", name=name)
+    world.worker_pass()
+    assert lead_row(world, lead_id).stage == "welcome"
+    return lead_id
+
+
+def desk(world, lead_id) -> str:
+    return unescape(world.client.get(f"/leads/{lead_id}").text)
+
+
+def decide(world, lead_id, send_id, action="send", **values):
+    data = {"action": action, **{f"v:{k}": v for k, v in values.items()}}
+    return world.client.post(f"/leads/{lead_id}/templates/{send_id}", data=data)
+
+
+def auto(world, *stage_ids):
+    with world.factory() as session:
+        for stage_id in stage_ids:
+            session.add(StageSetting(stage_id=stage_id, mode="auto", changed_at=world.clock()))
+        session.commit()
+
+
+# ---------------------------------------------------------------- what is sent
+
+
+def test_the_stage_proposes_its_template_with_values_from_the_offering(world):
+    lead_id = welcomed(world)
+
+    [row] = rows(world)
+    assert (row.status, row.source, row.stage, row.template) == (
+        "pending",
+        "stage",
+        "welcome",
+        "event_welcome",
+    )
+    assert row.values == row.proposed == WELCOME
+    assert world.channel.templates == []  # it waits for the owner
+    page = desk(world, lead_id)
+    assert "Welcome</strong> proposes sending <code>event_welcome</code>" in page
+    assert "Hi Asha! Thanks for asking about our evenings. Our next one is Saturday Mixer, " in page
+
+
+def test_a_template_is_sent_with_its_components_and_values(world):
+    lead_id = welcomed(world)
+    [row] = rows(world)
+
+    r = decide(world, lead_id, row.id, **WELCOME)
+
+    assert r.status_code == 303
+    [(to, name, language, components)] = world.channel.templates
+    assert (to, name, language) == ("lead-1", "event_welcome", "en")
+    assert components == [
+        {
+            "type": "body",
+            "parameters": [
+                {"type": "text", "text": "Asha"},
+                {"type": "text", "text": "Saturday Mixer, Bandra"},
+                {"type": "text", "text": "Sat 19 Dec"},
+            ],
+        }
+    ]
+    [row] = rows(world)
+    assert (row.status, row.decided_by) == ("sent", "desk")
+    with world.factory() as session:
+        message = session.get(Message, row.message_id)
+        assert (message.template, message.sender, message.direction) == (
+            "event_welcome",
+            "owner",
+            "out",
+        )
+        assert message.body.startswith("Hi Asha! Thanks for asking about our evenings.")
+    assert "proposes sending" not in desk(world, lead_id)
+
+
+def test_header_and_button_values_are_sent_too():
+    template = next(
+        t for t in KnowledgeHolder(EVENTCO).current.templates if t.name == "ticket_confirmation"
+    )
+    values = {
+        "header 1": "Saturday Mixer",
+        "body 1": "Asha",
+        "body 2": "Sat 19 Dec",
+        "body 3": "7:00 PM",
+        "body 4": "The Lantern Room",
+        "button 1 1": "T-42",
+    }
+    assert template_sends.components(template, values) == [
+        {"type": "header", "parameters": [{"type": "text", "text": "Saturday Mixer"}]},
+        {
+            "type": "body",
+            "parameters": [
+                {"type": "text", "text": v}
+                for v in ("Asha", "Sat 19 Dec", "7:00 PM", "The Lantern Room")
+            ],
+        },
+        {
+            "type": "button",
+            "sub_type": "url",
+            "index": "0",
+            "parameters": [{"type": "text", "text": "T-42"}],
+        },
+    ]
+    assert (
+        template_sends.render(template, values).splitlines()[0] == "Your ticket for Saturday Mixer"
+    )
+
+
+def test_a_changed_value_is_sent_as_changed(world):
+    lead_id = welcomed(world)
+    [row] = rows(world)
+
+    decide(world, lead_id, row.id, **{**WELCOME, "body 1": "Asha R"})
+
+    [(_, _, _, components)] = world.channel.templates
+    assert components[0]["parameters"][0]["text"] == "Asha R"
+    [row] = rows(world)
+    assert row.status == "sent_edited"
+    assert row.proposed["body 1"] == "Asha"
+
+
+def test_a_proposal_can_be_dismissed(world):
+    lead_id = welcomed(world)
+    [row] = rows(world)
+
+    decide(world, lead_id, row.id, action="dismiss")
+
+    assert world.channel.templates == []
+    assert rows(world)[0].status == "dismissed"
+
+
+def test_a_missing_value_blocks_sending_with_a_reason(world):
+    lead_id = welcomed(world, name=None)
+    [row] = rows(world)
+    assert row.values["body 1"] == ""
+    assert "(1 missing)" in desk(world, lead_id)
+
+    decide(world, lead_id, row.id, **{**WELCOME, "body 1": ""})
+
+    assert world.channel.templates == []
+    [row] = rows(world)
+    assert row.status == "pending"
+    assert row.send_error == (
+        "Not sent: no value for the lead's name ({{1}} in the body). Fill it in and send again."
+    )
+    assert row.send_error in desk(world, lead_id)
+
+    decide(world, lead_id, row.id, **{**WELCOME, "body 1": "Asha"})
+    assert len(world.channel.templates) == 1
+    assert rows(world)[0].status == "sent_edited"
+
+
+def test_a_channel_failure_keeps_the_proposal_with_the_reason(world):
+    lead_id = welcomed(world)
+    [row] = rows(world)
+    world.channel.fail_with = "not_allowed"
+
+    decide(world, lead_id, row.id, **WELCOME)
+
+    [row] = rows(world)
+    assert row.status == "pending"
+    assert row.send_error.startswith("Not sent: a WhatsApp test number can only message")
+
+
+# ---------------------------------------------------------------- the 24-hour window
+
+
+def test_a_template_goes_out_after_the_window_free_text_does_not(world):
+    lead_id = welcomed(world)
+    world.clock.at += timedelta(days=3)
+
+    with world.factory() as session, pytest.raises(WindowClosed):
+        world.core.send_text(session, lead_id=lead_id, text="Hi", sender="owner", now=world.clock())
+
+    [row] = rows(world)
+    decide(world, lead_id, row.id, **WELCOME)
+    assert len(world.channel.templates) == 1
+
+
+# ---------------------------------------------------------------- by hand
+
+
+def test_any_approved_template_can_be_sent_by_hand(world):
+    lead_id = welcomed(world)
+    page = unescape(
+        world.client.get(f"/leads/{lead_id}/templates?template=ticket_confirmation").text
+    )
+    assert 'value="Asha"' in page and 'value="Saturday Mixer, Bandra"' in page
+    assert 'name="v:button 1 1" value=""' in page  # the ticket number is given by hand
+
+    r = world.client.post(
+        f"/leads/{lead_id}/templates",
+        data={
+            "template": "ticket_confirmation",
+            **{f"v:{k}": v for k, v in _ticket_values().items()},
+            "v:button 1 1": "",
+        },
+    )
+    assert r.status_code == 400
+    assert "Not sent: no value for a value you give ({{1}} in the button 1)." in unescape(r.text)
+    assert world.channel.templates == []
+
+    world.client.post(
+        f"/leads/{lead_id}/templates",
+        data={
+            "template": "ticket_confirmation",
+            **{f"v:{k}": v for k, v in _ticket_values().items()},
+        },
+    )
+    [(_, name, _, _)] = world.channel.templates
+    assert name == "ticket_confirmation"
+    assert [r.source for r in rows(world)] == ["stage", "desk"]
+
+
+def _ticket_values():
+    return {
+        "header 1": "Saturday Mixer, Bandra",
+        "body 1": "Asha",
+        "body 2": "Sat 19 Dec",
+        "body 3": "7:00 PM",
+        "body 4": "The Lantern Room",
+        "button 1 1": "T-42",
+    }
+
+
+# ---------------------------------------------------------------- automatic
+
+
+def test_an_automatic_stage_sends_its_template(world):
+    auto(world, "welcome")
+    lead_id = welcomed(world)
+    world.worker_pass()
+
+    [(to, name, _, _)] = world.channel.templates
+    assert (to, name) == ("lead-1", "event_welcome")
+    [row] = rows(world)
+    assert (row.status, row.decided_by) == ("auto_sent", "auto")
+    assert "proposes sending" not in desk(world, lead_id)
+
+
+def test_an_automatic_stage_leaves_a_proposal_with_a_missing_value(world):
+    auto(world, "welcome")
+    welcomed(world, name=None)
+    world.worker_pass()
+
+    assert world.channel.templates == []
+    assert rows(world)[0].status == "pending"
+
+
+def at_payment(world):
+    """A lead whose call went well: at Payment link, having been told nothing yet."""
+    lead_id = welcomed(world)
+    world.client.post(f"/leads/{lead_id}/templates/{rows(world)[0].id}", data={"action": "dismiss"})
+    world.inbound("Ok how do I pay?", name="Asha", n=2)
+    world.draft(
+        result(
+            signals=[
+                Signal(type="ready_to_book", strength="clear", kind=None, quote="how do I pay")
+            ]
+        )
+    )
+    world.worker_pass()
+    assert lead_row(world, lead_id).stage == "call"
+    world.client.post(f"/leads/{lead_id}/outcome", data={"outcome": "converted"})
+    assert lead_row(world, lead_id).stage == "payment"
+    return lead_id
+
+
+def test_a_payment_link_waits_until_the_lead_has_seen_the_date(world):
+    auto(world, "payment")
+    lead_id = at_payment(world)
+    world.worker_pass()
+
+    assert world.channel.templates == []
+    payment = rows(world)[-1]
+    assert (payment.stage, payment.status) == ("payment", "pending")
+    page = desk(world, lead_id)
+    assert "This asks for money before the lead has seen the date." in page
+
+    # The owner can still send it, knowingly.
+    values = dict(payment.values)
+    decide(world, lead_id, payment.id, **values)
+    [(_, name, _, components)] = world.channel.templates
+    assert name == "event_payment_link"
+    assert [p["text"] for p in components[0]["parameters"]] == [
+        "Asha",
+        "Saturday Mixer, Bandra",
+        "https://pay.example.com/ev1",
+        "1500",
+    ]
+
+
+def test_a_payment_link_goes_out_by_itself_once_the_date_was_seen(world):
+    auto(world, "payment")
+    lead_id = at_payment(world)
+    with world.factory() as session:
+        world.core.send_text(
+            session,
+            lead_id=lead_id,
+            text="It's on Sat 19 Dec at The Lantern Room.",
+            sender="owner",
+            now=world.clock(),
+        )
+        session.commit()
+
+    world.worker_pass()
+
+    [(_, name, _, _)] = world.channel.templates
+    assert name == "event_payment_link"
+    assert rows(world)[-1].status == "auto_sent"
+
+
+def test_a_newer_stage_supersedes_a_waiting_proposal(world):
+    lead_id = welcomed(world)
+    world.inbound("Ok how do I pay?", name="Asha", n=2)
+    world.draft(
+        result(
+            signals=[
+                Signal(type="ready_to_book", strength="clear", kind=None, quote="how do I pay")
+            ]
+        )
+    )
+    world.worker_pass()
+    world.client.post(f"/leads/{lead_id}/outcome", data={"outcome": "converted"})
+
+    assert [(r.stage, r.status) for r in rows(world)] == [
+        ("welcome", "superseded"),
+        ("payment", "pending"),
+    ]
+
+
+# ---------------------------------------------------------------- settings
+
+
+def test_settings_switch_a_stage_to_automatic(world):
+    page = unescape(world.client.get("/settings").text)
+    assert 'id="stage-welcome"' in page and 'id="stage-payment"' in page
+    assert "asks for money" in page
+    assert 'id="stage-call"' not in page  # a person does it
+
+    r = world.client.post("/settings/stages/welcome/mode", data={"mode": "auto"})
+    assert r.status_code == 303
+    with world.factory() as session:
+        assert session.get(StageSetting, "welcome").mode == "auto"
+    assert world.client.post("/settings/stages/call/mode", data={"mode": "auto"}).status_code == 400
+
+
+def test_stage_stats_count_the_owners_decisions(world):
+    for n, action in enumerate(["send", "send", "dismiss"], start=1):
+        lead_id = world.inbound("Hi", lead=f"lead-{n}", name="Asha")
+        world.worker_pass()
+        decide(world, lead_id, rows(world)[-1].id, action, **WELCOME)
+    with world.factory() as session:
+        [welcome, *_] = template_sends.stage_stats(session, world.holder.current)
+    assert (welcome.stage_id, welcome.decided, welcome.sent_unedited, welcome.dismissed) == (
+        "welcome",
+        3,
+        2,
+        1,
+    )
+    assert welcome.ready_for_auto is False
+
+
+# ---------------------------------------------------------------- relay leads and the API
+
+
+def relay_lead(world):
+    r = world.client.post(
+        "/api/messages/inbound",
+        json={"external_lead_id": "919812345678", "external_message_id": "w1", "body": "Hi"},
+        headers=AUTH,
+    )
+    return r.json()["lead_id"]
+
+
+def test_a_relay_lead_gets_no_template(world):
+    auto(world, "welcome")
+    lead_id = relay_lead(world)
+    world.worker_pass()
+
+    assert lead_row(world, lead_id).stage == "welcome"
+    assert rows(world) == []
+    assert world.channel.templates == []
+    assert "Send a template" not in desk(world, lead_id)
+    assert world.client.get(f"/leads/{lead_id}/templates").status_code == 409
+    r = world.client.post(
+        "/api/leads/templates",
+        json={"lead_id": lead_id, "external_send_id": "s1", "template": "event_welcome"},
+        headers=AUTH,
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "relay_lead"
+
+
+def api_send(world, **body):
+    return world.client.post("/api/leads/templates", json=body, headers=AUTH)
+
+
+def test_a_template_through_the_api(world):
+    lead_id = welcomed(world)
+    r = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["duplicate"] is False
+    [(_, name, _, components)] = world.channel.templates
+    assert name == "event_welcome"
+    assert [p["text"] for p in components[0]["parameters"]] == list(WELCOME.values())
+
+    again = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
+    assert again.json()["duplicate"] is True
+    assert len(world.channel.templates) == 1
+    conflict = api_send(
+        world, lead_id=lead_id, external_send_id="s1", template="ticket_confirmation"
+    )
+    assert conflict.status_code == 409
+
+
+def test_api_values_and_errors(world):
+    lead_id = welcomed(world)
+    r = api_send(world, lead_id=lead_id, external_send_id="s1", template="ticket_confirmation")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "missing_value"
+    assert "a value you give ({{1}} in the button 1)" in r.json()["error"]["message"]
+
+    r = api_send(
+        world,
+        lead_id=lead_id,
+        external_send_id="s2",
+        template="ticket_confirmation",
+        values={"button 1 1": "T-42"},
+    )
+    assert r.status_code == 200, r.text
+    [(_, _, _, components)] = world.channel.templates
+    assert components[-1]["parameters"] == [{"type": "text", "text": "T-42"}]
+
+    assert (
+        api_send(world, lead_id=lead_id, external_send_id="s3", template="nope").status_code == 422
+    )
+    assert (
+        api_send(world, lead_id=999, external_send_id="s4", template="event_welcome").status_code
+        == 404
+    )

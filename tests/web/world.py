@@ -51,6 +51,8 @@ EVENTS_SETTINGS = {"events_url": EVENTS_URL, "events_secret": EVENTS_SECRET}
 class RecordingChannel(SimulatorChannel):
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
+        # Templates sent (BW-81): (to, name, language, components).
+        self.templates: list[tuple[str, str, str, list[dict]]] = []
         # Set to a `ChannelError` reason to make every send fail with it.
         self.fail_with: str | None = None
 
@@ -59,6 +61,12 @@ class RecordingChannel(SimulatorChannel):
             raise ChannelError(self.fail_with)
         self.sent.append((to, text))
         return super().send_text(to, text)
+
+    def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:
+        if self.fail_with is not None:
+            raise ChannelError(self.fail_with)
+        self.templates.append((to, name, language, components))
+        return super().send_template(to, name, language, components)
 
 
 class WhatsAppRecordingChannel(RecordingChannel):
@@ -78,6 +86,10 @@ class WhatsAppRecordingChannel(RecordingChannel):
     def send_text(self, to: str, text: str) -> str:
         super().send_text(to, text)
         return f"wamid.out-{len(self.sent)}"
+
+    def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:
+        super().send_template(to, name, language, components)
+        return f"wamid.tpl-{len(self.templates)}"
 
     def check_number(self) -> NumberCheck:
         self.checks += 1

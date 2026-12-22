@@ -34,6 +34,13 @@ InterestLevel = Literal["warm", "cool", "cold"]
 Outcome = Literal["converted", "maybe", "not_interested", "no_answer"]
 # Where an outcome was recorded: on the Desk, or through the messaging API.
 OutcomeSource = Literal["desk", "api"]
+# A template Wingman sends (BW-81): proposed by a stage and waiting for the owner, sent (as
+# proposed, or with values the owner changed), dismissed, or superseded by a later proposal.
+TemplateSendStatus = Literal[
+    "pending", "sent", "sent_edited", "auto_sent", "dismissed", "superseded"
+]
+# Who asked for it: a stage the lead reached, the owner on the Desk, or the messaging API.
+TemplateSendSource = Literal["stage", "desk", "api"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
@@ -344,6 +351,49 @@ class LeadOutcome(Base):
     # The business's system's id for it (API), stored once; None from the Desk.
     external_id: Mapped[str | None] = mapped_column(String(255), unique=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class TemplateSend(Base):
+    """A template Wingman sends a Cloud API lead (BW-81), or a stage proposes sending.
+
+    `values` maps each variable ("body 1", "header 1", "button 1 1") to the value it was given;
+    `proposed` is what Wingman filled in, so an edit can be told from a send as proposed."""
+
+    __tablename__ = "template_sends"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    template: Mapped[str] = mapped_column(String(255))
+    language: Mapped[str] = mapped_column(String(32))
+    source: Mapped[TemplateSendSource] = mapped_column(
+        _choice(TemplateSendSource, "template_send_source")
+    )
+    # The stage that proposed it; None for one sent by hand.
+    stage: Mapped[str | None] = mapped_column(String(64), index=True)
+    status: Mapped[TemplateSendStatus] = mapped_column(
+        _choice(TemplateSendStatus, "template_send_status"), index=True
+    )
+    proposed: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    values: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    # Why the last try to send it failed, for the owner.
+    send_error: Mapped[str | None] = mapped_column(Text)
+    message_id: Mapped[int | None] = mapped_column(ForeignKey("messages.id"))
+    # The business's system's id for it (API), stored once.
+    external_id: Mapped[str | None] = mapped_column(String(255), unique=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    decided_by: Mapped[str | None] = mapped_column(String(32))
+
+
+class StageSetting(Base):
+    """Whether a stage's template action waits for the owner or is sent automatically (BW-81),
+    switched on the Settings page like a category's mode."""
+
+    __tablename__ = "stage_settings"
+
+    stage_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    mode: Mapped[CategoryMode] = mapped_column(_choice(CategoryMode, "stage_mode"))
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class LeadBrief(Base):
