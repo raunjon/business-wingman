@@ -29,7 +29,7 @@ from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messag
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
 from wingman_leads.core.priority import ROUTING_CODES, Priority, chat_priority
 from wingman_leads.core.views import ChatFilter, ChatSummary, LeadView, all_chats, lead_view
-from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.db.models import Draft, Lead, LeadEvent, Message
 from wingman_leads.knowledge.check import RESERVED_CATEGORY
 from wingman_leads.knowledge.models import Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
@@ -252,6 +252,7 @@ def _reply_parts(
         "draft_view": draft_view,
         "facts": [_fact(c, k) for c in draft.citations] if draft else [],
         "signals": [_signal(sig) for sig in signals.current(session, view.lead.id)],
+        "events": _lead_events(session, view.lead.id, now, k.settings.zone),
         "info": _info(view, chat, k, now, k.settings.zone),
         "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
     }
@@ -737,6 +738,29 @@ def _offering(link: lead_offerings.Link | None, k: Knowledge) -> dict:
             for o in k.offerings
         ],
     }
+
+
+# The most recent lead events the info panel lists.
+LEAD_EVENTS = 10
+
+
+def _lead_events(session: Session, lead_id: int, now: datetime, zone: ZoneInfo) -> list[dict]:
+    """What the business's own system said happened to the lead (BW-73), newest first."""
+    rows = session.scalars(
+        select(LeadEvent)
+        .where(LeadEvent.lead_id == lead_id)
+        .order_by(LeadEvent.occurred_at.desc(), LeadEvent.id.desc())
+        .limit(LEAD_EVENTS)
+    )
+    return [
+        {
+            "label": row.event.replace("_", " ").replace("-", " ").capitalize(),
+            "when": f"{day_label(row.occurred_at, now, zone)}, "
+            f"{row.occurred_at.astimezone(zone):%H:%M}",
+            "iso": row.occurred_at.isoformat(),
+        }
+        for row in rows
+    ]
 
 
 def _past_draft(draft: Draft, now: datetime, zone: ZoneInfo) -> dict:

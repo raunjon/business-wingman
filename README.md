@@ -277,6 +277,23 @@ The full description is the OpenAPI document at `/api/openapi.json` (it needs th
 
    Statuses only move forward, and the lead page shows the ticks. A failure puts the lead back in your waiting list and sends one alert; pass Meta's error code when you have it, so the owner sees what it means. Without `RELAY_SEND_URL`, a reply to a lead your system passed in is refused with a note to answer from your own system.
 
+### Lead events: what happens in your system, told to Wingman
+
+When a lead pays, cancels or reaches a step only your system sees (a ticket issued, an order shipped), tell Wingman, with the same API key:
+
+```bash
+curl -X POST https://wingman.example.com/api/leads/events \
+  -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"external_lead_id": "919812345678", "external_event_id": "pay_8xQ2", "event": "payment_received",
+       "occurred_at": "2026-12-21T10:00:00+05:30", "data": {"amount": 1500, "currency": "INR"}}'
+```
+
+- `external_lead_id` is the same id you use for the lead's messages; `external_event_id` is your id for the event, so a repeat answers `duplicate: true` and stores nothing new.
+- `event` is `payment_received`, `cancelled`, or one of your own events listed under `events` in `path.yaml` (see [Conversion path](#conversion-path)). Anything else answers `422 unknown_event`; after you take an event out of `path.yaml` and Reload, it is refused.
+- `data` is optional: a small JSON object (up to 2 KB) such as an amount or a ticket code.
+
+The answer is `200` with `{"lead_id", "event_id", "duplicate"}`, or `404 lead_not_found` when Wingman never had a message from that lead (safe to ignore). An id already used for another lead or another event answers `409 event_id_conflict`. The event shows in the chat's info panel as "Payment received", "Ticket issued" and so on, with when it happened. For now Wingman only records it: moving the lead along the path on it comes next.
+
 ### Events: what happens in Wingman, posted to your system
 
 Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 characters) and Wingman posts each of these as it happens, whatever channel the lead is on:

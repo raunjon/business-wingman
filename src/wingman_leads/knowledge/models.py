@@ -211,6 +211,9 @@ BUILTIN_EVENTS = (
     "payment_received",
     "cancelled",
 )
+# The built-in events a business's own system tells Wingman about (the events API, BW-73). The
+# others Wingman sees for itself.
+SYSTEM_EVENTS = ("payment_received", "cancelled")
 # The offering facts a lead must have seen before a stage, and the offering field each needs.
 REQUIRED_FACTS = {
     "offering.name": "name",

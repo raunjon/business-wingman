@@ -264,6 +264,22 @@ class LeadOffering(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class LeadEvent(Base):
+    """Something that happened to a lead in the business's own system (BW-73): a payment, a
+    cancellation, or one of the path's own events, passed in through the API. Recorded and
+    shown; nothing moves on it yet. `external_id` is the system's id for it, stored once."""
+
+    __tablename__ = "lead_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    external_id: Mapped[str] = mapped_column(String(255), unique=True)
+    event: Mapped[str] = mapped_column(String(255))
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    data: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 KnowledgeHow = Literal["start", "save", "reload", "restore"]
 
 
