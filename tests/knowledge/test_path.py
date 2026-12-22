@@ -148,6 +148,45 @@ def test_the_examples_have_no_notices():
         assert path_notices(load_knowledge(EXAMPLES / business)) == []
 
 
+HINDI_WELCOME = """
+- name: event_welcome
+  language: hi
+  status: pending
+  category: marketing
+  body: "Namaste {{1}}!"
+  variables:
+    - {part: body, key: "1", example: Asha}
+"""
+
+
+def test_every_language_of_a_path_template_needs_its_sources_whatever_its_status(folder):
+    with (folder / "templates.yaml").open("a") as f:
+        f.write(HINDI_WELCOME)
+
+    problems = check_knowledge(load_knowledge(folder))
+
+    assert problems == [
+        "path.yaml: stage 'welcome' sends template 'event_welcome' (hi), but {{1}} in the body "
+        "has no source in templates.yaml: say where its value comes from"
+    ]
+
+
+def test_pausing_a_language_never_changes_the_problems(folder):
+    with (folder / "templates.yaml").open("a") as f:
+        f.write(HINDI_WELCOME)
+    before = check_knowledge(load_knowledge(folder))
+    text = (folder / "templates.yaml").read_text()
+    (folder / "templates.yaml").write_text(text.replace("status: approved", "status: paused", 1))
+
+    k = load_knowledge(folder)
+
+    assert check_knowledge(k) == before
+    assert path_notices(k) == [
+        "path.yaml: stage 'welcome' sends template 'event_welcome', which isn't approved on "
+        "WhatsApp (it is paused or pending), so it can't be sent yet"
+    ]
+
+
 def test_a_template_variable_without_a_source(folder):
     text = (folder / "templates.yaml").read_text()
     text = text.replace("source: lead.name\n", "source: null\n", 1)

@@ -112,11 +112,30 @@ def test_when_the_list_was_cut_short_nothing_is_marked_missing():
     assert any("not every template" in line for line in report.summary())
 
 
-def test_a_language_is_a_template_of_its_own():
-    merged, report = merge([owned()], [template(), template(language="hi")])
+def test_a_new_language_takes_the_purpose_and_sources_of_the_one_already_there():
+    hindi = template(
+        language="hi",
+        body="Namaste {{1}}, {{2}}!",
+        variables=[
+            {"part": "body", "key": "1", "example": "Asha"},
+            {"part": "body", "key": "2", "example": "aaiye"},
+        ],
+    )
 
-    assert [(t.language, t.purpose) for t in merged] == [("en", "welcome"), ("hi", None)]
+    merged, report = merge([owned()], [template(), hindi])
+
+    assert [(t.language, t.purpose) for t in merged] == [("en", "welcome"), ("hi", "welcome")]
+    assert [(v.key, v.source) for v in merged[1].variables] == [("1", "lead.name"), ("2", "given")]
     assert report.added == ["hello (hi)"]
+    # Only the variable with nothing to copy is the owner's to look at.
+    assert report.given == ["hello (hi): {{2}} in the body"]
+
+
+def test_a_new_language_of_a_template_without_a_purpose_stays_without_one():
+    merged, report = merge([template()], [template(), template(language="hi")])
+
+    assert [(t.language, t.purpose) for t in merged] == [("en", None), ("hi", None)]
+    assert report.given == []
 
 
 def test_a_new_variable_in_a_template_with_a_purpose_is_set_to_given_and_reported():

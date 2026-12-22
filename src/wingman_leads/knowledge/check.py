@@ -195,11 +195,11 @@ def _sendable(templates: Sequence[Template], name: str, what: str, which: str) -
     if not entries:
         return [f"{PATH_FILE}: {which} isn't in {TEMPLATES_FILE}"]
     # Approval is Meta's to give and take away, so it is a notice (path_notices), not a problem.
-    # The sources are the owner's, and checked on the entries that can be sent, or all of them.
-    approved = [t for t in entries if t.status == "approved"] or entries
+    # Sources are the owner's: every language needs them, whatever its status, so a status change
+    # on WhatsApp never changes what this reports.
     problems = []
-    for t in approved:
-        language = f" ({t.language})" if len(approved) > 1 else ""
+    for t in entries:
+        language = f" ({t.language})" if len(entries) > 1 else ""
         for v in t.variables:
             if v.source is None:
                 where = v.part if v.part.startswith("button") else f"the {v.part}"

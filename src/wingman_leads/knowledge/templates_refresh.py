@@ -124,7 +124,12 @@ def merge(
     for new in fetched:
         if (new.name, new.language) in fresh:
             report.added.append(new.label)
-            merged.append(new)
+            sibling = next(
+                (t for t in existing if t.name == new.name and t.purpose is not None), None
+            )
+            # A new language of a template the owner has given a purpose is for the same thing:
+            # it takes that purpose, and the sources of matching variables.
+            merged.append(_carry_over(sibling, new, report) if sibling else new)
     report.total = len(merged)
     return merged, report
 
