@@ -38,6 +38,7 @@ from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE
 from wingman_leads.knowledge.models import Knowledge, Offering, Stage
 from wingman_leads.knowledge.templates_refresh import RefreshOutcome, refresh_holder
 from wingman_leads.knowledge.versions import KEEP, SavedVersion, VersionLog, as_text
+from wingman_leads.setup_agent.submission import meta_reasons
 from wingman_leads.web.auth import require_login
 
 router = APIRouter(dependencies=[Depends(require_login)])
@@ -303,11 +304,14 @@ def _render_templates(
 ) -> Response:
     deps = request.app.state.deps
     k: Knowledge = deps.holder.current
+    with deps.session_factory() as session:
+        reasons = meta_reasons(session)
     return request.app.state.templates.TemplateResponse(
         request,
         "knowledge_templates.html",
         {
             "templates": k.templates,
+            "reasons": reasons,
             "version": k.version,
             "can_refresh": deps.templates_source is not None,
             "no_credentials": NO_TEMPLATE_CREDENTIALS,

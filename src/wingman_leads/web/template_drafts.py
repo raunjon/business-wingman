@@ -15,11 +15,12 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
+from wingman_leads.channels.whatsapp_templates import TemplatesFetchError
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.db.models import TemplateDraft
 from wingman_leads.knowledge.loader import read_folder
 from wingman_leads.knowledge.models import ValueSource
-from wingman_leads.setup_agent import draft_store
+from wingman_leads.setup_agent import draft_store, submission
 from wingman_leads.setup_agent.drafter import PURPOSES, draft_template, existing_names
 from wingman_leads.setup_agent.drafts import (
     COST_NOTE,
@@ -51,7 +52,16 @@ class DraftView:
         self.variables = variable_rows(self.draft) if self.draft is not None else []
         self.ready = row.state == draft_store.APPROVED
         self.can_approve = (
-            self.draft is not None and not self.ready and not check_draft(self.draft, existing)
+            self.draft is not None
+            and not self.ready
+            and not check_draft(self.draft, draft_store.taken_by_others(existing, row))
+        )
+        self.submitted = row.state == draft_store.SUBMITTED
+        self.with_meta = self.submitted and row.meta_status not in draft_store.CAN_RESUBMIT
+        self.recategorised = (
+            submission.RECATEGORISED.format(before=self.draft.category, after=row.meta_category)
+            if row.meta_category and self.draft is not None
+            else None
         )
         self.versions = len(row.history or [])
         self.last_by = (row.history or [{}])[-1].get("by")
@@ -159,6 +169,53 @@ def approve(request: Request, did: int, revision: Annotated[str | None, Form()] 
     return RedirectResponse(f"/setup#draft-{did}", status_code=303)
 
 
+@router.post("/setup/drafts/{did}/submit")
+async def submit(
+    request: Request, did: int, revision: Annotated[str | None, Form()] = None
+) -> Response:
+    return await run_in_threadpool(_submit, request, did, _revision(revision))
+
+
+def _submit(request: Request, did: int, revision: int | None) -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        row = _row(session, did)
+        errors = submission.submit(session, row, deps.templates_source, deps.clock(), revision)
+    if errors:
+        return _edit(request, did, errors=errors, status_code=422)
+    return RedirectResponse(f"/setup#draft-{did}", status_code=303)
+
+
+@router.post("/setup/check-templates")
+async def check(request: Request) -> Response:
+    """Read the account's templates and apply each submitted draft's status: for when Meta's
+    webhook didn't arrive."""
+    return await run_in_threadpool(_check, request)
+
+
+def _check(request: Request) -> Response:
+    deps = request.app.state.deps
+    if not can_submit(deps):
+        raise HTTPException(status_code=409, detail=submission.NO_CREDENTIALS)
+    with deps.session_factory() as session:
+        try:
+            decisions = submission.check(session, deps.holder, deps.templates_source, deps.clock())
+        except TemplatesFetchError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        except submission.TemplatesFileNotSaved as exc:
+            submission.tell(deps.notifier, deps.settings.public_base_url, exc.decisions)
+            raise HTTPException(
+                status_code=409, detail=f"Meta's update isn't in templates.yaml yet: {exc}"
+            ) from None
+    submission.tell(deps.notifier, deps.settings.public_base_url, decisions)
+    return RedirectResponse("/setup#drafts-title", status_code=303)
+
+
+def can_submit(deps) -> bool:
+    """Wingman can create templates: it has the token and the business account id."""
+    return deps.templates_source is not None and hasattr(deps.templates_source, "create")
+
+
 @router.post("/setup/drafts/{did}/discard")
 def discard(request: Request, did: int) -> Response:
     deps = request.app.state.deps
@@ -258,6 +315,7 @@ def _edit(
             "cost_note": COST_NOTE,
             "blank_buttons": BUTTON_ROWS,
             "sources": _SOURCES,
+            "can_submit": can_submit(deps),
         }
         return request.app.state.templates.TemplateResponse(
             request, "template_draft.html", context, status_code=status_code

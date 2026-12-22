@@ -46,7 +46,7 @@
 <section class="card panel" aria-labelledby="template-{{ loop.index }}">
   <h2 id="template-{{ loop.index }}">{{ t.name }} <code class="entry-id">{{ t.language }}</code></h2>
   <dl class="facts">
-    <dt>Status</dt><dd>{{ t.status | capitalize }}</dd>
+    <dt>Status</dt><dd>{{ t.status | capitalize }}{% if reasons.get((t.name, t.language)) %} <span class="muted small">· {{ reasons[(t.name, t.language)] }}</span>{% endif %}</dd>
     <dt>Category</dt><dd>{{ t.category | capitalize }}</dd>
     <dt>Purpose</dt><dd>{% if t.purpose %}{{ t.purpose | replace("_", " ") | capitalize }}{% else %}<span class="muted">No purpose yet</span>{% endif %}</dd>
   </dl>

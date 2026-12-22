@@ -6,6 +6,7 @@
 <h1>Edit the {{ d.row.purpose | replace("_", " ") }} template</h1>
 <p class="muted small">{{ purposes[d.row.purpose] | capitalize }}. Saving keeps your version alongside Wingman's ({{ d.versions }} so far).</p>
 
+{% if d.row.meta_status in ("rejected", "paused") %}<div class="setup-banner banner-error" role="status"><strong>WhatsApp {{ d.row.meta_status }} it{% if d.row.meta_reason %}:</strong> {{ d.row.meta_reason }}{% else %}.</strong>{% endif %} Change it here, approve it and submit it again.</div>{% endif %}
 {% if errors %}<div class="setup-banner banner-error" role="alert"><strong>Not saved.</strong><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
 {% elif saved and d.row.problems %}<div class="setup-banner setup-warn" role="status"><strong>Saved as your version, but Meta would refuse it as it is:</strong><ul>{% for p in d.row.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>
 {% elif d.row.problems %}<div class="setup-banner setup-warn" role="status"><strong>Meta would refuse this as it is:</strong><ul>{% for p in d.row.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
@@ -14,8 +15,8 @@
 <form method="post" action="/setup/drafts/{{ d.row.id }}" class="card panel draft-form">
   <input type="hidden" name="revision" value="{{ d.row.revision }}">
   <div class="draft-grid">
-    <label>Name <input name="name" value="{{ t.name }}" required pattern="[a-z0-9_]+" title="lowercase letters, numbers and underscores"></label>
-    <label>Language <input name="language" value="{{ t.language }}" required></label>
+    <label>Name <input name="name" value="{{ t.name }}"{% if d.row.meta_id %} readonly{% endif %} required pattern="[a-z0-9_]+" title="lowercase letters, numbers and underscores"></label>
+    <label>Language <input name="language" value="{{ t.language }}"{% if d.row.meta_id %} readonly{% endif %} required></label>
     <label>Category
       <select name="category">{% for c in ["utility", "marketing"] %}<option value="{{ c }}"{% if t.category == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
     </label>

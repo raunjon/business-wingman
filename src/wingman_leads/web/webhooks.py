@@ -6,6 +6,10 @@ each lead message to `MessagingCore.receive_inbound`, which drops repeats by mes
 out bursts and supersedes stale drafts. Any error while storing answers 500 so Meta retries;
 a retry is safe because repeats are dropped.
 
+Template entries (`message_template_status_update`, `template_category_update`, BW-70) record
+Meta's review of a submitted template (`setup_agent.submission.apply`), and the owner is told
+when one is decided.
+
 Status entries move an outbound message's delivery status forward (`core.delivery`). A reply that
 failed puts the lead back in the owner's waiting list and sends an ntfy alert naming the lead.
 
@@ -29,6 +33,8 @@ from fastapi.responses import PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.core.delivery import Failure, alert, handle_failure, record_status
+from wingman_leads.setup_agent import submission
+from wingman_leads.setup_agent.submission import TemplateUpdate
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +110,19 @@ async def receive(request: Request) -> Response:
     phone_number_id = deps.settings.whatsapp_phone_number_id
     messages = _inbound_messages(data, phone_number_id, deps.clock)
     statuses = _statuses(data, phone_number_id, deps.clock)
+    updates = _template_updates(data, deps.settings.whatsapp_business_account_id)
+    if updates:
+        try:
+            decisions = await run_in_threadpool(_apply_templates, deps, updates)
+        except Exception as error:
+            log.error(
+                "WhatsApp webhook: template update failed (%s); Meta will retry",
+                type(error).__name__,
+            )
+            return PlainTextResponse("Error", status_code=500)
+        await run_in_threadpool(
+            submission.tell, deps.notifier, deps.settings.public_base_url, decisions
+        )
     if not messages and not statuses:
         return PlainTextResponse("OK")
     try:
@@ -184,6 +203,73 @@ def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int
                 failures.append(failure)
         session.commit()
     return new, failures
+
+
+def _apply_templates(deps, updates: list[TemplateUpdate]) -> list[submission.Decision]:
+    decisions = []
+    with deps.session_factory() as session:
+        for update in updates:
+            try:
+                decision = submission.apply(session, deps.holder, update, deps.clock())
+            except Exception:
+                # Those already applied won't be decisions on Meta's redelivery: tell them now.
+                submission.tell(deps.notifier, deps.settings.public_base_url, decisions)
+                raise
+            if decision is not None:
+                decisions.append(decision)
+    return decisions
+
+
+_TEMPLATE_FIELDS = ("message_template_status_update", "template_category_update")
+
+
+def _template_updates(data: object, business_account_id: str | None) -> list[TemplateUpdate]:
+    """Meta's news about templates on our business account: review decisions and new
+    categories. Entries for another account are skipped."""
+    if not isinstance(data, dict) or data.get("object") != "whatsapp_business_account":
+        return []
+    found: list[TemplateUpdate] = []
+    for entry in _dicts(data.get("entry")):
+        if business_account_id and str(entry.get("id")) != business_account_id:
+            continue
+        for change in _dicts(entry.get("changes")):
+            value = change.get("value")
+            if change.get("field") not in _TEMPLATE_FIELDS or not isinstance(value, dict):
+                continue
+            template_id = value.get("message_template_id")
+            fields = {
+                "meta_id": str(template_id) if template_id is not None else None,
+                "name": _text(value.get("message_template_name")),
+                "language": _text(value.get("message_template_language")),
+            }
+            if change["field"] == "template_category_update":
+                category = _text(value.get("new_category"))
+                if category and category.lower() in ("marketing", "utility", "authentication"):
+                    found.append(TemplateUpdate(**fields, category=category.lower()))
+                continue
+            event = _text(value.get("event"))
+            if event:
+                update = TemplateUpdate.from_event(event, **fields, reason=_reason_text(value))
+                if update is not None:
+                    found.append(update)
+    return found
+
+
+def _text(value: object) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _reason_text(value: dict) -> str | None:
+    """Meta's reason in words: `other_info` has a title and description for rejections and
+    pauses; `reason` is a code such as INCORRECT_CATEGORY, or NONE."""
+    info = value.get("other_info") if isinstance(value.get("other_info"), dict) else {}
+    words = [w for w in (_text(info.get("title")), _text(info.get("description"))) if w]
+    if words:
+        return ": ".join(words)
+    code = _text(value.get("reason"))
+    if code and code.upper() != "NONE":
+        return code.replace("_", " ").capitalize()
+    return None
 
 
 def _statuses(data: object, phone_number_id: str, clock) -> list[_Status]:

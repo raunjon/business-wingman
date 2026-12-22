@@ -202,6 +202,7 @@ def _render(
             "drafts": (drafts := template_drafts.views(session, deps.holder)),
             "drafted": {d.row.purpose: d.row.id for d in drafts},
             "cost_note": COST_NOTE,
+            "can_submit": template_drafts.can_submit(deps),
         }
         return request.app.state.templates.TemplateResponse(
             request, "setup.html", context, status_code=status_code
