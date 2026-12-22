@@ -1,0 +1,63 @@
+# Fixture for scripts/eval_setup.py: the example's templates as a first refresh leaves them,
+# with no purpose or source filled in.
+- name: order_payment_link
+  language: en
+  status: approved
+  category: utility
+  meta_id: '902200000000001'
+  purpose: null
+  body: 'Thanks {{1}}! Your {{2}} comes to ₹{{3}}. Pay here to confirm the order: {{4}}'
+  variables:
+  - part: body
+    key: '1'
+    example: Ravi
+    source: null
+  - part: body
+    key: '2'
+    example: Chocolate truffle cake (1 kg)
+    source: null
+  - part: body
+    key: '3'
+    example: '1100'
+    source: null
+  - part: body
+    key: '4'
+    example: https://pay.example.com/choc-truffle-cake
+    source: null
+- name: order_confirmation
+  language: en
+  status: approved
+  category: utility
+  meta_id: '902200000000002'
+  purpose: null
+  body: Payment received, {{1}}. Your {{2}} will be ready on {{3}}. Order number {{4}}.
+  footer: ShopCo Bakes
+  variables:
+  - part: body
+    key: '1'
+    example: Ravi
+    source: null
+  - part: body
+    key: '2'
+    example: Chocolate truffle cake (1 kg)
+    source: null
+  - part: body
+    key: '3'
+    example: Sat 19 Dec
+    source: null
+  - part: body
+    key: '4'
+    example: SC-1042
+    source: null
+- name: festive_offer
+  language: en
+  status: rejected
+  category: marketing
+  meta_id: '902200000000003'
+  purpose: null
+  body: Christmas is coming, {{1}}! Order a cake this week and get a brownie box free.
+  variables:
+  - part: body
+    key: '1'
+    example: Ravi
+    source: null

@@ -1,0 +1,54 @@
+# Fixture for scripts/eval_setup.py: EventCo's business with an untidy WhatsApp account. Vague
+# names, a rejected template, and one template in two languages. No purpose or source filled in.
+- name: msg_1
+  language: en
+  status: approved
+  category: marketing
+  body: Hey {{1}}! 👋 Thanks for reaching out. Our next one is {{2}} on {{3}}. Interested?
+  variables:
+  - {part: body, key: '1', example: Asha, source: null}
+  - {part: body, key: '2', example: Saturday Mixer, source: null}
+  - {part: body, key: '3', example: Sat 19 Dec, source: null}
+- name: tpl_final_v3
+  language: en
+  status: approved
+  category: utility
+  body: 'Hi {{1}}, here is where you can grab your spot for {{2}}: {{3}}'
+  variables:
+  - {part: body, key: '1', example: Asha, source: null}
+  - {part: body, key: '2', example: Saturday Mixer, source: null}
+  - {part: body, key: '3', example: 'https://pay.example.com/ev1', source: null}
+- name: confirm_v2
+  language: en
+  status: approved
+  category: utility
+  body: You're booked for {{1}} on {{2}}! Your entry code is {{3}}. See you there.
+  variables:
+  - {part: body, key: '1', example: Saturday Mixer, source: null}
+  - {part: body, key: '2', example: Sat 19 Dec, source: null}
+  - {part: body, key: '3', example: T-4821, source: null}
+- name: confirm_v2
+  language: hi
+  status: approved
+  category: utility
+  body: '{{1}} के लिए आपकी बुकिंग {{2}} को पक्की हो गई है! आपका एंट्री कोड {{3}} है। वहाँ मिलते हैं।'
+  variables:
+  - {part: body, key: '1', example: Saturday Mixer, source: null}
+  - {part: body, key: '2', example: Sat 19 Dec, source: null}
+  - {part: body, key: '3', example: T-4821, source: null}
+- name: promo_dec
+  language: en
+  status: rejected
+  category: marketing
+  body: Hi {{1}}, we missed you! Spots for {{2}} are filling up. Still keen to join?
+  variables:
+  - {part: body, key: '1', example: Asha, source: null}
+  - {part: body, key: '2', example: Saturday Mixer, source: null}
+- name: new_template_2
+  language: en
+  status: approved
+  category: utility
+  body: Thanks for coming to {{1}}, {{2}}! Hope you had a great evening.
+  variables:
+  - {part: body, key: '1', example: Saturday Mixer, source: null}
+  - {part: body, key: '2', example: Asha, source: null}

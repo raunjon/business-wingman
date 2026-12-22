@@ -126,6 +126,24 @@ and press **Reload**. A refresh replaces Meta's side of each template and keeps 
 
 The Knowledge page shows the path as steps, and you edit it like the other files. `wingman check` makes sure stage ids and event names are unique, every event is a built-in one or listed, `template_sent` and `outcome_positive` follow a step that sends a template or is yours, every template the path names is in `templates.yaml` with a source for each variable, in every language, every current offering has the facts the steps need, and every ad maps to an offering. A template that isn't approved on WhatsApp right now is shown as a note, not an error, since Meta approves and pauses templates on its own. Wingman doesn't move leads along the path yet: that comes with phase 4.
 
+### Setup agent: a proposed path from your templates
+
+Instead of filling in purposes, sources and `path.yaml` yourself, you can ask Claude to propose them:
+
+```bash
+uv run wingman setup ./knowledge
+```
+
+With the WhatsApp credentials set, it first reads your templates from WhatsApp (as `templates refresh` does). Then a Claude agent reads `templates.yaml`, `business.md`, `offerings.yaml` and any `path.yaml`, and proposes each template's purpose and each variable's source, and a conversion path: a business that confirms bookings on a call gets a call step before the payment link, one that sells in chat ends with `close`. Each choice comes with a one-line reason. It also lists the **missing templates**: for each of welcome, payment link, confirmation, thank you, reminder and follow-up, whether there is none or none approved on WhatsApp.
+
+The agent can only read. Its proposal is the two files as they would be, shown as diffs against yours, and is checked with the same checks as `wingman check` (a proposal that fails is sent back to the agent once with the problems; if it still fails, it is kept and the problems are shown with it). Nothing is written to the knowledge folder: each proposal is saved in the database with its reasons, the missing templates, the model, the prompt version and what it cost, for you to review. Applying a proposal and drafting the missing templates come next. It uses the model and effort chosen on the Settings page and needs Claude credentials, like drafting.
+
+To score the agent on three sample template sets (EventCo, ShopCo and an untidy account), which costs a few cents:
+
+```bash
+uv run python scripts/eval_setup.py
+```
+
 ## Connect WhatsApp
 
 Wingman talks to WhatsApp through Meta's official Cloud API. You need a Meta (Facebook) account, a phone number that isn't already on the WhatsApp or WhatsApp Business app, and Wingman running at a public **HTTPS** address (Meta won't call plain HTTP or `localhost`). Start with Meta's free test number; adding your own number later changes only the phone number ID.
@@ -334,7 +352,7 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 
 1. ~~**Core with the simulator.**~~ Done.
 2. ~~**WhatsApp Cloud API and your own systems:** receiving, sending and delivery status; an API to pass messages in, events posted to your system, and approvals from it.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
-3. **Setup agent:** ~~reading your WhatsApp templates~~ done. Still to come: proposing your conversion path and drafting the templates you are missing.
+3. **Setup agent:** ~~reading your WhatsApp templates~~ and ~~proposing your conversion path~~ done ([Setup agent](#setup-agent-a-proposed-path-from-your-templates)). Still to come: applying a proposal and drafting the templates you are missing.
 4. **Conversion path:** ~~interest levels~~ done ([Insights](#insights-what-wingman-notices-about-each-lead)). Still to come: facts every lead must see, a call list and briefs for hand-offs, conversion tracking.
 5. **Evals, metrics and learning** from what converted.
 6. **MCP server**, so you can ask Claude "who's warm today?"
