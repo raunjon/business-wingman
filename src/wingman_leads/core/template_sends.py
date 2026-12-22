@@ -122,13 +122,31 @@ def missing(template: Template, values: dict[str, str]) -> list[str]:
 
 
 def render(template: Template, values: dict[str, str]) -> str:
-    """The template's text as the lead reads it: header, body and footer, values filled in."""
+    """The template's text as the lead reads it: header, body, footer and its link buttons,
+    values filled in. Stored as the message's body, so what a button links to (a payment link)
+    counts as seen like any link in the text."""
     parts = [
         _fill(template.header, "header", values) if template.header_format == "text" else "",
         _fill(template.body, "body", values),
         template.footer,
     ]
+    for index, button in enumerate(template.buttons, start=1):
+        if button.url:
+            url = _fill(button.url, f"button {index}", values)
+            parts.append(f"{button.text}: {url}" if button.text else url)
     return "\n".join(p for p in parts if p)
+
+
+def fresh(
+    session: Session, row: TemplateSend, lead: Lead, template: Template, k: Knowledge
+) -> dict:
+    """A proposal's values as they would go out now: filled again from the lead's offering as it
+    is now (the owner may have moved the lead to another offering since it was proposed). Values
+    the owner changed by hand (a failed send keeps them) stay as they are."""
+    if row.values != row.proposed:
+        return dict(row.values)
+    link = lead_offerings.current(session, lead.id, k)
+    return fill(template, lead, link.offering if link else None, k)
 
 
 def components(template: Template, values: dict[str, str]) -> list[dict]:
@@ -186,9 +204,19 @@ def blocked_on(session: Session, lead: Lead, stage: Stage, k: Knowledge) -> list
 
 
 def propose(session: Session, lead: Lead, stage_id: str, k: Knowledge, now: datetime) -> None:
-    """When a lead reaches an assistant stage with a template, propose sending it. An earlier
-    proposal still waiting is superseded. Nothing for a relay lead or a template that can't be
-    sent (not approved). Flushes; the caller commits."""
+    """The lead moved to `stage_id`: a proposal still waiting from an earlier stage is
+    superseded (it would be out of date), and an assistant stage with a template proposes it.
+    Nothing is proposed for a relay lead or a template that can't be sent (not approved).
+    Flushes; the caller commits."""
+    session.execute(
+        update(TemplateSend)
+        .where(
+            TemplateSend.lead_id == lead.id,
+            TemplateSend.status == "pending",
+            TemplateSend.source == "stage",
+        )
+        .values(status="superseded", decided_at=now)
+    )
     path = k.path
     stage = next((s for s in path.stages if s.id == stage_id), None) if path else None
     if stage is None or stage.kind != "assistant" or stage.template is None:
@@ -201,15 +229,6 @@ def propose(session: Session, lead: Lead, stage_id: str, k: Knowledge, now: date
             "stage %s: template %s isn't approved; nothing proposed", stage_id, stage.template
         )
         return
-    session.execute(
-        update(TemplateSend)
-        .where(
-            TemplateSend.lead_id == lead.id,
-            TemplateSend.status == "pending",
-            TemplateSend.source == "stage",
-        )
-        .values(status="superseded", decided_at=now)
-    )
     link = lead_offerings.current(session, lead.id, k)
     values = fill(template, lead, link.offering if link else None, k)
     session.add(
@@ -331,7 +350,9 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
         try:
             lead = _locked_lead_for(session, row_id)
             row = session.get(TemplateSend, row_id)
-            if lead is None or row is None or row.status != "pending":
+            # Checked again under the lead's lock: another pass may have sent it, or tried and
+            # failed (after a timeout it may have reached the lead: never sent twice by itself).
+            if lead is None or row is None or row.status != "pending" or row.send_error:
                 session.rollback()
                 continue
             stage = next(s for s in auto if s.id == row.stage)
@@ -339,8 +360,14 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
                 session.rollback()
                 continue
             template = pick(k, row.template)
-            if template is None or missing(template, row.values):
+            if template is None:
                 session.rollback()
+                continue
+            values = fresh(session, row, lead, template, k)
+            if values != row.values:
+                row.proposed = row.values = values
+            if missing(template, row.values):
+                session.commit()
                 continue
             try:
                 decide(session, core, row, lead, k, None, by="auto", now=now)

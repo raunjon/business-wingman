@@ -483,3 +483,63 @@ def test_api_values_and_errors(world):
         api_send(world, lead_id=999, external_send_id="s4", template="event_welcome").status_code
         == 404
     )
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_moving_on_drops_a_proposal_even_to_a_stage_without_one(world):
+    lead_id = welcomed(world)
+    world.inbound("Ok how do I pay?", name="Asha", n=2)
+    world.draft(
+        result(
+            signals=[
+                Signal(type="ready_to_book", strength="clear", kind=None, quote="how do I pay")
+            ]
+        )
+    )
+    world.worker_pass()
+    assert lead_row(world, lead_id).stage == "call"
+
+    assert [r.status for r in rows(world)] == ["superseded"]
+    assert "proposes sending" not in desk(world, lead_id)
+
+
+def test_a_send_that_failed_in_another_pass_is_not_sent_again(world, monkeypatch):
+    """Two passes pick the same proposal; the first fails (maybe after reaching the lead)
+    before the second takes the lead's lock: the second sends nothing."""
+    welcomed(world)
+    auto(world, "welcome")
+    locked = template_sends._locked_lead_for
+
+    def failed_meanwhile(session, row_id):
+        with world.factory() as other:
+            other.get(TemplateSend, row_id).send_error = "Not sent: timed out."
+            other.commit()
+        return locked(session, row_id)
+
+    monkeypatch.setattr(template_sends, "_locked_lead_for", failed_meanwhile)
+    world.worker_pass()
+
+    assert world.channel.templates == []
+    assert rows(world)[0].status == "pending"
+
+
+def test_a_link_button_is_kept_in_the_stored_text():
+    template = next(
+        t for t in KnowledgeHolder(EVENTCO).current.templates if t.name == "ticket_confirmation"
+    )
+    text = template_sends.render(template, _ticket_values())
+    assert "T-42" in text.splitlines()[-1]
+
+
+def test_a_proposal_follows_the_lead_to_another_offering(world):
+    lead_id = welcomed(world)
+    world.client.post(f"/leads/{lead_id}/offering", data={"offering_id": "ev0"})
+    assert "Our next one is Friday Mixer, Lower Parel" in desk(world, lead_id)
+
+    auto(world, "welcome")
+    world.worker_pass()
+
+    [(_, _, _, components)] = world.channel.templates
+    assert components[0]["parameters"][1]["text"] == "Friday Mixer, Lower Parel"
