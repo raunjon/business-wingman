@@ -13,6 +13,9 @@
 {% elif warning_changed %}
 {% with warning_oob = true %}{% include "_reply_warning.html" %}{% endwith %}
 {% endif %}
+{% if not replace_reply and interest_changed %}
+{% with interest_oob = true %}{% include "_lead_interest.html" %}{% endwith %}
+{% endif %}
 {% if not replace_reply and offering_changed %}
 {% with offering_oob = true %}{% include "_lead_offering.html" %}{% endwith %}
 {% endif %}

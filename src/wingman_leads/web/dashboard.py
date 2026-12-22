@@ -251,6 +251,7 @@ def _reply_parts(
         "draft": card,
         "draft_view": draft_view,
         "facts": [_fact(c, k) for c in draft.citations] if draft else [],
+        "interest": _interest(view.lead),
         "signals": [_signal(sig, k) for sig in signals.current(session, view.lead.id)],
         "events": _lead_events(session, view.lead.id, now, k.settings.zone),
         "info": _info(view, chat, k, now, k.settings.zone),
@@ -458,6 +459,9 @@ def _live_chat(
     offering_changed = seen is None or seen.offerings != now_at.offerings
     if offering_changed and "offering" not in out:
         out["offering"] = _offering(lead_offerings.current(session, lead.id, k), k)
+    # Rescored after a draft, by the hourly sweep or after a rules edit (BW-76).
+    interest_changed = seen is None or seen.interest != now_at.interest
+    out["interest"] = _interest(lead)
     return {
         "lead": out,
         "live_lead": live_lead,
@@ -466,6 +470,7 @@ def _live_chat(
         "replace_reply": reply_changed and not typed,
         "warning_changed": warning_changed,
         "offering_changed": offering_changed,
+        "interest_changed": interest_changed,
         "notice": notice,
         "notice_link": notice_link,
     }
@@ -1090,6 +1095,17 @@ def _waiting(age: timedelta) -> str:
     if hours < 24:
         return f"{hours} h {minutes} min" if minutes else f"{hours} h"
     return f"{hours // 24} d {hours % 24} h"
+
+
+def _interest(lead) -> dict | None:
+    """How interested the lead looks and why (BW-76), or None until first worked out."""
+    if lead.interest is None:
+        return None
+    return {
+        "level": lead.interest,
+        "label": lead.interest.capitalize(),
+        "reasons": list(lead.interest_reasons or []),
+    }
 
 
 def _signal(signal, k: Knowledge) -> dict:

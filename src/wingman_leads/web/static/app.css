@@ -439,6 +439,15 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .chat-head .contact { font-size: 0.78rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .window-closing { color: var(--waiting-ink); font-weight: 700; }
 .window-closed { color: var(--alert); font-weight: 700; }
+/* Interest (BW-76): warm amber, cool blue, cold grey; the word says it too. */
+.interest .badge { margin-left: 0; }
+.interest-warm { color: var(--waiting-ink); background: var(--waiting-soft); }
+.interest-cool { color: var(--read); background: color-mix(in srgb, var(--read) 12%, transparent); }
+.interest-cold { color: var(--muted); background: var(--selected); }
+.interest-reasons { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+.rule-list { margin: 0.5rem 0 0; padding-left: 1.4rem; }
+.rule-list li { margin: 0.3rem 0; }
+.rule-list .badge { margin: 0 0.35rem 0 0; }
 .head-pills { margin-left: auto; display: flex; gap: 0.3rem; flex-wrap: wrap; justify-content: flex-end; }
 .chat-head .back {
   min-width: var(--tap);

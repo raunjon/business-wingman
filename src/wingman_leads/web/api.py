@@ -707,6 +707,13 @@ _EVENT_TYPES = {
         "lead's own words as `quote` and the `message_id` they are in; `data.previous`: the "
         "strength, kind and objection before, or null."
     ),
+    "lead.interest_changed": (
+        "How interested the lead looks changed (warm, cool or cold), as the interest rules in "
+        "rules.yaml work it out from its signals. `data.interest`: level, reasons (the matching "
+        "rules' reasons, in plain words), rules_version, at; `data.previous`: the level and "
+        "reasons before, or null the first time. Interest only orders leads; every lead still "
+        "gets a reply."
+    ),
     "draft.decided": (
         "A draft left the waiting list: sent, sent_edited, auto_sent, replied_by_owner, "
         "handled_outside, superseded or expired. `data.draft`, with `decided_by`: `desk`, "

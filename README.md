@@ -76,6 +76,7 @@ Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your bus
 | `templates.yaml` | *optional*: your WhatsApp message templates, what each is for and where its variables' values come from (see [WhatsApp templates](#whatsapp-templates)) |
 | `path.yaml` | *optional*: your conversion path, the steps from first message to a sale (see [Conversion path](#conversion-path)) |
 | `signals.yaml` | *optional*: the signals Wingman looks for in a lead's messages, such as `asked_price` (see [Signals you define](#signals-you-define)); without it, the six built-in ones |
+| `rules.yaml` | *optional*: how those signals make a lead warm, cool or cold, with reasons (see [Interest](#interest-warm-cool-or-cold)); without it, the built-in rules |
 
 In the Markdown files, each `## ` heading starts a section that drafts can cite. [`examples/`](examples) has two complete folders: `eventco` (sells on a phone call) and `shopco` (a home bakery that takes orders in the chat).
 
@@ -307,6 +308,7 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `message.status_changed` | A reply's delivery status moves forward | `message`, `status`, `error_code`, `error`, `at` |
 | `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
 | `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text`, `decided_by` (`desk`, `auto`, the name given through the approval API, or null when an event closed it) |
+| `lead.interest_changed` | How interested the lead looks changes (warm, cool, cold) | `interest`: `level`, `reasons`, `rules_version`, `at`; `previous`: `level`, `reasons` (null the first time) |
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
 
 Each is one JSON POST:
@@ -359,6 +361,33 @@ With each draft, Wingman reports what the lead's messages show about where they 
 ```
 
 The assistant reports only the signals listed (a signal of another type is dropped) and a kind only from that signal's `kinds`. Without `signals.yaml`, Wingman looks for the six built-in signals, as before. Once the file exists, only what it lists counts, so keep the built-in ones you still want. Edit it on the Knowledge page like the other files.
+
+#### Interest: warm, cool or cold
+
+Each lead gets an interest level with reasons, so you can see who to talk to first. The model only notices signals, each with the lead's own words; fixed rules in `rules.yaml` decide the level, so you can read and change why. Rules are checked in order: the first that matches decides the level, and every matching rule of that level gives its reason. No rule matching: `otherwise`.
+
+```yaml
+rules:
+  - level: cold
+    reason: Hasn't written in two weeks
+    when: {quiet_for_days: 14}
+
+  - level: warm
+    reason: Asked how to pay or to book
+    when: {signals: [ready_to_book]}
+
+  - level: warm
+    reason: Clearly interested and wrote this week
+    when: {signals: [interested], strength: clear, wrote_within_days: 7}
+
+otherwise:
+  level: cool
+  reason: Nothing yet shows strong interest either way
+```
+
+A rule's `when` can say `signals` (any of these), `all_signals`, `without` (none of these), `strength: clear` (only what the lead said outright counts), `wrote_within_days` and `quiet_for_days`. Without `rules.yaml`, Wingman uses built-in rules over the built-in signals (the examples start from them). `wingman check` makes sure every signal a rule names is in `signals.yaml`.
+
+Interest is worked out after each draft, again when you change the rules, and hourly, since "wrote this week" can stop being true without a new message. The Desk shows the level and its reasons; each change of level is kept with the reasons and the version of the rules that decided it, and sent as a `lead.interest_changed` event (for relay leads too). Interest only orders leads: every lead still gets a reply.
 
 To check signals against the real model (costs a few cents; needs Claude credentials):
 

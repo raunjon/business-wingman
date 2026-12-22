@@ -28,7 +28,7 @@ from fastapi.responses import RedirectResponse, Response
 
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.knowledge import forms
-from wingman_leads.knowledge.check import SIGNALS_FILE, path_notices
+from wingman_leads.knowledge.check import RULES_FILE, SIGNALS_FILE, path_notices
 from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
     CHANGED_SINCE_OPENED,
@@ -214,6 +214,7 @@ def _render_form(
 @router.get("/knowledge")
 def knowledge_page(request: Request) -> Response:
     k: Knowledge = request.app.state.deps.holder.current
+    live_files = request.app.state.deps.holder.live_files
     zone = k.settings.zone
     return request.app.state.templates.TemplateResponse(
         request,
@@ -227,7 +228,8 @@ def knowledge_page(request: Request) -> Response:
             "path_steps": _path_steps(k),
             "path_notices": path_notices(k),
             "ad_offerings": {o.id: o.name for o in k.offerings},
-            "signals_file": SIGNALS_FILE in request.app.state.deps.holder.live_files,
+            "signals_file": SIGNALS_FILE in live_files,
+            "rules_file": RULES_FILE in live_files,
         },
     )
 

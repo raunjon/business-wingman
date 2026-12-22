@@ -51,6 +51,8 @@ class Cursor:
     drafts: int = 0
     # The newest lead-offering link (BW-74): a lead moved or a suggestion confirmed.
     offerings: int = 0
+    # Sum of every lead's interest revision (BW-76): grows when a level or its reasons change.
+    interest: int = 0
 
     def encode(self) -> str:
         return ".".join(str(part) for part in astuple(self))
@@ -80,15 +82,17 @@ def cursor(session: Session) -> Cursor:
             select(func.max(SetupProposal.id)).scalar_subquery(),
             select(func.sum(TemplateDraft.revision)).scalar_subquery(),
             select(func.max(LeadOffering.id)).scalar_subquery(),
+            select(func.sum(Lead.interest_revision)).scalar_subquery(),
         )
     ).one()
-    *numbers, handled, setup, drafts, offerings = row
+    *numbers, handled, setup, drafts, offerings, interest = row
     return Cursor(
         *(int(n or 0) for n in numbers),
         _micros(handled),
         int(setup or 0),
         int(drafts or 0),
         int(offerings or 0),
+        int(interest or 0),
     )
 
 
