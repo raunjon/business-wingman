@@ -1,0 +1,25 @@
+{# Where the lead is on the path (BW-78), with Mark paid / Cancelled for a business with no system to send them. #}
+{% set stage = lead.stage %}
+{% if stage %}
+<section class="lead-stage" id="lead-stage">
+  <h3>Stage</h3>
+  {% if stage.current %}
+  {% set s = stage.current %}
+  <p><strong>{{ s.name }}</strong>{% if s.removed %} <span class="muted small">(no longer in the path)</span>{% else %} <span class="muted small">· {{ s.position }} · {{ s.kind_label }}</span>{% endif %}</p>
+  {% if s.reason %}<p class="muted small">{{ s.reason }}</p>{% endif %}
+  {% else %}
+  <p class="muted small">Not on the path yet.</p>
+  {% endif %}
+  <details class="stage-record">
+    <summary class="small">Record a payment or cancellation</summary>
+    <div class="stage-record-actions">
+      {% for event, label in stage.record.items() %}
+      <form method="post" action="/leads/{{ lead.lead_id }}/events" class="inline">
+        <input type="hidden" name="event" value="{{ event }}">
+        <button type="submit" class="button button-quiet button-small">{{ "Mark paid" if event == "payment_received" else label }}</button>
+      </form>
+      {% endfor %}
+    </div>
+  </details>
+</section>
+{% endif %}

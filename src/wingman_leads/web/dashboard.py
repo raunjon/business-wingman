@@ -8,6 +8,7 @@ redirect goes to the lead's page with an `error` code that the page turns into p
 """
 
 import math
+import uuid
 import zlib
 from datetime import datetime, timedelta
 from typing import Annotated
@@ -23,7 +24,7 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.checks.run import FactMark, check_reply, mark_facts
-from wingman_leads.core import actions, lead_offerings, signals
+from wingman_leads.core import actions, lead_offerings, signals, stages
 from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messages_after
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
@@ -256,6 +257,7 @@ def _reply_parts(
         "events": _lead_events(session, view.lead.id, now, k.settings.zone),
         "info": _info(view, chat, k, now, k.settings.zone),
         "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
+        "stage": _stage(view.lead, k),
     }
 
 
@@ -462,6 +464,11 @@ def _live_chat(
     # Rescored after a draft, by the hourly sweep or after a rules edit (BW-76).
     interest_changed = seen is None or seen.interest != now_at.interest
     out["interest"] = _interest(lead)
+    # Moved along the path, or an event recorded, by the worker or in another tab (BW-78).
+    path_changed = seen is None or seen.path != now_at.path
+    if path_changed:
+        out["stage"] = _stage(lead, k)
+        out["events"] = _lead_events(session, lead.id, now, zone)
     return {
         "lead": out,
         "live_lead": live_lead,
@@ -471,6 +478,7 @@ def _live_chat(
         "warning_changed": warning_changed,
         "offering_changed": offering_changed,
         "interest_changed": interest_changed,
+        "path_changed": path_changed,
         "notice": notice,
         "notice_link": notice_link,
     }
@@ -603,6 +611,32 @@ def choose_offering(
             lead_offerings.choose(session, lead_id, offering_id, deps.holder.current, deps.clock())
         except ValueError:
             raise HTTPException(422, "No such offering") from None
+        session.commit()
+    return RedirectResponse(f"/leads/{lead_id}", status_code=303)
+
+
+@router.post("/leads/{lead_id}/events")
+def record_event(request: Request, lead_id: int, event: Annotated[str, Form()] = "") -> Response:
+    """Mark paid / Cancelled, for a business with no system to send them (BW-78): stored as the
+    API stores a lead event, so the lead moves along the path the same way."""
+    if event not in stages.DESK_EVENTS:
+        raise HTTPException(422, "No such event")
+    deps = request.app.state.deps
+    now = deps.clock()
+    with deps.session_factory() as session:
+        lead = session.get(Lead, lead_id, with_for_update=True)
+        if lead is None:
+            raise HTTPException(404, "No such lead")
+        session.add(
+            LeadEvent(
+                lead_id=lead_id,
+                external_id=f"{stages.DESK_PREFIX}{uuid.uuid4()}",
+                event=event,
+                occurred_at=now,
+            )
+        )
+        session.flush()
+        stages.advance(session, lead, deps.holder.current, now)
         session.commit()
     return RedirectResponse(f"/leads/{lead_id}", status_code=303)
 
@@ -745,6 +779,18 @@ def _offering(link: lead_offerings.Link | None, k: Knowledge) -> dict:
     }
 
 
+def _stage(lead: Lead, k: Knowledge) -> dict | None:
+    """Where the lead is on the path, with Mark paid / Cancelled; None when there's no path."""
+    if k.path is None:
+        return None
+    view = stages.stage_view(k.path, lead)
+    if view is not None and not view["removed"]:
+        at = stages.index(k.path, lead.stage)
+        view["position"] = f"Step {at + 1} of {len(k.path.stages)}"
+        view["kind_label"] = "You do this" if view["kind"] == "human" else "Wingman proposes it"
+    return {"current": view, "record": stages.DESK_EVENTS}
+
+
 # The most recent lead events the info panel lists.
 LEAD_EVENTS = 10
 
@@ -759,7 +805,8 @@ def _lead_events(session: Session, lead_id: int, now: datetime, zone: ZoneInfo) 
     )
     return [
         {
-            "label": row.event.replace("_", " ").replace("-", " ").capitalize(),
+            "label": row.event.replace("_", " ").replace("-", " ").capitalize()
+            + (" (on the Desk)" if row.external_id.startswith(stages.DESK_PREFIX) else ""),
             "when": f"{day_label(row.occurred_at, now, zone)}, "
             f"{row.occurred_at.astimezone(zone):%H:%M}",
             "iso": row.occurred_at.isoformat(),

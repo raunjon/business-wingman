@@ -18,6 +18,8 @@
     </dl>
   </section>
 
+  {% include "_lead_path.html" %}
+
   {% include "_lead_offering.html" %}
 
   {% include "_lead_interest.html" %}
@@ -33,16 +35,6 @@
   </section>
   {% endif %}
 
-  {% if lead.events %}
-  <section class="lead-events">
-    <h3>Events</h3>
-    <ol class="history">
-      {% for e in lead.events %}
-      <li><span class="outcome">{{ e.label }}</span> <time datetime="{{ e.iso }}">{{ e.when }}</time></li>
-      {% endfor %}
-    </ol>
-  </section>
-  {% endif %}
 
   {% if lead.draft %}
   {% set draft = lead.draft %}

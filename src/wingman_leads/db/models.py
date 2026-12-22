@@ -72,6 +72,12 @@ class Lead(Base):
     interest_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # Grows whenever the level or reasons change, so an open Desk redraws them (core/live.py).
     interest_revision: Mapped[int | None] = mapped_column(default=0)
+    # Where the lead is on path.yaml (BW-78, core/stages.py): the stage's id (kept when the path
+    # drops it), when it entered and why. `stage_due`: something happened that may move it.
+    stage: Mapped[str | None] = mapped_column(String(64))
+    stage_entered_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    stage_reason: Mapped[str | None] = mapped_column(Text)
+    stage_due: Mapped[bool | None] = mapped_column(default=False, index=True)
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"
@@ -299,10 +305,26 @@ class LeadOffering(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class LeadStage(Base):
+    """A lead entering a stage of the path (BW-78): one row per move, with why."""
+
+    __tablename__ = "lead_stages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    stage: Mapped[str] = mapped_column(String(64))
+    previous_stage: Mapped[str | None] = mapped_column(String(64))
+    reason: Mapped[str] = mapped_column(Text)
+    # When what moved it happened (an event's occurred_at); `created_at` is when it was worked out.
+    entered_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class LeadEvent(Base):
     """Something that happened to a lead in the business's own system (BW-73): a payment, a
-    cancellation, or one of the path's own events, passed in through the API. Recorded and
-    shown; nothing moves on it yet. `external_id` is the system's id for it, stored once."""
+    cancellation, or one of the path's own events, passed in through the API, or recorded on the
+    Desk (Mark paid, Cancelled; `external_id` starts `desk:`). It can move the lead along the
+    path (core/stages.py). `external_id` is the system's id for it, stored once."""
 
     __tablename__ = "lead_events"
 

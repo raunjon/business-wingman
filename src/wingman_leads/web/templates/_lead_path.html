@@ -1,0 +1,15 @@
+{# Where the lead is on the path and what has happened to it (BW-78). Always on the page, so a live update with `path_oob` can replace it on its own when a payment or cancellation moves the lead. #}
+<div id="lead-path"{% if path_oob %} hx-swap-oob="true"{% endif %}>
+  {% include "_lead_stage.html" %}
+
+  {% if lead.events %}
+    <section class="lead-events">
+      <h3>Events</h3>
+      <ol class="history">
+        {% for e in lead.events %}
+        <li><span class="outcome">{{ e.label }}</span> <time datetime="{{ e.iso }}">{{ e.when }}</time></li>
+        {% endfor %}
+      </ol>
+    </section>
+  {% endif %}
+</div>

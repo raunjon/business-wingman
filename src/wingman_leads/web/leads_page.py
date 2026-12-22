@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
-from wingman_leads.core import lead_offerings, priority
+from wingman_leads.core import lead_offerings, priority, stages
 from wingman_leads.core.categories import NOT_SORTED, OTHER_LABEL, tags
 from wingman_leads.core.priority import chat_priority
 from wingman_leads.core.views import PER_PAGE, ChatFilter, ChatSummary, all_chats, count_chats
@@ -34,7 +34,20 @@ PRIORITIES = {"high": "High priority", "normal": "Normal priority", "low": "Low 
 INTEREST = {"warm": "Warm", "cool": "Cool", "cold": "Cold"}
 NEW = {"today": "New today"}
 # The order filters are shown and kept in links.
-FILTERS = ("interest", "offering", "status", "priority", "category", "channel", "new", "q")
+FILTERS = (
+    "call",
+    "stage",
+    "interest",
+    "offering",
+    "status",
+    "priority",
+    "category",
+    "channel",
+    "new",
+    "q",
+)
+# Leads at a stage a person does (a call): the call list (BW-78).
+CALL = {"1": "To call"}
 
 
 @router.get("/leads")
@@ -53,6 +66,7 @@ def leads(request: Request) -> Response:
         created_since=start_of_day(now, k.settings.zone) if chosen["new"] else None,
         interest=chosen["interest"],
         offering=lead_offerings.choice(k, chosen["offering"]) if chosen["offering"] else None,
+        stages=stages.stage_filter(k.path, chosen["stage"], bool(chosen["call"])),
     )
     rules = priority.rules(k, now)
     page = _page(request.query_params.get("page"))
@@ -65,6 +79,8 @@ def leads(request: Request) -> Response:
         links = lead_offerings.current_many(session, [c.lead.id for c in found], k)
         chats = [chat_row(c, k, now, links[c.lead.id]) for c in found]
     labels = {
+        "call": CALL,
+        "stage": _stages(k),
         "interest": INTEREST,
         "offering": _offerings(k),
         "status": STATUSES,
@@ -79,7 +95,15 @@ def leads(request: Request) -> Response:
         "chosen": chosen,
         "options": {
             name: labels[name]
-            for name in ("interest", "offering", "status", "priority", "category", "channel")
+            for name in (
+                "stage",
+                "interest",
+                "offering",
+                "status",
+                "priority",
+                "category",
+                "channel",
+            )
             if labels[name]
         },
         "active": [
@@ -91,6 +115,8 @@ def leads(request: Request) -> Response:
             if value
         ],
         "clear_url": "/leads",
+        "call_url": _url({**chosen, "call": "1"}) if _human(k) else None,
+        "calling": bool(chosen["call"]),
         "prev_url": _url(chosen, page=page - 1) if page > 1 else None,
         "next_url": _url(chosen, page=page + 1) if page < last_page else None,
         "page": page,
@@ -110,6 +136,7 @@ def chat_row(
         "offering": shown.offering.name if shown else None,
         "offering_suggested": bool(shown and shown.suggested),
         "interest": _interest(chat.lead),
+        "stage": stages.stage_view(k.path, chat.lead),
         "priority": chat_priority(chat, k=k, now=now),
         "categories": tags(k, chat.categories),
         "not_sorted": NOT_SORTED if chat.categories is None else None,
@@ -124,6 +151,8 @@ def start_of_day(now: datetime, zone: ZoneInfo) -> datetime:
 def _chosen(params, k: Knowledge, channels: list[str]) -> dict[str, str | None]:
     """The filters in the query string. A value the page doesn't know is ignored."""
     known = {
+        "call": CALL,
+        "stage": _stages(k),
         "interest": INTEREST,
         "offering": _offerings(k),
         "status": STATUSES,
@@ -139,6 +168,15 @@ def _chosen(params, k: Knowledge, channels: list[str]) -> dict[str, str | None]:
     q = (params.get("q") or "").strip()
     chosen["q"] = q[:200] or None
     return chosen
+
+
+def _human(k: Knowledge) -> list[str]:
+    return stages.human(k.path)
+
+
+def _stages(k: Knowledge) -> dict[str, str]:
+    """The path's stages by name, in order."""
+    return {s.id: s.name for s in k.path.stages} if k.path else {}
 
 
 def _offerings(k: Knowledge) -> dict[str, str]:

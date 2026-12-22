@@ -2,8 +2,9 @@
 {% from "_chat_row.html" import chat_row %}
 {% block title %}Leads · Wingman{% endblock %}
 {% block content %}
-<h1>Leads <span class="muted">{{ total }}</span></h1>
-<p class="muted small">Warm leads first, then cool, then cold; within each, whoever wrote last.</p>
+<h1>{{ "To call" if calling else "Leads" }} <span class="muted">{{ total }}</span></h1>
+<p class="muted small">{% if calling %}Leads at a step you do yourself, such as a call. {% endif %}Warm leads first, then cool, then cold; within each, whoever wrote last.</p>
+{% if call_url and not calling %}<p><a href="{{ call_url }}" class="button button-quiet button-small">To call</a></p>{% endif %}
 
 {# Folds into one "Filter" control on phones (closed unless a filter is on); always open on wider
    screens. Open by default, so without scripts every filter still shows. #}
@@ -26,6 +27,7 @@
     {# "New today" has no control of its own (it comes from the Overview); carry it along so
        applying other filters keeps it. Its chip removes it. #}
     {% if chosen.new %}<input type="hidden" name="new" value="{{ chosen.new }}">{% endif %}
+    {% if chosen.call %}<input type="hidden" name="call" value="{{ chosen.call }}">{% endif %}
     <button type="submit" class="button">Apply</button>
   </form>
 </details>

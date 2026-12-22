@@ -87,6 +87,10 @@ def make_session_factory(engine: Engine, *, events: bool = False) -> sessionmake
     """Sessions for `engine`. With `events`, every commit also writes its events for the
     business's own system (`core.events`)."""
     factory = sessionmaker(engine, expire_on_commit=False)
+    # A new message, signal or lead event marks the lead for the path's stages (BW-78).
+    from wingman_leads.core.stages import watch as watch_stages  # the models import this module
+
+    watch_stages(factory)
     if events:
         from wingman_leads.core.events import watch  # the models import this module
 

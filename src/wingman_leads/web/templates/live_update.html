@@ -16,6 +16,9 @@
 {% if not replace_reply and interest_changed %}
 {% with interest_oob = true %}{% include "_lead_interest.html" %}{% endwith %}
 {% endif %}
+{% if not replace_reply and path_changed %}
+{% with path_oob = true %}{% include "_lead_path.html" %}{% endwith %}
+{% endif %}
 {% if not replace_reply and offering_changed %}
 {% with offering_oob = true %}{% include "_lead_offering.html" %}{% endwith %}
 {% endif %}

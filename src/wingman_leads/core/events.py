@@ -14,6 +14,7 @@ What becomes an event:
 - a draft that stops waiting, or one sent automatically → `draft.decided` with its status;
 - a new or changed signal about a lead (core/signals.py) → `lead.insight`;
 - a change in how interested a lead looks (core/interest.py) → `lead.interest_changed`;
+- a lead entering a stage of the path (core/stages.py) → `lead.stage_changed`;
 - a delivery status that moves forward → `message.status_changed` (written by
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
 
@@ -32,7 +33,15 @@ from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
-from wingman_leads.db.models import Draft, Event, Lead, LeadInterest, LeadSignal, Message
+from wingman_leads.db.models import (
+    Draft,
+    Event,
+    Lead,
+    LeadInterest,
+    LeadSignal,
+    LeadStage,
+    Message,
+)
 
 EVENT_TYPES = (
     "lead.created",
@@ -46,7 +55,7 @@ EVENT_TYPES = (
 _ENABLED = "events"
 _SEEN = "_events_seen"
 # Within one commit: leads before their messages, messages before the drafts they decide.
-_RANK = {Lead: 0, Message: 1, LeadSignal: 2, LeadInterest: 3, Draft: 4}
+_RANK = {Lead: 0, Message: 1, LeadSignal: 2, LeadInterest: 3, LeadStage: 4, Draft: 5}
 
 
 def watch(factory: sessionmaker) -> None:
@@ -138,6 +147,8 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
         return _event("lead.insight", lead, _insight(session, obj), obj.created_at)
     if isinstance(obj, LeadInterest):
         return _event("lead.interest_changed", lead, _interest(obj), obj.created_at)
+    if isinstance(obj, LeadStage):
+        return _event("lead.stage_changed", lead, _stage(obj), obj.created_at)
     status = obj.status
     if before == "new":
         if status == "pending":
@@ -182,6 +193,13 @@ def _insight(session: Session, signal: LeadSignal) -> dict[str, Any]:
             if before
             else None
         ),
+    }
+
+
+def _stage(move: LeadStage) -> dict[str, Any]:
+    return {
+        "stage": {"id": move.stage, "reason": move.reason, "entered_at": _iso(move.entered_at)},
+        "previous": {"id": move.previous_stage} if move.previous_stage else None,
     }
 
 

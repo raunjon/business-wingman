@@ -19,7 +19,9 @@ from wingman_leads.db.base import UTCDateTime
 from wingman_leads.db.models import (
     Draft,
     Lead,
+    LeadEvent,
     LeadOffering,
+    LeadStage,
     Message,
     SetupProposal,
     TemplateDraft,
@@ -53,6 +55,9 @@ class Cursor:
     offerings: int = 0
     # Sum of every lead's interest revision (BW-76): grows when a level or its reasons change.
     interest: int = 0
+    # The newest stage move plus the newest lead event (BW-78): either grows when a payment,
+    # a cancellation or a signal moves a lead, or an event is recorded.
+    path: int = 0
 
     def encode(self) -> str:
         return ".".join(str(part) for part in astuple(self))
@@ -83,9 +88,11 @@ def cursor(session: Session) -> Cursor:
             select(func.sum(TemplateDraft.revision)).scalar_subquery(),
             select(func.max(LeadOffering.id)).scalar_subquery(),
             select(func.sum(Lead.interest_revision)).scalar_subquery(),
+            select(func.max(LeadStage.id)).scalar_subquery(),
+            select(func.max(LeadEvent.id)).scalar_subquery(),
         )
     ).one()
-    *numbers, handled, setup, drafts, offerings, interest = row
+    *numbers, handled, setup, drafts, offerings, interest, stage, event = row
     return Cursor(
         *(int(n or 0) for n in numbers),
         _micros(handled),
@@ -93,6 +100,7 @@ def cursor(session: Session) -> Cursor:
         int(drafts or 0),
         int(offerings or 0),
         int(interest or 0),
+        int(stage or 0) + int(event or 0),
     )
 
 

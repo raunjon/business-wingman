@@ -11,6 +11,7 @@
       <span class="lead-row small">
         <span class="chat-status chat-{{ c.status }}">{{ c.status_label }}</span>
         <span class="muted">{{ c.channel }} · {{ c.messages }} message{{ "" if c.messages == 1 else "s" }}</span>
+        {%- if c.stage %}<span class="lead-stage-name">{{ c.stage.name }}{% if c.stage.removed %} <span class="muted">(removed)</span>{% endif %}</span>{% endif %}
         {%- if c.offering %}<span class="lead-offering">{{ c.offering }}{% if c.offering_suggested %} <span class="muted">(suggested)</span>{% endif %}</span>{% endif %}
       </span>
       <span class="lead-tags">
