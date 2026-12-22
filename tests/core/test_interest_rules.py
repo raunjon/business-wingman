@@ -101,3 +101,13 @@ def test_the_version_follows_the_rules_not_their_layout():
 
     assert a.version == same.version
     assert a.version != other.version
+
+
+def test_the_sweep_skips_leads_another_pass_holds():
+    from sqlalchemy.dialects import postgresql
+
+    from wingman_leads.core.interest import sweep_query
+
+    sql = str(sweep_query(BUILTIN_RULES, NOW).compile(dialect=postgresql.dialect()))
+
+    assert sql.endswith("FOR UPDATE SKIP LOCKED")

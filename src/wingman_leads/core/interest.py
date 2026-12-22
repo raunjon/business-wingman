@@ -19,7 +19,7 @@ message gives it.
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.orm import Session
 
 from wingman_leads.core import signals
@@ -103,7 +103,17 @@ def rescore(
 def rescore_due(session: Session, rules: InterestRules, now: datetime) -> int:
     """Re-score the leads whose interest is missing, from other rules, or an hour old: at most
     `SWEEP_BATCH`, the longest unchecked first. Returns how many were re-scored."""
-    leads = session.scalars(
+    leads = session.scalars(sweep_query(rules, now)).all()
+    for lead in leads:
+        rescore(session, lead, rules, now)
+    return len(leads)
+
+
+def sweep_query(rules: InterestRules, now: datetime) -> Select[tuple[Lead]]:
+    """The leads `rescore_due` takes, locked so that two overlapping worker passes never score
+    the same lead (and send its change twice): a lead another pass, or a draft being published,
+    holds is skipped and left for the next pass."""
+    return (
         select(Lead)
         .where(
             # A lead waiting for a draft is scored when the draft is written.
@@ -117,7 +127,5 @@ def rescore_due(session: Session, rules: InterestRules, now: datetime) -> int:
         )
         .order_by(Lead.interest_checked_at.is_not(None), Lead.interest_checked_at, Lead.id)
         .limit(SWEEP_BATCH)
-    ).all()
-    for lead in leads:
-        rescore(session, lead, rules, now)
-    return len(leads)
+        .with_for_update(skip_locked=True)
+    )
