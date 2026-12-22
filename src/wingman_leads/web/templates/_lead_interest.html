@@ -1,0 +1,11 @@
+{# How interested the lead looks (BW-76). With `interest_oob`, a live update replaces it on its own; it is always on the page (hidden until worked out) so there is something to replace. #}
+{% set interest = lead.interest %}
+<section class="interest" id="lead-interest"{% if not interest %} hidden{% endif %}{% if interest_oob %} hx-swap-oob="true"{% endif %}>
+  {% if interest %}
+  <h3>Interest</h3>
+  <p><span class="badge interest-{{ interest.level }}">{{ interest.label }}</span></p>
+  <ul class="interest-reasons small">
+    {% for reason in interest.reasons %}<li>{{ reason }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>

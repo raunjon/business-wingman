@@ -16,10 +16,9 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
-def _level() -> sa.Enum:
-    return sa.Enum(
-        "warm", "cool", "cold", name="interest_level", native_enum=False, create_constraint=True
-    )
+def _level(name: str = "interest_level") -> sa.Enum:
+    # Each CHECK needs its own name: Postgres wants them unique within a table.
+    return sa.Enum("warm", "cool", "cold", name=name, native_enum=False, create_constraint=True)
 
 
 def upgrade() -> None:
@@ -32,6 +31,7 @@ def upgrade() -> None:
         batch.add_column(
             sa.Column("interest_checked_at", sa.DateTime(timezone=True), nullable=True)
         )
+        batch.add_column(sa.Column("interest_revision", sa.Integer(), nullable=True))
     op.create_table(
         "lead_interest",
         sa.Column("id", sa.Integer(), nullable=False),
@@ -39,7 +39,7 @@ def upgrade() -> None:
         sa.Column("level", _level(), nullable=False),
         sa.Column("reasons", sa.JSON(), nullable=False),
         sa.Column("rules_version", sa.String(length=16), nullable=False),
-        sa.Column("previous_level", _level(), nullable=True),
+        sa.Column("previous_level", _level("interest_previous_level"), nullable=True),
         sa.Column("previous_reasons", sa.JSON(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(
@@ -54,6 +54,7 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_lead_interest_lead_id"), table_name="lead_interest")
     op.drop_table("lead_interest")
     with op.batch_alter_table("leads") as batch:
+        batch.drop_column("interest_revision")
         batch.drop_column("interest_checked_at")
         batch.drop_column("interest_rules_version")
         batch.drop_column("interest_reasons")

@@ -84,6 +84,8 @@ def rescore(
     level, reasons = evaluate(rules, current, lead.last_inbound_at, now)
     changed = level != lead.interest
     before_level, before_reasons = lead.interest, list(lead.interest_reasons or [])
+    if changed or reasons != before_reasons:
+        lead.interest_revision = (lead.interest_revision or 0) + 1
     lead.interest = level
     lead.interest_reasons = reasons
     lead.interest_rules_version = rules.version

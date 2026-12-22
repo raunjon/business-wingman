@@ -70,6 +70,8 @@ class Lead(Base):
     interest_reasons: Mapped[list[str] | None] = mapped_column(JSON, default=list)
     interest_rules_version: Mapped[str | None] = mapped_column(String(16))
     interest_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Grows whenever the level or reasons change, so an open Desk redraws them (core/live.py).
+    interest_revision: Mapped[int | None] = mapped_column(default=0)
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"
@@ -269,7 +271,9 @@ class LeadInterest(Base):
     rules_version: Mapped[str] = mapped_column(String(16))
     # The lead's level and reasons just before (None the first time). Kept here because the
     # reasons can change without the level, which writes no snapshot.
-    previous_level: Mapped[str | None] = mapped_column(_choice(InterestLevel, "interest_level"))
+    previous_level: Mapped[str | None] = mapped_column(
+        _choice(InterestLevel, "interest_previous_level")
+    )
     previous_reasons: Mapped[list[str] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 

@@ -459,6 +459,9 @@ def _live_chat(
     offering_changed = seen is None or seen.offerings != now_at.offerings
     if offering_changed and "offering" not in out:
         out["offering"] = _offering(lead_offerings.current(session, lead.id, k), k)
+    # Rescored after a draft, by the hourly sweep or after a rules edit (BW-76).
+    interest_changed = seen is None or seen.interest != now_at.interest
+    out["interest"] = _interest(lead)
     return {
         "lead": out,
         "live_lead": live_lead,
@@ -467,6 +470,7 @@ def _live_chat(
         "replace_reply": reply_changed and not typed,
         "warning_changed": warning_changed,
         "offering_changed": offering_changed,
+        "interest_changed": interest_changed,
         "notice": notice,
         "notice_link": notice_link,
     }

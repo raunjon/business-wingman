@@ -190,3 +190,52 @@ def test_the_knowledge_page_lists_the_rules(world):
     assert 'id="interest-heading">Interest rules' in page
     assert "Hasn't written in two weeks" in page
     assert '/knowledge/edit?file=rules.yaml">Edit rules.yaml' in page
+
+
+def test_an_open_desk_redraws_interest_changed_by_a_rules_edit(world, folder):
+    from test_live_updates import _poll, _poller
+
+    lead_id = world.inbound("How much is it?")
+    world.draft(result(signals=[signal(type="asked_price", quote="how much is it")]))
+    page = world.client.get(f"/leads/{lead_id}").text
+    assert "interest-cool" in page
+
+    rules = yaml.safe_load((folder / "rules.yaml").read_text())
+    rules["rules"][-1].update(level="warm", reason="Asked the price")
+    opened = file_version((folder / "rules.yaml").read_bytes())
+    content = yaml.safe_dump(rules, sort_keys=False).encode()
+    assert world.holder.save("rules.yaml", content, opened).ok
+    world.worker_pass()
+    update = _poll(world, _poller(page))
+
+    assert update.status_code == 200
+    section = unescape(update.text[update.text.index('id="lead-interest"') :])
+    section = section[: section.index("</section>")]
+    # Only the interest section, on its own: the reply card didn't change.
+    assert 'hx-swap-oob="true"' in section
+    assert "interest-warm" in section and "Asked the price" in section
+    assert 'id="reply-area"' not in update.text
+
+
+def test_interest_appears_when_first_worked_out(world):
+    lead_id = world.inbound("Hi there")
+    page = world.client.get(f"/leads/{lead_id}").text
+
+    # Rendered hidden, so a live update has something to replace.
+    assert '<section class="interest" id="lead-interest" hidden>' in page
+
+
+def test_a_reasons_only_change_moves_the_revision(world):
+    lead_id = world.inbound("Hi there")
+    world.draft(result())  # cool, nothing yet
+    with world.factory() as session:
+        before = session.get(Lead, lead_id).interest_revision
+
+    world.inbound("How much is it?", n=2)
+    world.draft(result(signals=[signal(type="asked_price", quote="how much is it")]))
+    with world.factory() as session:
+        assert session.get(Lead, lead_id).interest_revision == before + 1
+    world.inbound("Still thinking", n=3)
+    world.draft(result())
+    with world.factory() as session:
+        assert session.get(Lead, lead_id).interest_revision == before + 1  # nothing changed
