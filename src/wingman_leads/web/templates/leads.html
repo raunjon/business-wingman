@@ -9,7 +9,7 @@
 {# Folds into one "Filter" control on phones (closed unless a filter is on); always open on wider
    screens. Open by default, so without scripts every filter still shows. #}
 <details class="filter-box" id="lead-filters" open>
-  <summary class="button button-quiet">Filter{% if active %} <span class="count">{{ active | length }}</span>{% endif %}</summary>
+  <summary class="button button-quiet">Filter{% if filtered %} <span class="count">{{ filtered | length }}</span>{% endif %}</summary>
   <form method="get" action="/leads" class="filters" role="search">
     <label class="filter-q">Search
       <input type="search" name="q" value="{{ chosen.q or '' }}" placeholder="Name, number or message" maxlength="200">
@@ -39,7 +39,7 @@
     function fit() {
       // Looked up each time: htmx swaps the page body on boosted navigation.
       var box = document.getElementById("lead-filters");
-      if (box) box.open = wide.matches || {{ "true" if active else "false" }};
+      if (box) box.open = wide.matches || {{ "true" if filtered else "false" }};
     }
     fit();
     wide.addEventListener("change", fit);
@@ -58,7 +58,7 @@
 {% if chats %}
 <ul class="leads chats" hx-boost="true">
   {% for c in chats %}
-  {{ chat_row(c) }}
+  {{ chat_row(c, brief=calling) }}
   {% endfor %}
 </ul>
 {% if prev_url or next_url %}

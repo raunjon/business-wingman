@@ -366,8 +366,9 @@ def test_the_call_list_and_the_stage_filter(world):
     world.worker_pass()
 
     to_call = world.client.get("/leads?call=1").text
-    assert f'href="/leads/{calling}"' in to_call
-    assert f'href="/leads/{asking}"' not in to_call
+    # On the call list a row opens the lead's brief (BW-80).
+    assert f'href="/leads/{calling}/brief"' in to_call
+    assert f'href="/leads/{asking}' not in to_call
     assert "<h1>To call" in to_call
     engaged = world.client.get("/leads?stage=engaged").text
     assert f'href="/leads/{asking}"' in engaged and f'href="/leads/{calling}"' not in engaged

@@ -144,6 +144,14 @@ A fact counts when a delivered message carries it: the date, time or price writt
 
 The drafter is told which of the next stage's `required_facts` the lead hasn't received yet (only those the offering has), and works them into its reply where they fit. The Desk's Stage section shows what the lead has seen and what is still to tell before the next stage. When the next stage asks for money (its template carries `offering.payment_link`), it says the stage waits until the lead has seen the rest; Wingman will hold such a template back when it sends templates.
 
+#### The brief before a call, and how it went
+
+A lead at a step you do yourself (a `human` stage, such as EventCo's Call) gets a brief: open it from a row on the Leads page's **To call** view, or **Open the brief** in the Desk's Stage section. It is one page, made for a phone: a Call button when the lead's id is a phone number, the stage and offering, how interested the lead looks and why, what it has seen and what is still to tell, its objections and questions in its own words, its own messages, and what was sent to it. Everything quoted there is the lead's own text.
+
+The one part a model writes is the suggested opening line, labelled as a suggestion. It is written only when you ask for it, and kept until the conversation moves on; then the brief says so and offers to suggest it again. Your notes on the lead are saved with the brief.
+
+After the call, record how it went: **Converted**, **Maybe**, **Not interested** or **No answer**, with a reason if you like. Converted counts as `outcome_positive`, so the lead moves on along the path (to EventCo's Payment link); Not interested closes the lead as lost and takes it off the To call view; Maybe and No answer keep it where it is. A later outcome replaces an earlier Not interested. Your own system can record the same with `POST /api/leads/outcomes` (`external_lead_id`, your own `external_outcome_id`, `outcome`, `reason`); sending the same id again changes nothing. Each outcome sends a `lead.outcome_recorded` event.
+
 ### Which offering a lead is about
 
 Every lead is about one offering, so its drafts are written for that event or product. Wingman picks it in this order:

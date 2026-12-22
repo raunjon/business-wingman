@@ -67,6 +67,7 @@ def leads(request: Request) -> Response:
         interest=chosen["interest"],
         offering=lead_offerings.choice(k, chosen["offering"]) if chosen["offering"] else None,
         stages=stages.stage_filter(k.path, chosen["stage"], bool(chosen["call"])),
+        open_only=bool(chosen["call"]),
     )
     rules = priority.rules(k, now)
     page = _page(request.query_params.get("page"))
@@ -114,6 +115,9 @@ def leads(request: Request) -> Response:
             for name, value in chosen.items()
             if value
         ],
+        # The filters chosen in the box: the call list is a view of its own, not one of them, so
+        # on a phone it doesn't open the box over the list (BW-80).
+        "filtered": [name for name, value in chosen.items() if value and name != "call"],
         "clear_url": "/leads",
         "call_url": _url({**chosen, "call": "1"}) if _human(k) else None,
         "calling": bool(chosen["call"]),

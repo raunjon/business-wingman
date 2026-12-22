@@ -1,8 +1,9 @@
 {% from "_priority.html" import marker %}
 {# One chat as the Leads page and the Overview page list it. #}
-{% macro chat_row(c) -%}
+{% macro chat_row(c, brief=false) -%}
   <li>
-    <a href="/leads/{{ c.lead_id }}" class="lead-item">
+    {# On the call list a row opens the lead's brief (BW-80), the chat everywhere else. #}
+    <a href="/leads/{{ c.lead_id }}{{ '/brief' if brief else '' }}" class="lead-item">
       <span class="lead-row"><strong>{{ c.name }}</strong><span class="muted small">{{ c.at }}</span></span>
       <span class="lead-preview">{{ c.preview }}</span>
       {%- if c.interest %}

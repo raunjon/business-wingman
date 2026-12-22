@@ -14,6 +14,7 @@ What becomes an event:
 - a draft that stops waiting, or one sent automatically → `draft.decided` with its status;
 - a new or changed signal about a lead (core/signals.py) → `lead.insight`;
 - a change in how interested a lead looks (core/interest.py) → `lead.interest_changed`;
+- how a step a person does went (core/outcomes.py) → `lead.outcome_recorded`;
 - a lead entering a stage of the path (core/stages.py) → `lead.stage_changed`;
 - a delivery status that moves forward → `message.status_changed` (written by
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
@@ -38,6 +39,7 @@ from wingman_leads.db.models import (
     Event,
     Lead,
     LeadInterest,
+    LeadOutcome,
     LeadSignal,
     LeadStage,
     Message,
@@ -55,7 +57,16 @@ EVENT_TYPES = (
 _ENABLED = "events"
 _SEEN = "_events_seen"
 # Within one commit: leads before their messages, messages before the drafts they decide.
-_RANK = {Lead: 0, Message: 1, LeadSignal: 2, LeadInterest: 3, LeadStage: 4, Draft: 5}
+_RANK = {
+    Lead: 0,
+    Message: 1,
+    LeadSignal: 2,
+    LeadInterest: 3,
+    # An outcome before the stage it moves the lead to.
+    LeadOutcome: 4,
+    LeadStage: 5,
+    Draft: 6,
+}
 
 
 def watch(factory: sessionmaker) -> None:
@@ -149,6 +160,8 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
         return _event("lead.interest_changed", lead, _interest(obj), obj.created_at)
     if isinstance(obj, LeadStage):
         return _event("lead.stage_changed", lead, _stage(obj), obj.created_at)
+    if isinstance(obj, LeadOutcome):
+        return _event("lead.outcome_recorded", lead, _outcome(obj), obj.created_at)
     status = obj.status
     if before == "new":
         if status == "pending":
@@ -193,6 +206,19 @@ def _insight(session: Session, signal: LeadSignal) -> dict[str, Any]:
             if before
             else None
         ),
+    }
+
+
+def _outcome(row: LeadOutcome) -> dict[str, Any]:
+    return {
+        "outcome": {
+            "outcome": row.outcome,
+            "reason": row.reason,
+            "stage": row.stage,
+            "source": row.source,
+            "external_id": row.external_id,
+            "recorded_at": _iso(row.created_at),
+        }
     }
 
 

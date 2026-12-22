@@ -130,6 +130,7 @@ def list_leads(
         interest=interest,
         offering=about,
         stages=stages.stage_filter(k.path, stage, to_call),
+        open_only=to_call,
     )
     with deps.session_factory() as session:
         total = count_chats(session, filters=filters)

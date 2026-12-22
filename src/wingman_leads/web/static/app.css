@@ -1180,3 +1180,24 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .lead-stage-name { border: 1px solid var(--line); border-radius: 999px; padding: 0 0.45rem; }
 /* What the lead has been told about its offering, and what it still needs (BW-79). */
 .facts-blocked { color: var(--waiting-ink); background: var(--waiting-soft); border-radius: 6px; padding: 0.25rem 0.5rem; }
+
+/* The hand-off brief (BW-80): one column, readable on a phone before a call. */
+.brief { max-width: 40rem; margin: 0 auto; }
+.brief-head h1 { margin-bottom: 0.25rem; }
+.brief-call { display: inline-block; margin: 0.25rem 0; }
+.brief-part { border-top: 1px solid var(--line); padding: 0.75rem 0; }
+.brief-part h2 { font-size: 1rem; margin: 0 0 0.5rem; }
+.brief-suggestion { margin: 0 0 0.5rem; padding: 0.5rem 0.75rem; border-left: 3px solid var(--line); font-style: italic; }
+.brief-quotes, .brief-sent { margin: 0; padding-left: 1.2rem; }
+.brief-quotes li, .brief-sent li { margin: 0.3rem 0; overflow-wrap: anywhere; }
+.brief-form { display: flex; flex-direction: column; gap: 0.5rem; align-items: stretch; }
+.brief-form textarea, .brief-form input[type="text"] { width: 100%; box-sizing: border-box; font: inherit; }
+.brief-form button { align-self: flex-start; }
+.brief-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; border: 0; padding: 0; margin: 0; }
+.brief-choice { display: flex; align-items: center; gap: 0.4rem; padding: 0.55rem 0.6rem; border: 1px solid var(--line); border-radius: var(--radius); min-height: 2.75rem; box-sizing: border-box; }
+.brief-part h2 .badge { display: inline-block; margin-left: 0.4rem; vertical-align: middle; }
+.brief-choice input[type="radio"] { width: 1.15rem; height: 1.15rem; min-height: 0; padding: 0; margin: 0; flex: 0 0 auto; }
+.brief-part { scroll-margin-top: 4.5rem; }
+.brief-history { list-style: none; margin: 0.75rem 0 0; padding: 0; }
+.brief-history li { margin: 0.3rem 0; }
+.brief-saved { color: var(--ok); margin: 0 0 0.5rem; }
