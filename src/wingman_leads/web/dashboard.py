@@ -453,6 +453,10 @@ def _live_chat(
         live_lead["warn"] = shown_warning
     # Same draft, new warning (a delivery failure noted on it): only the warning changes.
     warning_changed = not reply_changed and out["warn"] != shown_warning
+    # A lead moved or a suggestion confirmed, maybe in another tab (BW-74).
+    offering_changed = seen is None or seen.offerings != now_at.offerings
+    if offering_changed and "offering" not in out:
+        out["offering"] = _offering(lead_offerings.current(session, lead.id, k), k)
     return {
         "lead": out,
         "live_lead": live_lead,
@@ -460,6 +464,7 @@ def _live_chat(
         "ticks": [_bubble(m, lead, zone) for m in ticks],
         "replace_reply": reply_changed and not typed,
         "warning_changed": warning_changed,
+        "offering_changed": offering_changed,
         "notice": notice,
         "notice_link": notice_link,
     }

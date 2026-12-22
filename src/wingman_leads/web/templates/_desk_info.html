@@ -18,30 +18,7 @@
     </dl>
   </section>
 
-  {% set offering = lead.offering %}
-  {% if offering and offering.choices %}
-  <section class="offering" id="lead-offering">
-    <h3>Offering</h3>
-    {% if offering.name %}
-    <p><strong>{{ offering.name }}</strong><br><span class="muted small">{{ offering.how_label }}</span></p>
-    {% else %}
-    <p class="muted small">Not linked to an offering yet.</p>
-    {% endif %}
-    {% if offering.suggested %}
-    <form method="post" action="/leads/{{ lead.lead_id }}/offering" class="inline">
-      <input type="hidden" name="offering_id" value="{{ offering.id }}">
-      <button type="submit" class="button button-small">Confirm</button>
-    </form>
-    {% endif %}
-    <form method="post" action="/leads/{{ lead.lead_id }}/offering" class="offering-change">
-      <label for="offering-choice" class="small">{{ "Move to" if offering.name else "Link to" }}</label>
-      <select id="offering-choice" name="offering_id">
-        {% for o in offering.choices %}<option value="{{ o.id }}"{% if o.id == offering.id %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
-      </select>
-      <button type="submit" class="button button-quiet button-small">{{ "Move" if offering.name else "Link" }}</button>
-    </form>
-  </section>
-  {% endif %}
+  {% include "_lead_offering.html" %}
 
   {% if lead.signals %}
   <section class="signals">

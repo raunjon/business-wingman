@@ -256,3 +256,21 @@ def test_choosing_the_offering_the_lead_already_has_keeps_the_draft(world):
     world.client.post(f"/leads/{lead_id}/offering", data={"offering_id": "ev1"})
 
     assert world.draft_row(first).status == "pending"
+
+
+def test_an_open_desk_shows_an_offering_change_made_elsewhere(world):
+    from test_live_updates import _poll, _poller
+
+    lead_id = world.inbound()
+    world.draft(result(offering="ev0"))
+    page = world.client.get(f"/leads/{lead_id}").text
+    assert "Confirm" in page
+
+    # Confirmed in another tab: the offering stays ev0, so no draft is touched.
+    world.client.post(f"/leads/{lead_id}/offering", data={"offering_id": "ev0"})
+    update = _poll(world, _poller(page))
+
+    assert update.status_code == 200
+    section = update.text[update.text.index('id="lead-offering"') :]
+    section = section[: section.index("</section>")]
+    assert "Chosen by you" in section and "Confirm" not in section
