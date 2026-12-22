@@ -65,13 +65,18 @@ def suggest(
     now: datetime,
 ) -> Opening:
     """The cached line when it is still for the newest message; otherwise a new one, stored.
-    The caller commits."""
+
+    Commits what the session holds before asking the model, so no write lock is held during the
+    call (SQLite locks the whole database for a write); the caller commits the line."""
     newest = _newest(session, lead_id)
-    brief = brief_row(session, lead_id)
-    if brief.opening_line is not None and brief.opening_message_id == newest:
-        return Opening(brief.opening_line, False, brief.opening_at)
-    line = writer.write(k, name, offering, _turns(session, lead_id))
+    cached = current(session, lead_id)
+    if cached.line is not None and not cached.stale:
+        return cached
+    turns = _turns(session, lead_id)
+    session.commit()
+    line = writer.write(k, name, offering, turns)
     if line:
+        brief = brief_row(session, lead_id)
         brief.opening_line = line.strip()[:MAX_LINE]
         brief.opening_message_id = newest
         brief.opening_at = now

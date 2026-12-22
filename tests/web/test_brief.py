@@ -174,6 +174,27 @@ def test_the_opening_line_is_offered_again_when_the_conversation_changes(world):
     assert "moved on" not in section(brief(world, lead_id), 'id="opening"')
 
 
+def test_no_write_lock_is_held_while_the_model_writes(world):
+    lead_id = at_call(world)
+    other_writes = []
+
+    def write(*args):
+        # Another request writes while the model is working: it must not wait on this one.
+        with world.factory() as session:
+            session.add(LeadBrief(lead_id=lead_id, notes="Typed meanwhile"))
+            session.commit()
+        other_writes.append(True)
+        return "Hi Asha!"
+
+    opener(world).write = write
+    world.client.post(f"/leads/{lead_id}/brief/opening")
+
+    assert other_writes == [True]
+    with world.factory() as session:
+        [row] = session.scalars(select(LeadBrief)).all()
+    assert (row.notes, row.opening_line) == ("Typed meanwhile", "Hi Asha!")
+
+
 def test_no_line_when_the_model_writes_none(world):
     lead_id = at_call(world)
     opener(world).write = lambda *args: None
