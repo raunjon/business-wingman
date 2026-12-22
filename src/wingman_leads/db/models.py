@@ -267,6 +267,10 @@ class LeadInterest(Base):
     level: Mapped[str] = mapped_column(_choice(InterestLevel, "interest_level"))
     reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
     rules_version: Mapped[str] = mapped_column(String(16))
+    # The lead's level and reasons just before (None the first time). Kept here because the
+    # reasons can change without the level, which writes no snapshot.
+    previous_level: Mapped[str | None] = mapped_column(_choice(InterestLevel, "interest_level"))
+    previous_reasons: Mapped[list[str] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 

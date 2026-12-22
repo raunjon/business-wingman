@@ -83,6 +83,7 @@ def rescore(
     current = {s.type: s for s in signals.current(session, lead.id)}
     level, reasons = evaluate(rules, current, lead.last_inbound_at, now)
     changed = level != lead.interest
+    before_level, before_reasons = lead.interest, list(lead.interest_reasons or [])
     lead.interest = level
     lead.interest_reasons = reasons
     lead.interest_rules_version = rules.version
@@ -94,6 +95,8 @@ def rescore(
         level=level,
         reasons=reasons,
         rules_version=rules.version,
+        previous_level=before_level,
+        previous_reasons=before_reasons if before_level is not None else None,
         created_at=now,
     )
     session.add(snapshot)

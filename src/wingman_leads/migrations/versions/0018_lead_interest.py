@@ -39,6 +39,8 @@ def upgrade() -> None:
         sa.Column("level", _level(), nullable=False),
         sa.Column("reasons", sa.JSON(), nullable=False),
         sa.Column("rules_version", sa.String(length=16), nullable=False),
+        sa.Column("previous_level", _level(), nullable=True),
+        sa.Column("previous_reasons", sa.JSON(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(
             ["lead_id"], ["leads.id"], name=op.f("fk_lead_interest_lead_id_leads")

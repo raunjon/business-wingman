@@ -87,6 +87,21 @@ def test_a_new_signal_changes_the_level_with_a_snapshot_and_an_event(world):
     }
 
 
+def test_previous_reasons_are_the_ones_just_before_the_change(world):
+    world.inbound("Hi there")
+    world.draft(result())  # cool: nothing yet
+    world.inbound("How much is it?", n=2)
+    world.draft(result(signals=[signal(type="asked_price", quote="how much is it")]))  # still cool
+    world.inbound("Ok how do I pay?", n=3)
+    world.draft(result(signals=[signal()]))
+
+    assert [s.level for s in snapshots(world)] == ["cool", "warm"]
+    assert changes(world)[-1]["previous"] == {
+        "level": "cool",
+        "reasons": ["Asking about the price, venue or who comes"],
+    }
+
+
 def test_an_unchanged_level_writes_nothing(world):
     world.inbound("How do I pay?")
     world.draft(result(signals=[signal()]))

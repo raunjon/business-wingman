@@ -137,7 +137,7 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
     if isinstance(obj, LeadSignal):
         return _event("lead.insight", lead, _insight(session, obj), obj.created_at)
     if isinstance(obj, LeadInterest):
-        return _event("lead.interest_changed", lead, _interest(session, obj), obj.created_at)
+        return _event("lead.interest_changed", lead, _interest(obj), obj.created_at)
     status = obj.status
     if before == "new":
         if status == "pending":
@@ -185,13 +185,13 @@ def _insight(session: Session, signal: LeadSignal) -> dict[str, Any]:
     }
 
 
-def _interest(session: Session, snapshot: LeadInterest) -> dict[str, Any]:
-    before = session.scalar(
-        select(LeadInterest)
-        .where(LeadInterest.lead_id == snapshot.lead_id, LeadInterest.id < snapshot.id)
-        .order_by(LeadInterest.id.desc())
-        .limit(1)
-    )
+def _interest(snapshot: LeadInterest) -> dict[str, Any]:
+    previous = None
+    if snapshot.previous_level is not None:
+        previous = {
+            "level": snapshot.previous_level,
+            "reasons": list(snapshot.previous_reasons or []),
+        }
     return {
         "interest": {
             "level": snapshot.level,
@@ -199,9 +199,7 @@ def _interest(session: Session, snapshot: LeadInterest) -> dict[str, Any]:
             "rules_version": snapshot.rules_version,
             "at": _iso(snapshot.created_at),
         },
-        "previous": (
-            {"level": before.level, "reasons": list(before.reasons or [])} if before else None
-        ),
+        "previous": previous,
     }
 
 
