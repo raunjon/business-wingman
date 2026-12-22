@@ -131,29 +131,31 @@ def apply(
 ) -> Decision | None:
     """Record what Meta said on the draft it is about (if any) and in templates.yaml. Returns the
     decision when a submitted draft was just approved, rejected or disabled."""
-    decision = None
-    before = None
-    with draft_store._CHANGING:
-        row = _find(session, update)
-        if row is not None:
-            session.refresh(row)
-            before = {f: getattr(row, f) for f in _REVIEW_FIELDS}
-            decision = _on_draft(row, update, now)
-            session.commit()
-    try:
-        _on_file(session, holder, update, row, now)
-    except TemplatesFileBusy:
-        if row is not None:
-            # Undo the draft's change so Meta's redelivery is seen as new: the file is written
-            # and the owner told then.
-            with draft_store._CHANGING:
+    with _APPLY:
+        decision = None
+        before = None
+        with draft_store._CHANGING:
+            row = _find(session, update)
+            if row is not None:
                 session.refresh(row)
-                for field, value in before.items():
-                    setattr(row, field, value)
-                draft_store._changed(row, now)
+                before = {f: getattr(row, f) for f in _REVIEW_FIELDS}
+                decision = _on_draft(row, update, now)
                 session.commit()
-        raise
-    return decision
+        try:
+            _on_file(session, holder, update, row, now)
+        except TemplatesFileNotSaved as exc:
+            if row is not None:
+                # Undo the draft's change so Meta's redelivery is seen as new: the file is
+                # written and the owner told then.
+                with draft_store._CHANGING:
+                    session.refresh(row)
+                    for field, value in before.items():
+                        setattr(row, field, value)
+                    row.error = f"Meta's update isn't in templates.yaml yet: {exc}"
+                    draft_store._changed(row, now)
+                    session.commit()
+            raise
+        return decision
 
 
 _REVIEW_FIELDS = ("meta_status", "meta_reason", "meta_category", "decided_at")
@@ -176,7 +178,11 @@ def check(session: Session, holder: KnowledgeHolder, source, now: datetime) -> l
             TemplateUpdate(found.meta_id, found.name, found.language, category=found.category),
             TemplateUpdate(found.meta_id, found.name, found.language, status=found.status),
         ):
-            decision = apply(session, holder, update, now)
+            try:
+                decision = apply(session, holder, update, now)
+            except TemplatesFileNotSaved as exc:
+                exc.decisions = decisions  # the ones made before it, still to be told
+                raise
             if decision is not None:
                 decisions.append(decision)
     return decisions
@@ -252,14 +258,15 @@ def _on_draft(row: TemplateDraft, update: TemplateUpdate, now: datetime) -> Deci
     return None
 
 
-class TemplatesFileBusy(Exception):
-    """templates.yaml kept changing while Meta's update was being written; the caller should
-    let Meta retry the delivery."""
+class TemplatesFileNotSaved(Exception):
+    """Meta's update couldn't be written into templates.yaml (it kept changing, or the save
+    failed); the caller should let Meta deliver it again."""
 
 
-# One read-modify-save of templates.yaml at a time from here; edits made elsewhere (the editor,
-# a refresh) are caught by the holder's version check and retried.
-_FILE = threading.Lock()
+# One Meta update at a time, from the draft to the file, so the file ends with the last update
+# the draft has. Edits made elsewhere (the editor, a refresh) are caught by the holder's version
+# check and retried.
+_APPLY = threading.Lock()
 FILE_ATTEMPTS = 3
 
 
@@ -271,36 +278,30 @@ def _on_file(
     now: datetime,
 ) -> None:
     """Write the change into templates.yaml: the new status or category of a template listed
-    there, and an approved draft that isn't there yet. Raises TemplatesFileBusy if the file
-    keeps changing underneath."""
-    with _FILE:
-        for _ in range(FILE_ATTEMPTS):
-            result = _write_file(holder, update, row)
-            if result is None or result.errors != [CHANGED_SINCE_OPENED]:
-                break
-        else:
-            raise TemplatesFileBusy()
-    if result is None:
-        if row is not None and update.status == "approved" and row.added_version is None:
-            # Already there as approved: this submission is published.
-            with draft_store._CHANGING:
-                session.refresh(row)
-                row.added_version = holder.current.version
-                draft_store._changed(row, now)
-                session.commit()
-        return
+    there, and an approved draft that isn't there yet. Raises TemplatesFileNotSaved if it
+    can't be saved."""
+    for _ in range(FILE_ATTEMPTS):
+        result = _write_file(holder, update, row)
+        if result is None or result.errors != [CHANGED_SINCE_OPENED]:
+            break
+    if result is not None and not result.ok:
+        raise TemplatesFileNotSaved("; ".join(result.errors))
     if row is None:
-        if not result.ok:
-            log.warning("Template status not written to templates.yaml: %s", result.errors)
         return
-    with draft_store._CHANGING:
-        session.refresh(row)
-        if result.ok and update.status == "approved":
-            row.added_version, row.error = result.version, None
-        elif not result.ok:
-            row.error = "Not added to templates.yaml: " + "; ".join(result.errors)
-        draft_store._changed(row, now)
-        session.commit()
+    if update.status == "approved" and row.added_version is None:
+        with draft_store._CHANGING:
+            session.refresh(row)
+            # Written now, or already there as approved: this submission is published.
+            row.added_version = result.version if result is not None else holder.current.version
+            row.error = None
+            draft_store._changed(row, now)
+            session.commit()
+    elif row.error:
+        with draft_store._CHANGING:
+            session.refresh(row)
+            row.error = None
+            draft_store._changed(row, now)
+            session.commit()
 
 
 def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDraft | None):

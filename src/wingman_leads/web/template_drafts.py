@@ -202,6 +202,11 @@ def _check(request: Request) -> Response:
             decisions = submission.check(session, deps.holder, deps.templates_source, deps.clock())
         except TemplatesFetchError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from None
+        except submission.TemplatesFileNotSaved as exc:
+            submission.tell(deps.notifier, deps.settings.public_base_url, exc.decisions)
+            raise HTTPException(
+                status_code=409, detail=f"Meta's update isn't in templates.yaml yet: {exc}"
+            ) from None
     submission.tell(deps.notifier, deps.settings.public_base_url, decisions)
     return RedirectResponse("/setup#drafts-title", status_code=303)
 

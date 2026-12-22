@@ -209,7 +209,12 @@ def _apply_templates(deps, updates: list[TemplateUpdate]) -> list[submission.Dec
     decisions = []
     with deps.session_factory() as session:
         for update in updates:
-            decision = submission.apply(session, deps.holder, update, deps.clock())
+            try:
+                decision = submission.apply(session, deps.holder, update, deps.clock())
+            except Exception:
+                # Those already applied won't be decisions on Meta's redelivery: tell them now.
+                submission.tell(deps.notifier, deps.settings.public_base_url, decisions)
+                raise
             if decision is not None:
                 decisions.append(decision)
     return decisions

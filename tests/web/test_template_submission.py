@@ -519,3 +519,66 @@ def test_checking_again_keeps_owner_edits_to_an_approved_template(tmp_path, fold
     assert w.client.post("/setup/check-templates").status_code == 303
 
     assert templates(folder)[("event_thank_you", "en")].purpose == "reminder"
+
+
+def signed(value_list: list[tuple[str, dict]]) -> tuple[bytes, dict]:
+    body = json.dumps(
+        {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "id": "102290129340398",
+                    "changes": [{"field": f, "value": v} for f, v in value_list],
+                }
+            ],
+        }
+    ).encode()
+    sig = "sha256=" + hmac.new(WHATSAPP_APP_SECRET.encode(), body, hashlib.sha256).hexdigest()
+    return body, {"X-Hub-Signature-256": sig}
+
+
+def test_any_failed_save_makes_meta_retry_and_says_why(tmp_path, folder, monkeypatch):
+    from wingman_leads.knowledge.holder import ReloadResult
+
+    w, _ = submitted(tmp_path, folder)
+    monkeypatch.setattr(
+        w.holder,
+        "save",
+        lambda *a: ReloadResult(False, w.holder.current.version, ["offerings_url didn't answer"]),
+    )
+    body, headers = signed([("message_template_status_update", status("APPROVED"))])
+
+    r = w.client.post("/webhooks/whatsapp", content=body, headers=headers)
+
+    assert r.status_code == 500
+    saved = row(w)
+    assert saved.meta_status == "pending"
+    assert "offerings_url didn't answer" in saved.error
+
+
+def test_earlier_decisions_in_a_failed_batch_are_still_told(tmp_path, folder, monkeypatch):
+    from wingman_leads.knowledge.holder import ReloadResult
+
+    w, _ = submitted(tmp_path, folder)
+    real = w.holder.save
+    calls = []
+
+    def second_fails(name, content, opened):
+        calls.append(name)
+        if len(calls) > 1:
+            return ReloadResult(False, w.holder.current.version, ["disk full"])
+        return real(name, content, opened)
+
+    monkeypatch.setattr(w.holder, "save", second_fails)
+    body, headers = signed(
+        [
+            ("message_template_status_update", status("APPROVED")),
+            ("message_template_status_update", status("PAUSED")),
+        ]
+    )
+
+    r = w.client.post("/webhooks/whatsapp", content=body, headers=headers)
+
+    assert r.status_code == 500
+    assert row(w).meta_status == "approved"
+    assert "approved event_thank_you" in w.notifier.sent[-1][1]
