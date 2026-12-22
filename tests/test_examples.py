@@ -17,6 +17,7 @@ FILES = (
     "categories.yaml",
     "templates.yaml",
     "path.yaml",
+    "signals.yaml",
 )
 URL = re.compile(r"https?://[^\s)>\"']+")
 
@@ -35,7 +36,7 @@ def test_has_every_knowledge_file(folder):
 
 
 def test_ids_are_unique(folder):
-    for name in ("offerings.yaml", "faqs.yaml", "categories.yaml"):
+    for name in ("offerings.yaml", "faqs.yaml", "categories.yaml", "signals.yaml"):
         ids = [entry["id"] for entry in load(folder, name)]
         assert len(ids) == len(set(ids)), name
 

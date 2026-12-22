@@ -1,0 +1,43 @@
+# What Wingman looks for in a lead's messages: the signals that show where the lead is, so a
+# stage in path.yaml can start on them. Wingman reports a signal only with the lead's own words.
+#
+# Each signal: id (lowercase, underscores), name (what you see on the Desk), description (what
+# it means, for the assistant), and kinds if it is about one of a few things (an objection about
+# price, timing, safety or something else). Without this file, Wingman looks for the first six.
+
+- id: interested
+  name: Interested
+  description: wants to know more or come
+
+- id: ready_to_book
+  name: Ready to book
+  description: asks how to pay, wants to reserve or sign up now
+
+- id: objection
+  name: Objection
+  description: a reason holding them back
+  kinds: [price, timing, safety, other]
+
+- id: not_interested
+  name: Not interested
+  description: declines or says not now
+
+- id: asked_for_a_person
+  name: Asked for a person
+  description: wants to talk to a human
+
+- id: wants_a_call
+  name: Wants a call
+  description: asks for a phone call
+
+- id: asked_price
+  name: Asked the price
+  description: asks what a ticket costs or whether there are discounts
+
+- id: asked_venue
+  name: Asked the venue
+  description: asks where the event is or how to get there
+
+- id: asked_who_comes
+  name: Asked who comes
+  description: asks who else is coming, how many people, their age or whether they can come alone

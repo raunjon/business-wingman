@@ -10,6 +10,7 @@ invented quote counts as no signal.
 """
 
 import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from wingman_leads.assistant.schema import HistoryItem, Signal
 from wingman_leads.core.drafting import starting_choice
 from wingman_leads.core.signals import checked
 from wingman_leads.knowledge.loader import load_knowledge
+from wingman_leads.knowledge.models import BUILTIN_SIGNALS, SignalDef
 from wingman_leads.settings import Settings
 
 CASES = Path(__file__).resolve().parent.parent / "evals" / "signals.yaml"
@@ -35,10 +37,15 @@ def history(conversation: list[dict], now: datetime) -> list[HistoryItem]:
     return items
 
 
-def judge(case: dict, items: list[HistoryItem], reported: list[Signal]) -> list[str]:
+def judge(
+    case: dict,
+    items: list[HistoryItem],
+    reported: list[Signal],
+    listed: Sequence[SignalDef] = BUILTIN_SIGNALS,
+) -> list[str]:
     """What is wrong with the reported signals for this case (empty: it passes)."""
     lead_texts = [(i, item.text or "") for i, item in enumerate(items) if item.direction == "in"]
-    kept = [signal for signal, _ in checked(reported, list(reversed(lead_texts)))]
+    kept = [signal for signal, _ in checked(reported, list(reversed(lead_texts)), listed)]
     by_type = {s.type: s for s in kept}
     invented = {s.type for s in reported} - set(by_type)
     problems = []
@@ -48,7 +55,7 @@ def judge(case: dict, items: list[HistoryItem], reported: list[Signal]) -> list[
             why = " (its quote isn't in the lead's messages)" if want["type"] in invented else ""
             problems.append(f"missing {want['type']}{why}")
             continue
-        for field in ("strength", "objection"):
+        for field in ("strength", "kind"):
             if field in want and getattr(got, field) != want[field]:
                 problems.append(f"{want['type']} {field} {getattr(got, field)}, not {want[field]}")
     problems += [f"reported {t}" for t in case.get("forbid", []) if t in by_type]
@@ -72,7 +79,7 @@ def main() -> int:
         if outcome.result is None:
             problems = [f"no draft: {outcome.error}"]
         else:
-            problems = judge(case, items, outcome.result.signals)
+            problems = judge(case, items, outcome.result.signals, k.signals)
         failed += bool(problems)
         status = "FAIL" if problems else "ok"
         print(f"{status:4} {case['id']}: {'; '.join(problems) or 'as expected'}")

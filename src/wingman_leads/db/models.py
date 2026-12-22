@@ -236,7 +236,9 @@ class LeadSignal(Base):
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
     type: Mapped[str] = mapped_column(String(32))
     strength: Mapped[str] = mapped_column(String(8))
-    objection: Mapped[str | None] = mapped_column(String(16))
+    # What the signal is about, from its kinds in signals.yaml (objection: price). Stored in the
+    # column first named for objections, the only signal with kinds before BW-75.
+    kind: Mapped[str | None] = mapped_column("objection", String(16))
     quote: Mapped[str] = mapped_column(Text)
     message_id: Mapped[int] = mapped_column(ForeignKey("messages.id"))
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))

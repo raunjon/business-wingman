@@ -3,7 +3,7 @@
 # makes sure it fits the templates and offerings.
 #
 # Each stage: id, name, kind (assistant: Wingman proposes the step; human: you do it, such as a
-# call), when it starts (signals the lead shows, or one event), the template it sends if any,
+# call), when it starts (signals from signals.yaml, or one event), the template it sends if any,
 # and the facts the lead must have seen first.
 # Events: first_message, template_sent (the previous stage's template went out),
 #   outcome_positive (the previous human step went well), payment_received, cancelled, or one

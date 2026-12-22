@@ -73,7 +73,7 @@ def test_save_run_keeps_everything_for_review(session, now):
 
     assert row.id is not None
     assert row.model == "claude-haiku-5-5"
-    assert row.prompt_version == "setup-v1"
+    assert row.prompt_version == "setup-v2"
     assert row.files["path.yaml"]["after"] == "ending: close\n"
     assert row.diffs["path.yaml"].startswith("--- /dev/null")
     assert row.gaps == [{"purpose": "thank_you", "state": "missing", "templates": []}]

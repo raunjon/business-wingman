@@ -31,7 +31,7 @@ from wingman_leads.core.priority import ROUTING_CODES, Priority, chat_priority
 from wingman_leads.core.views import ChatFilter, ChatSummary, LeadView, all_chats, lead_view
 from wingman_leads.db.models import Draft, Lead, LeadEvent, Message
 from wingman_leads.knowledge.check import RESERVED_CATEGORY
-from wingman_leads.knowledge.models import Faq, Knowledge, Offering, Section
+from wingman_leads.knowledge.models import BUILTIN_SIGNALS, Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
 
 router = APIRouter(dependencies=[Depends(require_login)])
@@ -251,7 +251,7 @@ def _reply_parts(
         "draft": card,
         "draft_view": draft_view,
         "facts": [_fact(c, k) for c in draft.citations] if draft else [],
-        "signals": [_signal(sig) for sig in signals.current(session, view.lead.id)],
+        "signals": [_signal(sig, k) for sig in signals.current(session, view.lead.id)],
         "events": _lead_events(session, view.lead.id, now, k.settings.zone),
         "info": _info(view, chat, k, now, k.settings.zone),
         "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
@@ -1092,20 +1092,13 @@ def _waiting(age: timedelta) -> str:
     return f"{hours // 24} d {hours % 24} h"
 
 
-_SIGNAL_LABELS = {
-    "interested": "Interested",
-    "ready_to_book": "Ready to book",
-    "objection": "Objection",
-    "not_interested": "Not interested",
-    "asked_for_a_person": "Asked for a person",
-    "wants_a_call": "Wants a call",
-}
-
-
-def _signal(signal) -> dict:
-    label = _SIGNAL_LABELS.get(signal.type, signal.type)
-    if signal.objection:
-        label += f": {signal.objection}"
+def _signal(signal, k: Knowledge) -> dict:
+    listed = k.signal(signal.type) or next(
+        (s for s in BUILTIN_SIGNALS if s.id == signal.type), None
+    )
+    label = listed.label if listed else signal.type.replace("_", " ").capitalize()
+    if signal.kind:
+        label += f": {signal.kind}"
     return {
         "type": signal.type,
         "label": label,

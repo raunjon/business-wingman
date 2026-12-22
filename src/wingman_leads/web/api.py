@@ -700,10 +700,12 @@ _EVENT_TYPES = {
     ),
     "lead.insight": (
         "Wingman noticed something new about the lead, or a signal changed strength. "
-        "`data.signal`: type (interested, ready_to_book, objection, not_interested, "
-        "asked_for_a_person, wants_a_call), strength (weak, clear), objection (price, timing, "
-        "safety, other), the lead's own words as `quote` and the `message_id` they are in; "
-        "`data.previous`: the strength and objection before, or null."
+        "`data.signal`: type (a signal id from signals.yaml; without it interested, "
+        "ready_to_book, objection, not_interested, asked_for_a_person, wants_a_call), strength "
+        "(weak, clear), kind (one of that signal's kinds, such as price for an objection, or "
+        "null), objection (the kind of an objection, else null; kept for older systems), the "
+        "lead's own words as `quote` and the `message_id` they are in; `data.previous`: the "
+        "strength, kind and objection before, or null."
     ),
     "draft.decided": (
         "A draft left the waiting list: sent, sent_edited, auto_sent, replied_by_owner, "

@@ -1,7 +1,7 @@
 # Signal cases for the drafter (BW-37), run against the real model by
 # scripts/eval_signals.py. Each case is a made-up conversation (never real customer data),
 # oldest first. `expect` lists signals that must be reported, after the quote check drops any
-# quote not in the lead's messages; `strength` and `objection` are checked when given.
+# quote not in the lead's messages; `strength` and `kind` are checked when given.
 # `forbid` lists types that must not be reported.
 cases:
   - id: clear_how_do_i_pay
@@ -31,7 +31,7 @@ cases:
       - lead: That's a lot for one evening honestly, is there any discount?
     expect:
       - type: objection
-        objection: price
+        kind: price
     forbid: [ready_to_book]
 
   - id: wants_a_person

@@ -130,7 +130,7 @@ def _request(
         ],
         "output_config": {
             "effort": choice.effort,
-            "format": {"type": "json_schema", "schema": DraftResult.request_schema()},
+            "format": {"type": "json_schema", "schema": DraftResult.request_schema(k.signals)},
         },
     }
     model = supported_model(choice.model)

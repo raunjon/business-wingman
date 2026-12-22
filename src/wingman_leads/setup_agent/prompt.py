@@ -5,9 +5,9 @@ agent only through its tools. Change ``SETUP_PROMPT_VERSION`` whenever the wordi
 is stored on every proposal, so results can be compared between prompt versions.
 """
 
-from wingman_leads.knowledge.models import BUILTIN_EVENTS, REQUIRED_FACTS
+from wingman_leads.knowledge.models import BUILTIN_EVENTS, BUILTIN_SIGNALS, REQUIRED_FACTS
 
-SETUP_PROMPT_VERSION = "setup-v1"
+SETUP_PROMPT_VERSION = "setup-v2"
 
 # The templates every business is expected to have (decision ledger): one per purpose except
 # `other`. What isn't there, or isn't approved on WhatsApp, is listed as a gap.
@@ -69,8 +69,10 @@ confirmation).
    - Each stage: an id (lowercase, underscores), a name, its kind (`assistant`: Wingman \
 proposes the message; `human`: a person does it, such as a call), when it starts, the \
 template it sends (if any) and the facts the lead must have seen first.
-   - When it starts: either signals the lead shows (short snake_case names such as \
-ready_to_book, asked_price) or exactly one event: {", ".join(BUILTIN_EVENTS)}, or one of the \
+   - When it starts: either signals the lead shows, each listed in signals.yaml (read it; \
+without that file only {", ".join(s.id for s in BUILTIN_SIGNALS)} exist; a signal the path needs \
+that isn't listed is a problem the check reports: keep it and name it in the summary, so the \
+owner adds it to signals.yaml) or exactly one event: {", ".join(BUILTIN_EVENTS)}, or one of the \
 business's own listed under `events`. `template_sent` means the previous stage's template went \
 out; `outcome_positive` means the previous human stage went well. The first stage normally \
 starts on first_message.

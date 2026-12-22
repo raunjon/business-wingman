@@ -41,20 +41,20 @@ def test_draft_result_schema_is_closed_and_requires_every_field():
     assert set(schema["required"]) == set(VALID) | {"signals", "offering"}
     signal = schema["$defs"]["Signal"]
     assert signal["additionalProperties"] is False
-    assert set(signal["required"]) == {"type", "strength", "objection", "quote"}
+    assert set(signal["required"]) == {"type", "strength", "kind", "quote"}
 
 
 def test_signals_default_to_none_and_are_checked():
     assert DraftResult(**VALID).signals == []
     result = DraftResult(
         **VALID,
-        signals=[{"type": "ready_to_book", "strength": "clear", "objection": None, "quote": "x"}],
+        signals=[{"type": "ready_to_book", "strength": "clear", "kind": None, "quote": "x"}],
     )
     assert result.signals[0].type == "ready_to_book"
     with pytest.raises(ValidationError):
         DraftResult(
             **VALID,
-            signals=[{"type": "ready", "strength": "clear", "objection": None, "quote": "x"}],
+            signals=[{"type": "ready_to_book", "strength": "sure", "kind": None, "quote": "x"}],
         )
 
 

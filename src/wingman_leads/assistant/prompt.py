@@ -12,9 +12,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from wingman_leads.assistant.schema import HistoryItem
-from wingman_leads.knowledge.models import Knowledge, Offering
+from wingman_leads.knowledge.models import Knowledge, Offering, SignalDef
 
-PROMPT_VERSION = "draft-v3"
+PROMPT_VERSION = "draft-v4"
 
 
 def build_system_prompt(k: Knowledge) -> str:
@@ -28,6 +28,8 @@ def build_system_prompt(k: Knowledge) -> str:
             f"- {c.id}: {c.description}{' (sensitive)' if c.sensitive else ''}"
             for c in k.categories
         ),
+        "# Signals\n\nReport signals only of these types.\n\n"
+        + ("\n".join(_signal(signal) for signal in k.signals) or "(none: report no signals)"),
         "# Knowledge\n\nEverything you may state. Each entry starts with its id in brackets; "
         "cite entries by that id without the brackets.",
     ]
@@ -117,13 +119,10 @@ def _rules(k: Knowledge) -> str:
             "clearly, medium when it answers only part of it or you had to interpret the "
             "question, and low otherwise.",
             "10. In signals, report what the lead's messages show about where they are, so "
-            "the business knows when they are ready for the next step. Types: interested "
-            "(wants to know more or come), ready_to_book (asks how to pay, wants to reserve "
-            "or sign up now), objection (a reason holding them back; set objection to price, "
-            "timing, safety or other), not_interested (declines or says not now), "
-            "asked_for_a_person (wants to talk to a human), wants_a_call (asks for a phone "
-            "call). Strength is clear when they say it outright and weak when it is only "
-            "hinted. Set objection to null for every type but objection. The quote must be "
+            "the business knows when they are ready for the next step, using only the signal "
+            "types in the Signals list below. If a type lists kinds, set kind to the one that "
+            "fits; set kind to null for every other type. Strength is clear when they say it "
+            "outright and weak when it is only hinted. The quote must be "
             "the lead's own words copied exactly from one of their messages, as short as "
             "makes the point; never paraphrase and never quote the business. Report each type "
             "at most once, only what the messages show, and an empty list when nothing does.",
@@ -133,6 +132,11 @@ def _rules(k: Knowledge) -> str:
             "the lead clearly asks about another.",
         ]
     )
+
+
+def _signal(signal: SignalDef) -> str:
+    kinds = f" (kind: {', '.join(signal.kinds)})" if signal.kinds else ""
+    return f"- {signal.id}: {signal.description}{kinds}"
 
 
 def _offering(offering: Offering, zone: ZoneInfo, symbols: list[str]) -> str:

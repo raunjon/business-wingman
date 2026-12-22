@@ -331,7 +331,7 @@ def _publish(
     if not lost_claim and outcome is not None and outcome.result is not None:
         # What the lead said stays true even if this draft is never sent.
         session.flush()
-        signals.record(session, lead.id, covers, outcome.result.signals, draft.id, now)
+        signals.record(session, lead.id, covers, outcome.result.signals, draft.id, now, k.signals)
         lead_offerings.from_model(session, lead.id, outcome.result.offering, k, now)
     if lost_claim or new_inbound or owner_dealt or moved:
         # Kept for its token cost, but never sent or queued.

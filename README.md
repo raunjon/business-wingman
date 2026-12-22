@@ -75,6 +75,7 @@ Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your bus
 | `categories.yaml` | the kinds of questions you get; `sensitive: true` ones always go to a person |
 | `templates.yaml` | *optional*: your WhatsApp message templates, what each is for and where its variables' values come from (see [WhatsApp templates](#whatsapp-templates)) |
 | `path.yaml` | *optional*: your conversion path, the steps from first message to a sale (see [Conversion path](#conversion-path)) |
+| `signals.yaml` | *optional*: the signals Wingman looks for in a lead's messages, such as `asked_price` (see [Signals you define](#signals-you-define)); without it, the six built-in ones |
 
 In the Markdown files, each `## ` heading starts a section that drafts can cite. [`examples/`](examples) has two complete folders: `eventco` (sells on a phone call) and `shopco` (a home bakery that takes orders in the chat).
 
@@ -122,9 +123,9 @@ and press **Reload**. A refresh replaces Meta's side of each template and keeps 
 
 ### Conversion path
 
-`path.yaml` describes how a lead becomes a customer: an ordered list of steps, each either Wingman's (`kind: assistant`, such as sending the payment link) or yours (`kind: human`, such as a call). For each step you say when it starts (signals the lead shows, such as `ready_to_book`, or one event), the template it sends if any, and the facts the lead must have seen first (`offering.name`, `offering.date`, `offering.time`, `offering.location`, `offering.price`, `offering.payment_link`, `offering.details`). The path also says how it ends (`close`, Wingman sends the last message, or `handoff`, a person takes over), which template marks a lead as converted (`confirmation_template`), and which click-to-WhatsApp ad is about which offering (`ads`). The built-in events are `first_message`, `template_sent` (the previous step's template went out), `outcome_positive` (the previous step, yours, went well), `payment_received` and `cancelled`; your own system's events are listed under `events`. Both examples have one: EventCo's is welcome → answer questions → call → payment link → ticket, ShopCo's is welcome → quote → payment link → order confirmation → hand over.
+`path.yaml` describes how a lead becomes a customer: an ordered list of steps, each either Wingman's (`kind: assistant`, such as sending the payment link) or yours (`kind: human`, such as a call). For each step you say when it starts (signals the lead shows, such as `ready_to_book`, each listed in `signals.yaml`, or one event), the template it sends if any, and the facts the lead must have seen first (`offering.name`, `offering.date`, `offering.time`, `offering.location`, `offering.price`, `offering.payment_link`, `offering.details`). The path also says how it ends (`close`, Wingman sends the last message, or `handoff`, a person takes over), which template marks a lead as converted (`confirmation_template`), and which click-to-WhatsApp ad is about which offering (`ads`). The built-in events are `first_message`, `template_sent` (the previous step's template went out), `outcome_positive` (the previous step, yours, went well), `payment_received` and `cancelled`; your own system's events are listed under `events`. Both examples have one: EventCo's is welcome → answer questions → call → payment link → ticket, ShopCo's is welcome → quote → payment link → order confirmation → hand over.
 
-The Knowledge page shows the path as steps, and you edit it like the other files. `wingman check` makes sure stage ids and event names are unique, every event is a built-in one or listed, `template_sent` and `outcome_positive` follow a step that sends a template or is yours, every template the path names is in `templates.yaml` with a source for each variable, in every language, every current offering has the facts the steps need, and every ad maps to an offering. A template that isn't approved on WhatsApp right now is shown as a note, not an error, since Meta approves and pauses templates on its own. Wingman doesn't move leads along the path yet: that comes with phase 4.
+The Knowledge page shows the path as steps, and you edit it like the other files. `wingman check` makes sure stage ids and event names are unique, every signal a step starts on is in `signals.yaml` (or a built-in one when there is no `signals.yaml`), every event is a built-in one or listed, `template_sent` and `outcome_positive` follow a step that sends a template or is yours, every template the path names is in `templates.yaml` with a source for each variable, in every language, every current offering has the facts the steps need, and every ad maps to an offering. A template that isn't approved on WhatsApp right now is shown as a note, not an error, since Meta approves and pauses templates on its own. Wingman doesn't move leads along the path yet: that comes with phase 4.
 
 ### Which offering a lead is about
 
@@ -306,7 +307,7 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `message.status_changed` | A reply's delivery status moves forward | `message`, `status`, `error_code`, `error`, `at` |
 | `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
 | `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text`, `decided_by` (`desk`, `auto`, the name given through the approval API, or null when an event closed it) |
-| `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `objection`, `quote` (the lead's own words), `message_id`; `previous` |
+| `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
 
 Each is one JSON POST:
 
@@ -340,7 +341,24 @@ Each action acts only while that draft is still pending, so a screen that has fa
 
 ### Insights: what Wingman notices about each lead
 
-With each draft, Wingman reports what the lead's messages show about where they are: `interested`, `ready_to_book` (asks how to pay or wants to reserve), `objection` (`price`, `timing`, `safety` or `other`), `not_interested`, `asked_for_a_person` or `wants_a_call`, each `weak` or `clear`, with the lead's own words as the quote. A quote that isn't in the lead's messages is dropped, as a price that isn't in the knowledge fails the checks. The Desk shows the lead's latest signal of each type beside the conversation, and each new or changed signal is sent as a `lead.insight` event, so your system can act on it: for example a flow that waits for `ready_to_book` and then sends the payment link. Wingman itself takes no step on a signal.
+With each draft, Wingman reports what the lead's messages show about where they are: the signals in `signals.yaml`, or without it `interested`, `ready_to_book` (asks how to pay or wants to reserve), `objection` (`price`, `timing`, `safety` or `other`), `not_interested`, `asked_for_a_person` or `wants_a_call`, each `weak` or `clear`, with the lead's own words as the quote. A quote that isn't in the lead's messages is dropped, as a price that isn't in the knowledge fails the checks. The Desk shows the lead's latest signal of each type beside the conversation, and each new or changed signal is sent as a `lead.insight` event, so your system can act on it: for example a flow that waits for `ready_to_book` and then sends the payment link. Wingman itself takes no step on a signal.
+
+#### Signals you define
+
+`signals.yaml` names the signals that matter to your business, so a step in `path.yaml` can start on them: EventCo adds `asked_price`, `asked_venue` and `asked_who_comes` to the six built-in ones, ShopCo `asked_price`, `chose_product` and `ready_to_order`. Each signal has an `id` (lowercase, underscores), a `name` for the Desk, a `description` that tells the assistant what it means, and, if it is about one of a few things, its `kinds` (the built-in `objection` has `price`, `timing`, `safety` and `other`):
+
+```yaml
+- id: asked_price
+  name: Asked the price
+  description: asks what a ticket costs or whether there are discounts
+
+- id: objection
+  name: Objection
+  description: a reason holding them back
+  kinds: [price, timing, safety, other]
+```
+
+The assistant reports only the signals listed (a signal of another type is dropped) and a kind only from that signal's `kinds`. Without `signals.yaml`, Wingman looks for the six built-in signals, as before. Once the file exists, only what it lists counts, so keep the built-in ones you still want. Edit it on the Knowledge page like the other files.
 
 To check signals against the real model (costs a few cents; needs Claude credentials):
 

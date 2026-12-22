@@ -3,7 +3,7 @@
 # `wingman check` makes sure it fits the templates and offerings.
 #
 # Each stage: id, name, kind (assistant: Wingman proposes the step; human: you do it), when it
-# starts (signals the lead shows, or one event), the template it sends if any, and the facts
+# starts (signals from signals.yaml, or one event), the template it sends if any, and the facts
 # the lead must have seen first.
 # Events: first_message, template_sent, outcome_positive, payment_received, cancelled, or one of
 #   your own listed under `events`.
