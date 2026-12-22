@@ -6,6 +6,7 @@ import logging
 import httpx
 import pytest
 
+from wingman_leads.channels import whatsapp_templates
 from wingman_leads.channels.whatsapp_templates import (
     FETCH_FAILURES,
     MetaTemplates,
@@ -251,6 +252,26 @@ def test_a_next_link_to_another_host_is_not_followed():
 
     assert len(requests) == 1
     assert [t.name for t in fetched.templates] == ["ticket_confirmation"]
+    # The rest of the list was never read.
+    assert not fetched.complete
+
+
+def test_reading_every_page_is_a_complete_list():
+    fetched = reader(pages({"data": [TICKET]}, {"data": [IMAGE]})).fetch()
+
+    assert fetched.complete
+
+
+def test_stopping_at_the_page_limit_is_not_a_complete_list(monkeypatch):
+    monkeypatch.setattr(whatsapp_templates, "MAX_PAGES", 2)
+    requests: list[httpx.Request] = []
+
+    fetched = reader(
+        pages({"data": [TICKET]}, {"data": [NAMED]}, {"data": [IMAGE]}), requests
+    ).fetch()
+
+    assert len(requests) == 2
+    assert not fetched.complete
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,7 @@ kept as a version and goes live; from the CLI it is written to the folder, for t
 
 import os
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -58,6 +59,8 @@ class RefreshReport:
     given: list[str] = field(default_factory=list)
     # On the account, but Wingman couldn't read them.
     skipped: list[str] = field(default_factory=list)
+    # WhatsApp's list stopped before the end, so nothing was marked missing.
+    incomplete: bool = False
 
     def summary(self) -> list[str]:
         """What the refresh did, a line per kind of change, for the CLI and the dashboard."""
@@ -72,6 +75,11 @@ class RefreshReport:
         ):
             if names:
                 lines.append(f"{label}: {', '.join(names)}")
+        if self.incomplete:
+            lines.append(
+                "WhatsApp's list was cut short, so not every template was read; "
+                "none were marked missing. Refresh again later."
+            )
         if len(lines) == 1:
             lines.append("Nothing changed on WhatsApp.")
         return lines
@@ -86,14 +94,25 @@ class RefreshOutcome:
 
 
 def merge(
-    existing: list[Template], fetched: list[Template]
+    existing: list[Template],
+    fetched: list[Template],
+    *,
+    unread: Iterable[str] = (),
+    complete: bool = True,
 ) -> tuple[list[Template], RefreshReport]:
-    report = RefreshReport()
+    """Meta's side from `fetched`, the owner's from `existing`. A template is only marked missing
+    when the list is `complete` and it isn't among the `unread` ones ("name (language)") that
+    Meta returned but Wingman couldn't read: those keep their last entry as it was."""
+    report = RefreshReport(incomplete=not complete)
     fresh = {(t.name, t.language): t for t in fetched}
+    unread = set(unread)
     merged: list[Template] = []
     for old in existing:
         new = fresh.pop((old.name, old.language), None)
         if new is None:
+            if not complete or old.label in unread:
+                merged.append(old)
+                continue
             if old.status != "missing":
                 report.gone.append(old.label)
             merged.append(old.model_copy(update={"status": "missing"}))
@@ -175,7 +194,9 @@ def refresh_holder(holder: KnowledgeHolder, source: TemplateSource) -> RefreshOu
         existing = load_templates(content) if content is not None else []
     except KnowledgeError as exc:
         return RefreshOutcome(ok=False, errors=exc.errors)
-    merged, report = merge(existing, fetched.templates)
+    merged, report = merge(
+        existing, fetched.templates, unread=fetched.skipped, complete=fetched.complete
+    )
     report.skipped = list(fetched.skipped)
     result = holder.save(TEMPLATES_FILE, to_yaml(merged), opened)
     if not result.ok:
@@ -194,7 +215,9 @@ def refresh_folder(folder: Path, source: TemplateSource) -> RefreshReport:
     except FileNotFoundError:
         content = None
     existing = load_templates(content) if content is not None else []
-    merged, report = merge(existing, fetched.templates)
+    merged, report = merge(
+        existing, fetched.templates, unread=fetched.skipped, complete=fetched.complete
+    )
     report.skipped = list(fetched.skipped)
     problems = check_templates(merged)
     if problems:

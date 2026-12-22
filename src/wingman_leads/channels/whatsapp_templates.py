@@ -79,6 +79,9 @@ class FetchedTemplates:
     templates: list[Template]
     # "name (language)" of each template on the account that Wingman couldn't read.
     skipped: list[str] = field(default_factory=list)
+    # False when reading stopped before the last page (the page limit, or a next link Wingman
+    # won't follow): templates not in the list may still be on the account.
+    complete: bool = True
 
 
 class MetaTemplates:
@@ -99,9 +102,8 @@ class MetaTemplates:
         skipped: list[str] = []
         url: str | None = self._url
         params: dict | None = {"fields": _FIELDS, "limit": PAGE_SIZE}
+        complete = False
         for _ in range(MAX_PAGES):
-            if url is None:
-                break
             body = self._get(url, params)
             for data in body["data"]:
                 try:
@@ -110,13 +112,19 @@ class MetaTemplates:
                     name = _label(data)
                     log.warning("Skipped WhatsApp template %s: Wingman couldn't read it", name)
                     skipped.append(name)
-            url = _next_page(body)
+            link = _next_link(body)
+            if link is None:
+                complete = True
+                break
+            if not link.startswith(f"{GRAPH_URL}/"):
+                # The token goes with every request: never to anywhere but the Graph API.
+                log.warning("Ignored a templates page link that doesn't point at the Graph API")
+                break
             # The next link carries every parameter, cursor included.
-            params = None
+            url, params = link, None
         else:
-            if url is not None:
-                log.warning("Stopped reading templates after %s pages", MAX_PAGES)
-        return FetchedTemplates(templates, skipped)
+            log.warning("Stopped reading templates after %s pages", MAX_PAGES)
+        return FetchedTemplates(templates, skipped, complete=complete)
 
     def _get(self, url: str, params: dict | None) -> dict:
         try:
@@ -244,16 +252,10 @@ def _label(data: object) -> str:
     return "?"
 
 
-def _next_page(body: dict) -> str | None:
+def _next_link(body: dict) -> str | None:
     paging = body.get("paging")
     link = paging.get("next") if isinstance(paging, dict) else None
-    if not isinstance(link, str) or not link:
-        return None
-    # The token goes with every request: never to anywhere but the Graph API.
-    if not link.startswith(f"{GRAPH_URL}/"):
-        log.warning("Ignored a templates page link that doesn't point at the Graph API")
-        return None
-    return link
+    return link if isinstance(link, str) and link else None
 
 
 def _fetch_failed(reason: str, detail: str) -> TemplatesFetchError:

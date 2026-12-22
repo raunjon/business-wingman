@@ -115,7 +115,7 @@ Wingman reads the templates from your WhatsApp account. It needs only `WHATSAPP_
 uv run wingman templates refresh ./knowledge
 ```
 
-and press **Reload**. A refresh replaces Meta's side of each template and keeps the purpose and sources you filled in. A template that is no longer on the account stays in the file marked `missing`, and is listed, so nothing you filled in disappears without you seeing it. If a template that has a purpose gains a new variable, its source is set to `given` and listed, so you can say where it really comes from. The file is rewritten each time, so comments you add to it are not kept. Without the credentials, write `templates.yaml` by hand in the editor.
+and press **Reload**. A refresh replaces Meta's side of each template and keeps the purpose and sources you filled in. A template that is no longer on the account stays in the file marked `missing`, and is listed, so nothing you filled in disappears without you seeing it. A template WhatsApp lists but Wingman can't read keeps its last entry as it was, and if WhatsApp's list is cut short (more than 5,000 templates), none are marked missing. If a template that has a purpose gains a new variable, its source is set to `given` and listed, so you can say where it really comes from. The file is rewritten each time, so comments you add to it are not kept. Without the credentials, write `templates.yaml` by hand in the editor.
 
 `wingman check` makes sure a name appears once per language, that every `{{1}}` (or named `{{first_name}}`) in a template's header, body or button link has an entry under `variables` and the other way round, and that once a template has a purpose, each variable has a source. Nothing sends templates yet: that comes with the conversion path.
 

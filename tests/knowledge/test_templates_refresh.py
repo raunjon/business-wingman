@@ -92,6 +92,26 @@ def test_a_template_gone_from_meta_is_kept_as_missing_and_reported():
     assert again.gone == []
 
 
+def test_a_template_meta_returned_but_wingman_couldnt_read_is_kept_as_it_was():
+    # Meta still has "bye"; the parser skipped it. That is not a removal.
+    merged, report = merge([owned(), owned("bye")], [template()], unread=["bye (en)"])
+
+    assert [(t.name, t.status, t.purpose) for t in merged] == [
+        ("hello", "approved", "welcome"),
+        ("bye", "approved", "welcome"),
+    ]
+    assert report.gone == []
+
+
+def test_when_the_list_was_cut_short_nothing_is_marked_missing():
+    merged, report = merge([owned(), owned("bye")], [template()], complete=False)
+
+    assert [(t.name, t.status) for t in merged] == [("hello", "approved"), ("bye", "approved")]
+    assert report.gone == []
+    assert report.incomplete
+    assert any("not every template" in line for line in report.summary())
+
+
 def test_a_language_is_a_template_of_its_own():
     merged, report = merge([owned()], [template(), template(language="hi")])
 
@@ -138,8 +158,10 @@ def test_the_yaml_round_trips_and_shows_the_fields_to_fill_in():
 
 
 class FakeSource:
-    def __init__(self, *templates: Template, skipped=(), fails_with: str | None = None):
-        self.fetched = FetchedTemplates(list(templates), list(skipped))
+    def __init__(
+        self, *templates: Template, skipped=(), complete=True, fails_with: str | None = None
+    ):
+        self.fetched = FetchedTemplates(list(templates), list(skipped), complete=complete)
         self.fails_with = fails_with
 
     def fetch(self) -> FetchedTemplates:
@@ -175,6 +197,29 @@ def test_refresh_folder_writes_the_merged_file(folder):
     assert report.changed == ["event_welcome (en)"]
     assert "ticket_confirmation (en)" in report.gone
     assert report.skipped == ["odd (en)"]
+
+
+def test_refresh_folder_keeps_a_template_meta_returned_but_wingman_couldnt_read(folder):
+    before = {t.name: t for t in load_templates((folder / "templates.yaml").read_bytes())}
+    others = [t for name, t in before.items() if name != "ticket_confirmation"]
+
+    report = refresh_folder(folder, FakeSource(*others, skipped=["ticket_confirmation (en)"]))
+
+    after = {t.name: t for t in load_knowledge(folder).templates}
+    assert after["ticket_confirmation"] == before["ticket_confirmation"]
+    assert report.gone == []
+    assert report.skipped == ["ticket_confirmation (en)"]
+
+
+def test_refresh_holder_marks_nothing_missing_from_a_list_cut_short(folder):
+    holder = KnowledgeHolder(folder)
+
+    outcome = refresh_holder(holder, FakeSource(template(), complete=False))
+
+    assert outcome.ok
+    assert outcome.report.gone == []
+    assert outcome.report.incomplete
+    assert "missing" not in {t.status for t in holder.current.templates}
 
 
 def test_refresh_folder_starts_a_file_that_isnt_there(folder):
