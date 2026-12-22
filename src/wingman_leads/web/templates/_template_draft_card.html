@@ -1,7 +1,8 @@
 {# One template draft on the Setup page (BW-69). `d` is a template_drafts.DraftView. #}
 {% set t = d.draft %}
+{% macro meta_pill(status) %}{% set labels = {"pending": ("pill-warn", "in review at WhatsApp"), "approved": ("pill-ok", "approved by WhatsApp"), "rejected": ("pill-bad", "rejected by WhatsApp"), "paused": ("pill-warn", "paused by WhatsApp"), "disabled": ("pill-bad", "disabled by WhatsApp")} %}{% set p = labels.get(status, ("pill-warn", status or "submitted")) %}<span class="pill {{ p[0] }}">{{ p[1] }}</span>{% endmacro %}
 <section class="card setup-card draft-card{% if d.ready %} draft-ready{% endif %}" id="draft-{{ d.row.id }}">
-  <p class="setup-kind">{{ d.row.purpose | replace("_", " ") | capitalize }} · {% if d.ready %}<span class="pill pill-ok">ready to submit</span>{% else %}draft{% endif %} <span class="muted">· version {{ d.versions }}, by {{ "you" if d.last_by == "owner" else "Wingman" }}</span></p>
+  <p class="setup-kind">{{ d.row.purpose | replace("_", " ") | capitalize }} · {% if d.submitted %}{{ meta_pill(d.row.meta_status) }}{% elif d.ready %}<span class="pill pill-ok">ready to submit</span>{% else %}draft{% endif %} <span class="muted">· version {{ d.versions }}, by {{ "you" if d.last_by == "owner" else "Wingman" }}</span></p>
   {% if t %}
   <h3><code class="entry-id">{{ t.name }}</code> <span class="muted small">{{ t.language }} · {{ t.category }}</span></h3>
   <div class="wa-preview" aria-label="How the message looks">
@@ -19,6 +20,14 @@
   {% endif %}
   <p class="small draft-cost"><strong>Category: {{ t.category }}.</strong> {{ t.category_reason }} <span class="muted">{{ cost_note }}</span></p>
   {% endif %}
+  {% if d.row.meta_status %}
+  <div class="draft-meta" role="status">
+    {% if d.row.meta_status == "pending" %}<p class="small">Sent to WhatsApp {{ d.row.submitted_at.strftime("%-d %b, %H:%M") }}. Meta usually decides within a day; this page shows it when it does.</p>
+    {% elif d.row.meta_status == "approved" %}<p class="small"><strong>Approved.</strong> {% if d.row.added_version %}It's in templates.yaml with its purpose and sources, so your conversion path can send it.{% endif %}</p>
+    {% else %}<p class="small"><strong>{{ (d.row.meta_status or "") | capitalize }}{% if d.row.meta_reason %}:</strong> {{ d.row.meta_reason }}{% else %}.</strong>{% endif %}{% if not d.with_meta %} Edit it and submit it again.{% endif %}</p>{% endif %}
+  </div>
+  {% endif %}
+  {% if d.recategorised %}<div class="setup-banner setup-warn" role="status">{{ d.recategorised }}</div>{% endif %}
   {% if d.row.error %}<div class="setup-refusal" role="alert"><strong>The last drafting gave no draft:</strong> {{ d.row.error }}. Try again.</div>{% endif %}
   {% if d.row.problems %}<div class="setup-refusal" role="alert"><strong>Meta would refuse this as it is:</strong><ul>{% for p in d.row.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
   {% if d.row.note %}<p class="small muted">Your last note: “{{ d.row.note }}”</p>{% endif %}
@@ -32,6 +41,7 @@
   </details>
   {% endif %}
 
+  {% if not d.with_meta %}
   <form method="post" action="/setup/drafts/{{ d.row.id }}/regenerate" class="draft-regenerate">
     <label class="small" for="note-{{ d.row.id }}">Ask for another version</label>
     <div class="draft-note-row">
@@ -39,9 +49,17 @@
       <button type="submit" class="button button-quiet button-small"{% if not can_run %} disabled{% endif %} data-busy="Drafting…">Regenerate</button>
     </div>
   </form>
+  {% endif %}
   <div class="setup-actions">
+    {% if d.with_meta %}
+    <form method="post" action="/setup/check-templates"><button type="submit" class="button button-quiet" data-busy="Checking…">Check with WhatsApp</button></form>
+    {% else %}
     <form method="post" action="/setup/drafts/{{ d.row.id }}/discard"><button type="submit" class="button button-quiet">Throw away</button></form>
     <a class="button button-quiet" href="/setup/drafts/{{ d.row.id }}">Edit</a>
-    {% if not d.ready %}<form method="post" action="/setup/drafts/{{ d.row.id }}/approve"><input type="hidden" name="revision" value="{{ d.row.revision }}"><button type="submit" class="button"{% if not d.can_approve %} disabled title="Fix the problems first"{% endif %}>Approve</button></form>{% endif %}
+    {% if d.ready %}
+      {% if can_submit %}<form method="post" action="/setup/drafts/{{ d.row.id }}/submit"><input type="hidden" name="revision" value="{{ d.row.revision }}"><button type="submit" class="button" data-busy="Submitting…">{{ "Submit again" if d.row.meta_id else "Submit to WhatsApp" }}</button></form>
+      {% else %}<span class="small muted">Wingman can't submit without WhatsApp credentials: use <em>Copy for Meta</em> above for your own system.</span>{% endif %}
+    {% elif not d.submitted %}<form method="post" action="/setup/drafts/{{ d.row.id }}/approve"><input type="hidden" name="revision" value="{{ d.row.revision }}"><button type="submit" class="button"{% if not d.can_approve %} disabled title="Fix the problems first"{% endif %}>Approve</button></form>{% endif %}
+    {% endif %}
   </div>
 </section>

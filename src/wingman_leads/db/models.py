@@ -331,3 +331,13 @@ class TemplateDraft(Base):
     cost_usd: Mapped[float | None] = mapped_column(Float)
     # Goes up with every change, so the live cursor (and open Setup pages) notice it.
     revision: Mapped[int] = mapped_column(default=1)
+    # On WhatsApp (BW-70): Meta's id once submitted, its review status (pending, approved,
+    # rejected, paused, disabled) and reason, and the category Meta gave it if not the draft's.
+    meta_id: Mapped[str | None] = mapped_column(String(40))
+    meta_status: Mapped[str | None] = mapped_column(String(20))
+    meta_reason: Mapped[str | None] = mapped_column(Text)
+    meta_category: Mapped[str | None] = mapped_column(String(20))
+    submitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The knowledge version that added it to templates.yaml once approved.
+    added_version: Mapped[str | None] = mapped_column(String(64))

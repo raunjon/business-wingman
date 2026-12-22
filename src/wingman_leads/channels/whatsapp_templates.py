@@ -63,6 +63,20 @@ _STATUSES = {
 }
 
 
+class TemplateSubmitError(Exception):
+    """Meta didn't take a template (BW-70). The message is Meta's own words for the owner
+    (`error_user_title` and `error_user_msg`, which name what to fix) when it gives them, or one
+    of `FETCH_FAILURES`; never the token."""
+
+
+@dataclass(frozen=True)
+class Submitted:
+    meta_id: str
+    # Wingman's status and category, as Meta answered (a new template is pending).
+    status: str
+    category: str | None
+
+
 class TemplatesFetchError(Exception):
     """Meta didn't list the templates. `reason` is a key of `FETCH_FAILURES`; the message is that
     sentence, never a token or Meta's own error text."""
@@ -94,8 +108,60 @@ class MetaTemplates:
         client: httpx.Client,
     ):
         self._headers = {"Authorization": f"Bearer {token}"}
-        self._url = f"{GRAPH_URL}/{version}/{business_account_id}/message_templates"
+        self._base = f"{GRAPH_URL}/{version}"
+        self._url = f"{self._base}/{business_account_id}/message_templates"
         self._client = client
+
+    def create(self, payload: dict) -> Submitted:
+        """Create a template on the account (`drafts.meta_payload`); Meta reviews it."""
+        body = self._post(self._url, payload)
+        meta_id = body.get("id")
+        if not isinstance(meta_id, (str, int)) or isinstance(meta_id, bool) or not str(meta_id):
+            raise _submit_failed("unreachable", "no template id in the answer")
+        category = body.get("category")
+        return Submitted(
+            str(meta_id),
+            _status(body.get("status") or "PENDING"),
+            str(category).lower() if category else None,
+        )
+
+    def update(self, meta_id: str, payload: dict) -> Submitted:
+        """Edit a rejected (or paused) template in place and send it for review again. Meta
+        keeps its name and language; the category and components are replaced."""
+        if not meta_id.isdigit():
+            raise ValueError("a Meta template id is digits")
+        self._post(
+            f"{self._base}/{meta_id}",
+            {"category": payload["category"], "components": payload["components"]},
+        )
+        return Submitted(meta_id, "pending", None)
+
+    def _post(self, url: str, payload: dict) -> dict:
+        try:
+            response = self._client.post(url, json=payload, headers=self._headers, timeout=TIMEOUT)
+        except httpx.HTTPError as error:
+            raise _submit_failed("unreachable", type(error).__name__) from None
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.is_success and isinstance(body, dict):
+            return body
+        error = body.get("error") if isinstance(body, dict) else None
+        error = error if isinstance(error, dict) else {}
+        detail = (
+            f"HTTP {response.status_code}, code {error.get('code')}, subcode "
+            f"{error.get('error_subcode')}, fbtrace_id {error.get('fbtrace_id')}"
+        )
+        title, message = error.get("error_user_title"), error.get("error_user_msg")
+        if isinstance(message, str) and message.strip():
+            log.warning("WhatsApp refused a template: %s", detail)
+            words = message.strip()
+            if isinstance(title, str) and title.strip():
+                words = f"{title.strip()}: {words}"
+            raise TemplateSubmitError(words)
+        reason = _reason(response.status_code, error.get("code"))
+        raise _submit_failed(reason if reason in FETCH_FAILURES else "refused", detail)
 
     def fetch(self) -> FetchedTemplates:
         templates: list[Template] = []
@@ -261,3 +327,14 @@ def _next_link(body: dict) -> str | None:
 def _fetch_failed(reason: str, detail: str) -> TemplatesFetchError:
     log.warning("Reading WhatsApp templates failed (%s): %s", reason, detail)
     return TemplatesFetchError(reason)
+
+
+def _submit_failed(reason: str, detail: str) -> TemplateSubmitError:
+    log.warning("Submitting a WhatsApp template failed (%s): %s", reason, detail)
+    sentence = FETCH_FAILURES[reason]
+    if reason == "refused":
+        sentence = (
+            "WhatsApp refused the template without saying why. Check it in Meta's WhatsApp "
+            "Manager; the error code is in the server log."
+        )
+    return TemplateSubmitError(sentence)

@@ -19,6 +19,14 @@ from wingman_leads.setup_agent.drafter import DraftRun
 from wingman_leads.setup_agent.drafts import Draft, check_draft
 
 DRAFT, APPROVED, DISCARDED = "draft", "approved", "discarded"
+# Sent to Meta (BW-70); `meta_status` says where its review is.
+SUBMITTED = "submitted"
+# Meta's statuses on which the owner can change a submitted template and send it again.
+CAN_RESUBMIT = {"rejected", "paused"}
+WITH_META = (
+    "This template is with WhatsApp ({status}). It can be changed again if Meta rejects or "
+    "pauses it."
+)
 HAS_PROBLEMS = "Fix the problems listed on the draft before approving it."
 DISCARDED_ALREADY = "This draft was thrown away."
 CHANGED = (
@@ -40,6 +48,11 @@ def _check(session: Session, row: TemplateDraft, revision: int | None) -> None:
         raise Stale(DISCARDED_ALREADY)
     if revision is not None and row.revision != revision:
         raise Stale(CHANGED)
+
+
+def _editable(row: TemplateDraft) -> None:
+    if row.state == SUBMITTED and row.meta_status not in CAN_RESUBMIT:
+        raise Stale(WITH_META.format(status=row.meta_status or "in review"))
 
 
 def current(session: Session) -> list[TemplateDraft]:
@@ -82,6 +95,7 @@ def regenerated(
     """Keep a new agent version; raises `Stale` if the draft changed since `revision`."""
     with _CHANGING:
         _check(session, row, revision)
+        _editable(row)
         _regenerated(session, row, run, note, now)
 
 
@@ -106,6 +120,7 @@ def edited(
     Raises `Stale` if the draft changed since `revision`."""
     with _CHANGING:
         _check(session, row, revision)
+        _editable(row)
         return _edited(session, row, draft, existing, now)
 
 

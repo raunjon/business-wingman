@@ -1,0 +1,332 @@
+"""Submitting approved template drafts to WhatsApp and following Meta's review (BW-70).
+
+`submit` creates the template on the business account (or, for one Meta rejected or paused,
+edits it in place and sends it for review again). Meta answers with its id; the draft is then
+`submitted`, pending review. Meta's decision arrives on the signed WhatsApp webhook
+(`message_template_status_update`, `template_category_update`) or is read back from the account
+with *Check with WhatsApp* (`check`); both go through `apply`.
+
+Once approved, the template goes into templates.yaml with the draft's purpose and value sources,
+saved through the holder like any knowledge edit (checked, kept as a version, live at once), so
+path.yaml can send it. A status change for a template already in templates.yaml is written there
+too, so the Templates page shows it. A rejected or paused draft can be edited (which makes it a
+draft again), approved and submitted again; Meta's reason stays on it until then.
+"""
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from wingman_leads.channels.whatsapp_templates import FetchedTemplates, TemplateSubmitError
+from wingman_leads.db.models import TemplateDraft
+from wingman_leads.knowledge.check import TEMPLATES_FILE
+from wingman_leads.knowledge.holder import KnowledgeHolder
+from wingman_leads.knowledge.loader import load_templates
+from wingman_leads.knowledge.models import Template
+from wingman_leads.knowledge.templates_refresh import to_yaml
+from wingman_leads.setup_agent import draft_store
+from wingman_leads.setup_agent.drafts import Draft, meta_payload
+
+log = logging.getLogger(__name__)
+
+SUBMITTED = draft_store.SUBMITTED
+# Meta's statuses on which the owner can change the template and send it again.
+CAN_RESUBMIT = draft_store.CAN_RESUBMIT
+DECIDED = {"approved", "rejected", "disabled"}
+NOT_APPROVED = "Approve the draft before submitting it."
+NO_CREDENTIALS = (
+    "Wingman can't submit templates: set WHATSAPP_ACCESS_TOKEN and WHATSAPP_BUSINESS_ACCOUNT_ID."
+)
+RECATEGORISED = (
+    "Meta changed the category from {before} to {after}. The category sets what each message "
+    "costs: marketing messages cost more than utility ones."
+)
+
+# Meta's webhook events for a template, as Wingman's statuses. FLAGGED (low quality, may be
+# paused) changes nothing until Meta pauses it; anything else Meta sends is logged and ignored.
+_EVENTS = {
+    "APPROVED": "approved",
+    "REINSTATED": "approved",
+    "PENDING": "pending",
+    "IN_APPEAL": "pending",
+    "REJECTED": "rejected",
+    "PAUSED": "paused",
+    "DISABLED": "disabled",
+    "PENDING_DELETION": "disabled",
+    "DELETED": "disabled",
+}
+
+
+@dataclass(frozen=True)
+class TemplateUpdate:
+    """One thing Meta said about a template: its status (with a reason), or its category."""
+
+    meta_id: str | None
+    name: str | None
+    language: str | None
+    status: str | None = None
+    reason: str | None = None
+    category: str | None = None
+
+    @classmethod
+    def from_event(cls, event: str, **fields) -> "TemplateUpdate | None":
+        status = _EVENTS.get(event.upper())
+        if status is None:
+            log.info("WhatsApp template event %s ignored", event)
+            return None
+        return cls(status=status, **fields)
+
+
+@dataclass(frozen=True)
+class Decision:
+    """A submitted draft Meta decided on, for telling the owner."""
+
+    draft_id: int
+    name: str
+    status: str
+    reason: str | None
+
+
+def submit(
+    session: Session, row: TemplateDraft, source, now: datetime, revision: int | None = None
+) -> list[str]:
+    """Send an approved draft to Meta. On a refusal, Meta's reason; nothing is marked."""
+    if source is None or not hasattr(source, "create"):
+        return [NO_CREDENTIALS]
+    with draft_store._CHANGING:
+        try:
+            draft_store._check(session, row, revision)
+        except draft_store.Stale as exc:
+            return [str(exc)]
+        if row.state != draft_store.APPROVED or row.draft is None:
+            return [NOT_APPROVED]
+        payload = meta_payload(Draft.model_validate(row.draft))
+        try:
+            if row.meta_id and row.meta_status in CAN_RESUBMIT:
+                result = source.update(row.meta_id, payload)
+            else:
+                result = source.create(payload)
+        except TemplateSubmitError as exc:
+            return [str(exc)]
+        row.state = SUBMITTED
+        row.meta_id = result.meta_id
+        row.meta_status = result.status
+        row.meta_reason = None
+        row.decided_at = None
+        row.submitted_at = now
+        asked = row.draft["category"]
+        row.meta_category = result.category if result.category not in (None, asked) else None
+        draft_store._changed(row, now)
+        session.commit()
+        return []
+
+
+def apply(
+    session: Session, holder: KnowledgeHolder, update: TemplateUpdate, now: datetime
+) -> Decision | None:
+    """Record what Meta said on the draft it is about (if any) and in templates.yaml. Returns the
+    decision when a submitted draft was just approved, rejected or disabled."""
+    decision = None
+    with draft_store._CHANGING:
+        row = _find(session, update)
+        if row is not None:
+            session.refresh(row)
+            decision = _on_draft(row, update, now)
+            session.commit()
+    _on_file(session, holder, update, row, now)
+    return decision
+
+
+def check(session: Session, holder: KnowledgeHolder, source, now: datetime) -> list[Decision]:
+    """Read every template from the account and apply the status of each submitted draft: the
+    fallback when a webhook didn't arrive. Raises TemplatesFetchError."""
+    fetched: FetchedTemplates = source.fetch()
+    by_id = {t.meta_id: t for t in fetched.templates if t.meta_id}
+    by_key = {(t.name, t.language): t for t in fetched.templates}
+    rows = session.scalars(select(TemplateDraft).where(TemplateDraft.state == SUBMITTED)).all()
+    decisions = []
+    for row in rows:
+        name, language = (row.draft or {}).get("name"), (row.draft or {}).get("language")
+        found = by_id.get(row.meta_id) or by_key.get((name, language))
+        if found is None:
+            continue
+        for update in (
+            TemplateUpdate(found.meta_id, found.name, found.language, category=found.category),
+            TemplateUpdate(found.meta_id, found.name, found.language, status=found.status),
+        ):
+            decision = apply(session, holder, update, now)
+            if decision is not None:
+                decisions.append(decision)
+    return decisions
+
+
+def as_template(row: TemplateDraft, status: str) -> Template:
+    """The draft as templates.yaml keeps it, with its purpose and value sources."""
+    d = row.draft or {}
+    return Template.model_validate(
+        {
+            "name": d["name"],
+            "language": d["language"],
+            "status": status,
+            "category": row.meta_category or d["category"],
+            "meta_id": row.meta_id,
+            "purpose": row.purpose,
+            "header_format": "text" if d.get("header") else None,
+            "header": d.get("header", ""),
+            "body": d["body"],
+            "footer": d.get("footer", ""),
+            "buttons": [
+                {k: v for k, v in b.items() if v is not None} for b in d.get("buttons", [])
+            ],
+            "variables": d.get("variables", []),
+        }
+    )
+
+
+def _find(session: Session, update: TemplateUpdate) -> TemplateDraft | None:
+    """The draft Meta's update is about: by Meta's id, or else a submitted draft by name and
+    language (a webhook for a template edited in WhatsApp Manager may carry only those)."""
+    if update.meta_id:
+        row = session.scalars(
+            select(TemplateDraft)
+            .where(TemplateDraft.meta_id == update.meta_id)
+            .where(TemplateDraft.state != draft_store.DISCARDED)
+            .order_by(TemplateDraft.id.desc())
+        ).first()
+        if row is not None:
+            return row
+    if not update.name:
+        return None
+    for row in session.scalars(
+        select(TemplateDraft)
+        .where(TemplateDraft.state == SUBMITTED)
+        .order_by(TemplateDraft.id.desc())
+    ):
+        d = row.draft or {}
+        if d.get("name") == update.name and d.get("language") == update.language:
+            return row
+    return None
+
+
+def _on_draft(row: TemplateDraft, update: TemplateUpdate, now: datetime) -> Decision | None:
+    if update.category is not None:
+        asked = (row.draft or {}).get("category")
+        category = update.category.lower()
+        row.meta_category = None if category == asked else category
+        draft_store._changed(row, now)
+    if update.status is None or update.status == row.meta_status:
+        return None
+    row.meta_status = update.status
+    if update.status == "pending":
+        row.meta_reason = None
+    elif update.reason or update.status != "approved":
+        row.meta_reason = update.reason
+    else:
+        row.meta_reason = None
+    draft_store._changed(row, now)
+    if update.status in DECIDED:
+        row.decided_at = now
+        return Decision(row.id, row.draft["name"], update.status, row.meta_reason)
+    return None
+
+
+def _on_file(
+    session: Session,
+    holder: KnowledgeHolder,
+    update: TemplateUpdate,
+    row: TemplateDraft | None,
+    now: datetime,
+) -> None:
+    """Write the change into templates.yaml: the new status or category of a template listed
+    there, and an approved draft that isn't there yet."""
+    content, version = holder.read_file(TEMPLATES_FILE)
+    templates = load_templates(content or b"")
+    name = update.name or ((row.draft or {}).get("name") if row else None)
+    language = update.language or ((row.draft or {}).get("language") if row else None)
+    match = next(
+        (
+            t
+            for t in templates
+            if (update.meta_id and t.meta_id == update.meta_id)
+            or (t.name == name and t.language == language)
+        ),
+        None,
+    )
+    changed = False
+    if match is not None:
+        if update.status and match.status != update.status:
+            match.status, changed = update.status, True
+        if update.category and match.category != update.category.lower():
+            match.category, changed = update.category.lower(), True
+        if row is not None and update.status == "approved":
+            changed |= _fill(match, as_template(row, "approved"))
+    elif row is not None and update.status == "approved":
+        templates.append(as_template(row, "approved"))
+        changed = True
+    if not changed:
+        return
+    result = holder.save(TEMPLATES_FILE, to_yaml(templates), version)
+    if row is None:
+        if not result.ok:
+            log.warning("Template status not written to templates.yaml: %s", result.errors)
+        return
+    with draft_store._CHANGING:
+        session.refresh(row)
+        if result.ok and update.status == "approved":
+            row.added_version, row.error = result.version, None
+        elif not result.ok:
+            row.error = "Not added to templates.yaml: " + "; ".join(result.errors)
+        draft_store._changed(row, now)
+        session.commit()
+
+
+def _fill(existing: Template, drafted: Template) -> bool:
+    """Give a template read from Meta the draft's purpose and sources where it has none."""
+    changed = False
+    if existing.purpose is None and drafted.purpose is not None:
+        existing.purpose, changed = drafted.purpose, True
+    sources = {(v.part, v.key): v.source for v in drafted.variables}
+    for v in existing.variables:
+        if v.source is None and sources.get((v.part, v.key)) is not None:
+            v.source, changed = sources[(v.part, v.key)], True
+    if existing.meta_id is None and drafted.meta_id is not None:
+        existing.meta_id, changed = drafted.meta_id, True
+    return changed
+
+
+def tell(notifier, base_url: str, decisions: list[Decision]) -> None:
+    """Tell the owner Meta decided on a template they submitted. Call after the commit; never
+    raises."""
+    base = base_url.rstrip("/")
+    for d in decisions:
+        words = {
+            "approved": f"WhatsApp approved {d.name}. It's in your templates and ready to use.",
+            "rejected": f"WhatsApp rejected {d.name}"
+            + (f": {d.reason}" if d.reason else ".")
+            + " You can change it and submit it again.",
+            "disabled": f"WhatsApp disabled {d.name}" + (f": {d.reason}" if d.reason else "."),
+        }[d.status]
+        try:
+            notifier.notify("Template " + d.status, words, f"{base}/setup#draft-{d.draft_id}")
+        except Exception as error:
+            log.warning("template decision not sent (%s)", type(error).__name__)
+
+
+def meta_reasons(session: Session) -> dict[tuple[str, str], str]:
+    """Meta's reason for each submitted template it rejected, paused or disabled, by name and
+    language, for the Templates page."""
+    found: dict[tuple[str, str], str] = {}
+    rows = session.scalars(
+        select(TemplateDraft)
+        .where(TemplateDraft.meta_reason.is_not(None))
+        .where(TemplateDraft.state != draft_store.DISCARDED)
+        .order_by(TemplateDraft.id)
+    )
+    for row in rows:
+        d = row.draft or {}
+        if d.get("name") and row.meta_status in ("rejected", "paused", "disabled"):
+            found[(d["name"], d.get("language", ""))] = row.meta_reason
+    return found
