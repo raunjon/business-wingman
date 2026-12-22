@@ -4,6 +4,8 @@ That system passes each lead message it receives to `POST /api/messages/inbound`
 Wingman about every message it sent the lead itself (a template, a flow, a person in its own
 chat) with `POST /api/messages/outbound`. Leads passed in this way live on the `relay` channel.
 Drafts waiting for a person can be listed and decided under `/api/drafts` (web/approvals.py).
+What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
+is passed in with `POST /api/leads/events`.
 The OpenAPI document is at `/api/openapi.json`.
 
 Every `/api/` route needs `Authorization: Bearer <WINGMAN_API_KEY>`, checked in constant time
@@ -14,6 +16,7 @@ Errors are JSON: `{"error": {"code": ..., "message": ...}}`, with `problems` for
 body. Nothing here logs message text, lead ids, the body or the key.
 """
 
+import json
 import logging
 import secrets
 from datetime import UTC, datetime
@@ -43,7 +46,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
-from wingman_leads.db.models import Lead, Message
+from wingman_leads.db.models import Lead, LeadEvent, Message
+from wingman_leads.knowledge.models import SYSTEM_EVENTS
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +55,8 @@ PREFIX = "/api"
 CHANNEL = "relay"
 # WhatsApp's own limit for a text message.
 MAX_TEXT = 4096
+# The most a lead event's `data` may take, as compact JSON: an amount or a ticket code, not a file.
+MAX_EVENT_DATA = 2048
 
 ExternalId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]
@@ -344,6 +350,137 @@ def report_status(
         message_id=current.id if current else None,
         delivery_status=current.delivery_status if current else None,
     )
+
+
+class LeadEventIn(BaseModel):
+    """Something that happened to a lead in your system."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    external_lead_id: ExternalId = Field(
+        description="The lead's id in your system: the same id used for their messages."
+    )
+    external_event_id: ExternalId = Field(
+        description="Your system's id for this event. Sending the same id again changes nothing "
+        "and answers `duplicate: true`."
+    )
+    event: str = Field(
+        pattern=r"^[a-z0-9][a-z0-9_]*$",
+        max_length=64,
+        description="`payment_received`, `cancelled`, or one of your own events listed under "
+        "`events` in path.yaml.",
+    )
+    occurred_at: AwareDatetime = Field(description="When it happened, with a time zone.")
+    data: dict[str, Any] | None = Field(
+        None,
+        description=f"Optional details, such as an amount or a ticket code: a JSON object of up "
+        f"to {MAX_EVENT_DATA} bytes.",
+    )
+
+    @field_validator("data")
+    @classmethod
+    def _small(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            size = len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
+            if size > MAX_EVENT_DATA:
+                raise ValueError(f"data can be at most {MAX_EVENT_DATA} bytes as JSON")
+        return value
+
+
+class EventStored(BaseModel):
+    lead_id: int = Field(description="Wingman's id for the lead.")
+    event_id: int = Field(description="Wingman's id for the event.")
+    duplicate: bool = Field(description="True when this event id was already stored.")
+
+
+@router.post(
+    "/leads/events",
+    response_model=EventStored,
+    responses={
+        **_ERRORS,
+        404: {
+            "model": ErrorBody,
+            "description": "`lead_not_found`: Wingman never heard from this lead. Safe to ignore.",
+        },
+        409: {"model": ErrorBody, "description": "The event id is already used differently."},
+        422: {
+            "model": ErrorBody,
+            "description": "The body is not valid, or `unknown_event`: the event is neither "
+            "built-in nor listed under `events` in path.yaml.",
+        },
+    },
+    summary="Tell Wingman something happened to a lead",
+    description="Records the event on the lead and shows it in the chat's info panel. Wingman "
+    "takes no step on it yet.",
+)
+def lead_event(body: LeadEventIn, request: Request) -> EventStored:
+    deps = request.app.state.deps
+    path = deps.holder.current.path
+    known = {*SYSTEM_EVENTS, *(path.events if path else [])}
+    if body.event not in known:
+        raise ApiError(
+            422,
+            "unknown_event",
+            f"'{body.event}' is not an event Wingman knows: send payment_received, cancelled, or "
+            "an event listed under events in path.yaml.",
+        )
+    with deps.session_factory() as session:
+        lead_id = session.scalar(
+            select(Lead.id).where(
+                Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
+            )
+        )
+        if lead_id is None:
+            raise ApiError(
+                404,
+                "lead_not_found",
+                "Wingman has no lead with this external_lead_id: it never had a message from "
+                "them. Safe to ignore.",
+            )
+        stored = _stored_event(session, body.external_event_id)
+        duplicate = stored is not None
+        if stored is None:
+            row = LeadEvent(
+                lead_id=lead_id,
+                external_id=body.external_event_id,
+                event=body.event,
+                occurred_at=body.occurred_at.astimezone(UTC),
+                data=body.data,
+            )
+            session.add(row)
+            try:
+                session.commit()
+                stored = row
+            except IntegrityError:
+                # A concurrent request stored this id first.
+                session.rollback()
+                stored = _stored_event(session, body.external_event_id)
+                duplicate = True
+                if stored is None:
+                    log.error("API: storing a lead event failed (IntegrityError)")
+                    raise ApiError(
+                        500, "storage_failed", "Wingman couldn't store this event. Try again."
+                    ) from None
+            except Exception as error:
+                session.rollback()
+                log.error("API: storing a lead event failed (%s)", type(error).__name__)
+                raise ApiError(
+                    500, "storage_failed", "Wingman couldn't store this event. Try again."
+                ) from None
+        if stored.lead_id != lead_id or stored.event != body.event:
+            raise ApiError(
+                409,
+                "event_id_conflict",
+                "This external_event_id is already stored for another lead or another event. "
+                "Each event needs its own id.",
+            )
+        result = EventStored(lead_id=lead_id, event_id=stored.id, duplicate=duplicate)
+    log.info("API: lead event '%s' (duplicate: %s)", body.event, duplicate)
+    return result
+
+
+def _stored_event(session: Session, external_id: str) -> LeadEvent | None:
+    return session.scalar(select(LeadEvent).where(LeadEvent.external_id == external_id))
 
 
 def install(app: FastAPI, api_key: str) -> None:
