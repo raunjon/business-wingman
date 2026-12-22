@@ -396,3 +396,24 @@ def test_without_a_path_nothing_moves(tmp_path):
             assert lead.stage is None and not lead.stage_due
     finally:
         w.engine.dispose()
+
+
+def test_an_open_desk_redraws_the_stage_when_a_payment_arrives(world):
+    from test_live_updates import _poll, _poller
+
+    lead_id = relay_lead(world)
+    world.worker_pass()
+    page = world.client.get(f"/leads/{lead_id}").text
+    assert "<strong>Welcome</strong>" in unescape(page)
+
+    lead_event(world, "payment_received", 1)
+    world.worker_pass()
+    update = _poll(world, _poller(page))
+
+    assert update.status_code == 200
+    part = unescape(update.text[update.text.index('id="lead-path"') :])
+    # The stage and the events, on their own: the reply card didn't change.
+    assert 'hx-swap-oob="true"' in part[:40]
+    assert "<strong>Ticket</strong>" in part
+    assert "Payment received" in part
+    assert 'id="reply-area"' not in update.text

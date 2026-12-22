@@ -464,6 +464,11 @@ def _live_chat(
     # Rescored after a draft, by the hourly sweep or after a rules edit (BW-76).
     interest_changed = seen is None or seen.interest != now_at.interest
     out["interest"] = _interest(lead)
+    # Moved along the path, or an event recorded, by the worker or in another tab (BW-78).
+    path_changed = seen is None or seen.path != now_at.path
+    if path_changed:
+        out["stage"] = _stage(lead, k)
+        out["events"] = _lead_events(session, lead.id, now, zone)
     return {
         "lead": out,
         "live_lead": live_lead,
@@ -473,6 +478,7 @@ def _live_chat(
         "warning_changed": warning_changed,
         "offering_changed": offering_changed,
         "interest_changed": interest_changed,
+        "path_changed": path_changed,
         "notice": notice,
         "notice_link": notice_link,
     }
