@@ -145,13 +145,32 @@ def test_details_count_when_the_reply_cited_the_offering(world):
 
 def test_a_template_carrying_the_date_counts(world):
     lead_id = relay_lead(world)
-    # The welcome template's variables carry the offering's name and date.
-    relay_sent(world, 1, "Hi Asha! Thanks for your interest.", template="event_welcome")
+    # The welcome template as sent, its variables filled with the offering's name and date.
+    relay_sent(
+        world,
+        1,
+        "Hi Asha! Thanks for your interest in Saturday Mixer, Bandra on 19 Dec.",
+        template="event_welcome",
+    )
     assert facts(world, lead_id).seen == {}
 
     relay_status(world, 1, "delivered")
 
     assert list(facts(world, lead_id).seen) == ["offering.name", "offering.date"]
+
+
+def test_a_template_counts_only_for_the_values_it_carried(world):
+    lead_id = relay_lead(world)
+    # Sent for the November event: its variables were filled with ev0's name and date.
+    relay_sent(
+        world,
+        1,
+        "Hi Asha! Thanks for your interest in Friday Mixer, Lower Parel on 20 Nov.",
+        template="event_welcome",
+    )
+    relay_status(world, 1, "delivered")
+
+    assert facts(world, lead_id).seen == {}
 
 
 def test_relay_delivery_statuses_count(world):

@@ -14,7 +14,9 @@ is now in the knowledge files:
 - the name and location: written in the text;
 - the details: free text that can't be found in a reply, so they count when the message was a
   draft that cited the offering;
-- a template: each `offering.*` variable it carries, filled with the lead's offering.
+- a template: read from its text like any message (the text stored is the template as sent,
+  with its variables filled in), so one sent for another offering, or before a price change,
+  doesn't count for the offering as it is now.
 
 Nothing is stored: it is worked out when asked, so a price changed in offerings.yaml is no
 longer "seen" by leads who were told the old one.
@@ -98,10 +100,7 @@ def seen_facts(
 
 def carried(message: Message, offering: Offering, k: Knowledge) -> set[str]:
     """The facts of `offering` one outbound message carries, delivered or not."""
-    found = template_facts(k, message.template) if message.template else set()
-    text = message.body or ""
-    if text:
-        found |= _in_text(text, offering, k, message.created_at)
+    found = _in_text(message.body or "", offering, k, message.created_at)
     draft = message.draft
     if draft is not None and f"offering:{offering.id}" in (draft.citations or []):
         found.add("offering.details")
