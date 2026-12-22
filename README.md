@@ -63,7 +63,7 @@ Wingman knows only what is in its knowledge folder. Copy an example and edit it:
 cp -r examples/eventco knowledge
 ```
 
-Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your business details never reach the repo). The folder has six files:
+Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your business details never reach the repo). The folder has six files, and a seventh that is optional:
 
 | File | What goes in it |
 |---|---|
@@ -73,6 +73,7 @@ Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your bus
 | `faqs.yaml` | common questions and their answers |
 | `policies.md` | refunds, age limits, house rules |
 | `categories.yaml` | the kinds of questions you get; `sensitive: true` ones always go to a person |
+| `templates.yaml` | *optional*: your WhatsApp message templates, what each is for and where its variables' values come from (see [WhatsApp templates](#whatsapp-templates)) |
 
 In the Markdown files, each `## ` heading starts a section that drafts can cite. [`examples/`](examples) has two complete folders: `eventco` (sells on a phone call) and `shopco` (a home bakery that takes orders in the chat).
 
@@ -104,6 +105,20 @@ The endpoint returns a JSON list with the same fields as `offerings.yaml` (`id`,
 
 Wingman fetches the offerings on start, on **Reload** and every `OFFERINGS_REFRESH_SECONDS` (5 minutes by default), so a price change reaches the next draft without anyone pressing Reload. They are checked like the file (`wingman check` fetches them too), and the knowledge version includes them, so every draft records exactly which offerings it was checked against. If a fetch fails (no answer within 5 seconds, an answer other than 200, invalid JSON, or offerings that fail a check), the previous version stays live and the Settings page shows why. Each accepted answer is saved (`OFFERINGS_SAVED_COPY`), so Wingman also starts while your API is down; with neither the API nor a saved copy, `wingman serve` won't start. Having both `offerings_url` and `offerings.yaml` is an error. Leave `offerings_url` out (or blank) to keep using `offerings.yaml`.
 
+### WhatsApp templates
+
+WhatsApp only lets a business message a lead more than 24 hours after the lead's last message with a template Meta has approved, and the conversion path (welcome, payment link, confirmation) is built from them. `templates.yaml` is where Wingman keeps them: for each template and language, its name, status (`approved`, `pending`, `rejected`, `paused`, `disabled`, or `missing` when it is no longer on the account), category (`marketing`, `utility` or `authentication`), its text and buttons, and its variables with an example value each. Two things in it are yours to fill in: each template's **purpose** (`welcome`, `payment_link`, `confirmation`, `reminder`, `follow_up`, `thank_you` or `other`) and, for each variable, where its value comes from (**source**: `lead.name`, `lead.phone`, `business.name`, `offering.name`, `offering.date`, `offering.time`, `offering.location`, `offering.price`, `offering.payment_link`, or `given` when it is supplied at send time, like a ticket number). Both examples have one.
+
+Wingman reads the templates from your WhatsApp account. It needs only `WHATSAPP_ACCESS_TOKEN` (with the `whatsapp_business_management` permission) and `WHATSAPP_BUSINESS_ACCOUNT_ID`, so a business whose own system sends and receives its messages can set just those two. Then either press **Refresh from WhatsApp** on the **Templates** page (from the knowledge page), which saves the file like an editor save (checked, kept as a version and live at once), or run:
+
+```bash
+uv run wingman templates refresh ./knowledge
+```
+
+and press **Reload**. A refresh replaces Meta's side of each template and keeps the purpose and sources you filled in. A template that is no longer on the account stays in the file marked `missing`, and is listed, so nothing you filled in disappears without you seeing it. If a template that has a purpose gains a new variable, its source is set to `given` and listed, so you can say where it really comes from. The file is rewritten each time, so comments you add to it are not kept. Without the credentials, write `templates.yaml` by hand in the editor.
+
+`wingman check` makes sure a name appears once per language, that every `{{1}}` (or named `{{first_name}}`) in a template's header, body or button link has an entry under `variables` and the other way round, and that once a template has a purpose, each variable has a source. Nothing sends templates yet: that comes with the conversion path.
+
 ## Connect WhatsApp
 
 Wingman talks to WhatsApp through Meta's official Cloud API. You need a Meta (Facebook) account, a phone number that isn't already on the WhatsApp or WhatsApp Business app, and Wingman running at a public **HTTPS** address (Meta won't call plain HTTP or `localhost`). Start with Meta's free test number; adding your own number later changes only the phone number ID.
@@ -125,7 +140,7 @@ Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsa
    WHATSAPP_VERIFY_TOKEN=...        # any long random value: openssl rand -hex 24
    ```
 
-   Set all four of token, phone number ID, app secret and verify token, or none: with only some of them `wingman serve` stops and says which are missing.
+   Set all four of token, phone number ID, app secret and verify token, or none: with only some of them `wingman serve` stops and says which are missing. The business account ID is what [templates](#whatsapp-templates) are read from; the token and the business account ID on their own read templates without connecting the number.
 6. **Point Meta's webhook at Wingman.** On *WhatsApp > Configuration*, set the callback URL to `PUBLIC_BASE_URL` + `/webhooks/whatsapp` (for example `https://wingman.example.com/webhooks/whatsapp`) and the verify token to the same value as `WHATSAPP_VERIFY_TOKEN`, then **Verify and save**. Under *Webhook fields*, subscribe to **messages**.
 7. **Try it.** Send a message from a phone on your list to the test number. Within a few seconds the lead appears in Wingman with a draft; press **Send** and the reply reaches the phone, with ticks on the lead page as WhatsApp reports it delivered and read.
 
@@ -295,7 +310,7 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `OFFERINGS_API_TOKEN` | | Sent as a bearer token when `settings.yaml` sets `offerings_url`. |
 | `OFFERINGS_REFRESH_SECONDS` | `300` | How often offerings from `offerings_url` are fetched again. |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`. |
-| `WHATSAPP_BUSINESS_ACCOUNT_ID` | | The number's WhatsApp Business Account (optional for now). |
+| `WHATSAPP_BUSINESS_ACCOUNT_ID` | | The WhatsApp Business Account that holds the number and its templates. With `WHATSAPP_ACCESS_TOKEN` alone (no number connected), it lets Wingman read your templates. |
 | `WHATSAPP_GRAPH_VERSION` | `v23.0` | Graph API version for every call. |
 | `OFFERINGS_SAVED_COPY` | `./data/offerings.json` (`/data/offerings.json` in Docker) | Where the last accepted offerings are kept, for a start while the API is down. |
 
@@ -312,7 +327,7 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 
 1. ~~**Core with the simulator.**~~ Done.
 2. **WhatsApp Cloud API**: ~~receiving, sending and delivery status~~ done. Still to come: a messaging API and webhooks for your own systems.
-3. **Setup agent:** reads your WhatsApp templates and proposes your conversion path and the templates you are missing.
+3. **Setup agent:** ~~reading your WhatsApp templates~~ done. Still to come: proposing your conversion path and drafting the templates you are missing.
 4. **Conversion path:** facts every lead must see, interest levels, a call list and briefs for hand-offs, conversion tracking.
 5. **Evals, metrics and learning** from what converted.
 6. **MCP server**, so you can ask Claude "who's warm today?"
