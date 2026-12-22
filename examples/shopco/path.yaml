@@ -1,0 +1,45 @@
+# ShopCo Bakes' conversion path: the stages a lead moves through, in order, from first message
+# to a confirmed order. Wingman doesn't move leads through it yet (that comes with phase 4);
+# `wingman check` makes sure it fits the templates and offerings.
+#
+# Each stage: id, name, kind (assistant: Wingman proposes the step; human: you do it), when it
+# starts (signals the lead shows, or one event), the template it sends if any, and the facts
+# the lead must have seen first.
+# Events: first_message, template_sent, outcome_positive, payment_received, cancelled, or one of
+#   your own listed under `events`.
+# Facts: offering.name, offering.date, offering.time, offering.location, offering.price,
+#   offering.payment_link, offering.details.
+
+# A person bakes and hands over the order, so the path ends with a handoff.
+ending: handoff
+confirmation_template: order_confirmation
+
+stages:
+  - id: welcome
+    name: Welcome
+    kind: assistant
+    when: {event: first_message}
+
+  - id: quote
+    name: Quote
+    kind: assistant
+    when: {signals: [asked_price, chose_product]}
+    required_facts: [offering.name, offering.price, offering.details]
+
+  - id: payment
+    name: Payment link
+    kind: assistant
+    when: {signals: [ready_to_order]}
+    template: order_payment_link
+    required_facts: [offering.name, offering.price, offering.payment_link]
+
+  - id: confirmed
+    name: Order confirmation
+    kind: assistant
+    when: {event: payment_received}
+    template: order_confirmation
+
+  - id: handover
+    name: Bake and hand over
+    kind: human
+    when: {event: template_sent}

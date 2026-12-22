@@ -43,6 +43,8 @@ def folder(tmp_path: Path) -> Path:
     copy = tmp_path / "knowledge"
     shutil.copytree(EVENTCO, copy)
     (copy / "templates.yaml").unlink(missing_ok=True)
+    # These tests are about templates.yaml alone; the path checks it against its stages.
+    (copy / "path.yaml").unlink(missing_ok=True)
     return copy
 
 

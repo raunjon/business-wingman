@@ -42,6 +42,42 @@
   {% endfor %}
 </section>
 
+<section class="card panel" aria-labelledby="path-heading">
+  <h2 id="path-heading">Conversion path</h2>
+  {% if k.path %}
+  <p class="muted small">
+    The steps a lead moves through, from <code>path.yaml</code>. Wingman doesn't move leads
+    along it yet. <a href="/knowledge/edit?file=path.yaml">Edit path.yaml</a>
+  </p>
+  {% for notice in path_notices %}<p class="error" role="status">{{ notice }}</p>{% endfor %}
+  <ol class="path-steps">
+    {% for step in path_steps %}
+    <li class="path-step" id="stage-{{ step.stage.id }}">
+      <h3>{{ step.stage.name }} <span class="badge">{{ "You" if step.stage.kind == "human" else "Wingman" }}</span></h3>
+      <dl class="facts">
+        <dt>Starts</dt><dd>{{ step.starts }}</dd>
+        {% if step.stage.template %}<dt>Template</dt><dd><code>{{ step.stage.template }}</code></dd>{% endif %}
+        {% if step.facts %}<dt>Lead must know</dt><dd>{{ step.facts }}</dd>{% endif %}
+      </dl>
+    </li>
+    {% endfor %}
+  </ol>
+  <dl class="facts">
+    <dt>Ends</dt><dd>{{ "Wingman closes" if k.path.ending == "close" else "A person takes over" }}</dd>
+    <dt>Converted when</dt><dd><code>{{ k.path.confirmation_template }}</code> is sent</dd>
+    {% for ad in k.path.ads %}
+    <dt>Ad <code>{{ ad.ad_id }}</code></dt><dd>{{ ad_offerings.get(ad.offering, ad.offering) }}</dd>
+    {% endfor %}
+  </dl>
+  {% else %}
+  <p>
+    No conversion path yet. Write <code>path.yaml</code>
+    (<a href="/knowledge/edit?file=path.yaml">in the editor</a>): the steps from first message
+    to a sale, the template each sends and what the lead must know first. The examples have one.
+  </p>
+  {% endif %}
+</section>
+
 <section class="card panel" aria-labelledby="faqs-heading">
   <h2 id="faqs-heading">FAQs</h2>
   {% for entry_id, f in faqs %}

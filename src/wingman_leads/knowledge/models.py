@@ -11,7 +11,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # A URL may contain balanced parentheses (Mumbai_(city)); an unbalanced ")" ends it,
 # so "(see https://example.com/a)" and "[map](https://example.com/map)" stay clean.
@@ -200,6 +200,84 @@ class Template(_Model):
         return self.buttons[index].url or ""
 
 
+# The conversion path (path.yaml, BW-66): defined and checked in phase 3, acted on in phase 4.
+
+# Events every business has. A stage may also start on one of the business's own events, listed
+# under `events` in path.yaml (sent by its system through the events API in phase 4).
+BUILTIN_EVENTS = (
+    "first_message",  # the lead's first message
+    "template_sent",  # the previous stage's template went out
+    "outcome_positive",  # the previous stage, a human step, went well
+    "payment_received",
+    "cancelled",
+)
+# The offering facts a lead must have seen before a stage, and the offering field each needs.
+REQUIRED_FACTS = {
+    "offering.name": "name",
+    "offering.date": "starts_at",
+    "offering.time": "starts_at",
+    "offering.location": "location",
+    "offering.price": "price",
+    "offering.payment_link": "payment_link",
+    "offering.details": "details",
+}
+RequiredFact = Literal[
+    "offering.name",
+    "offering.date",
+    "offering.time",
+    "offering.location",
+    "offering.price",
+    "offering.payment_link",
+    "offering.details",
+]
+_NAME = r"^[a-z0-9][a-z0-9_]*$"
+
+
+class StageStart(_Model):
+    """When a lead enters a stage: when it shows any of `signals`, or on one `event`."""
+
+    signals: list[str] = Field(default_factory=list)
+    event: str | None = None
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> "StageStart":
+        if self.signals and self.event:
+            raise ValueError("say either signals or event, not both")
+        if not self.signals and not self.event:
+            raise ValueError("say when it starts: signals or an event")
+        return self
+
+
+class Stage(_Model):
+    id: str = Field(pattern=_NAME)
+    name: str
+    # human: a person does it (a call); assistant: Wingman proposes it (send the payment link).
+    kind: Literal["human", "assistant"]
+    when: StageStart
+    # A template name in templates.yaml; phase 4 picks the language.
+    template: str | None = None
+    # Facts the lead must have seen before this stage.
+    required_facts: list[RequiredFact] = Field(default_factory=list)
+
+
+class AdLink(_Model):
+    """A click-to-WhatsApp ad: a lead who arrives from it is about this offering."""
+
+    ad_id: str
+    offering: str
+
+
+class ConversionPath(_Model):
+    # close: Wingman sends the last message; handoff: a person takes over at the end.
+    ending: Literal["handoff", "close"]
+    # Sending this template marks the lead as converted.
+    confirmation_template: str
+    stages: list[Stage] = Field(min_length=1)
+    # The business's own events, beyond BUILTIN_EVENTS.
+    events: list[str] = Field(default_factory=list)
+    ads: list[AdLink] = Field(default_factory=list)
+
+
 class Knowledge(_Model):
     settings: BusinessSettings
     business: list[Section]
@@ -210,6 +288,8 @@ class Knowledge(_Model):
     version: str
     # templates.yaml is optional: a business that never sends templates has none.
     templates: list[Template] = Field(default_factory=list)
+    # path.yaml is optional too: no file, no conversion path yet.
+    path: ConversionPath | None = None
 
     @property
     def offerings_source(self) -> str:

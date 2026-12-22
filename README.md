@@ -63,7 +63,7 @@ Wingman knows only what is in its knowledge folder. Copy an example and edit it:
 cp -r examples/eventco knowledge
 ```
 
-Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your business details never reach the repo). The folder has six files, and a seventh that is optional:
+Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your business details never reach the repo). The folder has six files, and two more that are optional:
 
 | File | What goes in it |
 |---|---|
@@ -74,6 +74,7 @@ Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your bus
 | `policies.md` | refunds, age limits, house rules |
 | `categories.yaml` | the kinds of questions you get; `sensitive: true` ones always go to a person |
 | `templates.yaml` | *optional*: your WhatsApp message templates, what each is for and where its variables' values come from (see [WhatsApp templates](#whatsapp-templates)) |
+| `path.yaml` | *optional*: your conversion path, the steps from first message to a sale (see [Conversion path](#conversion-path)) |
 
 In the Markdown files, each `## ` heading starts a section that drafts can cite. [`examples/`](examples) has two complete folders: `eventco` (sells on a phone call) and `shopco` (a home bakery that takes orders in the chat).
 
@@ -118,6 +119,12 @@ uv run wingman templates refresh ./knowledge
 and press **Reload**. A refresh replaces Meta's side of each template and keeps the purpose and sources you filled in. A template that is no longer on the account stays in the file marked `missing`, and is listed, so nothing you filled in disappears without you seeing it. A template WhatsApp lists but Wingman can't read keeps its last entry as it was, and if WhatsApp's list is cut short (more than 5,000 templates), none are marked missing. If a template that has a purpose gains a new variable, its source is set to `given` and listed, so you can say where it really comes from. The file is rewritten each time, so comments you add to it are not kept. Without the credentials, write `templates.yaml` by hand in the editor.
 
 `wingman check` makes sure a name appears once per language, that every `{{1}}` (or named `{{first_name}}`) in a template's header, body or button link has an entry under `variables` and the other way round, and that once a template has a purpose, each variable has a source. Nothing sends templates yet: that comes with the conversion path.
+
+### Conversion path
+
+`path.yaml` describes how a lead becomes a customer: an ordered list of steps, each either Wingman's (`kind: assistant`, such as sending the payment link) or yours (`kind: human`, such as a call). For each step you say when it starts (signals the lead shows, such as `ready_to_book`, or one event), the template it sends if any, and the facts the lead must have seen first (`offering.name`, `offering.date`, `offering.time`, `offering.location`, `offering.price`, `offering.payment_link`, `offering.details`). The path also says how it ends (`close`, Wingman sends the last message, or `handoff`, a person takes over), which template marks a lead as converted (`confirmation_template`), and which click-to-WhatsApp ad is about which offering (`ads`). The built-in events are `first_message`, `template_sent` (the previous step's template went out), `outcome_positive` (the previous step, yours, went well), `payment_received` and `cancelled`; your own system's events are listed under `events`. Both examples have one: EventCo's is welcome → answer questions → call → payment link → ticket, ShopCo's is welcome → quote → payment link → order confirmation → hand over.
+
+The Knowledge page shows the path as steps, and you edit it like the other files. `wingman check` makes sure stage ids and event names are unique, every event is a built-in one or listed, `template_sent` and `outcome_positive` follow a step that sends a template or is yours, every template the path names is in `templates.yaml` with a source for each variable, every current offering has the facts the steps need, and every ad maps to an offering. A template that isn't approved on WhatsApp right now is shown as a note, not an error, since Meta approves and pauses templates on its own. Wingman doesn't move leads along the path yet: that comes with phase 4.
 
 ## Connect WhatsApp
 

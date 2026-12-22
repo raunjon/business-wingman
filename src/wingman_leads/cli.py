@@ -15,7 +15,7 @@ from wingman_leads import __version__
 from wingman_leads.channels.whatsapp_templates import MetaTemplates, TemplatesFetchError
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
-from wingman_leads.knowledge.check import check_knowledge
+from wingman_leads.knowledge.check import check_knowledge, path_notices
 from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, offerings_url, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError, api_token
@@ -79,6 +79,8 @@ def check(
     if problems:
         _fail(folder, problems)
     typer.echo(f"OK {knowledge.version}")
+    for notice in path_notices(knowledge):
+        typer.echo(f"Note: {notice}")
 
 
 @templates_app.command("refresh")

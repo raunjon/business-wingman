@@ -1,0 +1,54 @@
+# EventCo's conversion path: the stages a lead moves through, in order, from first message to
+# ticket. Wingman doesn't move leads through it yet (that comes with phase 4); `wingman check`
+# makes sure it fits the templates and offerings.
+#
+# Each stage: id, name, kind (assistant: Wingman proposes the step; human: you do it, such as a
+# call), when it starts (signals the lead shows, or one event), the template it sends if any,
+# and the facts the lead must have seen first.
+# Events: first_message, template_sent (the previous stage's template went out),
+#   outcome_positive (the previous human step went well), payment_received, cancelled, or one
+#   of your own listed under `events`.
+# Facts: offering.name, offering.date, offering.time, offering.location, offering.price,
+#   offering.payment_link, offering.details.
+
+# How the path ends: close (Wingman sends the last message) or handoff (a person takes over).
+ending: close
+# Sending this template marks the lead as converted.
+confirmation_template: ticket_confirmation
+
+stages:
+  - id: welcome
+    name: Welcome
+    kind: assistant
+    when: {event: first_message}
+    template: event_welcome
+    required_facts: [offering.name, offering.date]
+
+  - id: engaged
+    name: Answer questions
+    kind: assistant
+    when: {signals: [asked_price, asked_venue, asked_who_comes]}
+    required_facts: [offering.date, offering.time, offering.location, offering.price]
+
+  - id: call
+    name: Call
+    kind: human
+    when: {signals: [ready_to_book]}
+
+  - id: payment
+    name: Payment link
+    kind: assistant
+    when: {event: outcome_positive}
+    template: event_payment_link
+    required_facts: [offering.date, offering.price, offering.payment_link]
+
+  - id: ticket
+    name: Ticket
+    kind: assistant
+    when: {event: payment_received}
+    template: ticket_confirmation
+
+# Click-to-WhatsApp ads: a lead who arrives from one of these ads is about that offering.
+ads:
+  - ad_id: "120210000000001"
+    offering: ev1

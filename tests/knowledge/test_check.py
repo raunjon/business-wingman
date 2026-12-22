@@ -81,7 +81,8 @@ def test_only_past_offerings_is_fine(eventco: Knowledge):
 
 
 def test_no_offerings_at_all_is_fine(eventco: Knowledge):
-    assert check_knowledge(eventco.model_copy(update={"offerings": []})) == []
+    # The path's ad maps to ev1, so it goes too.
+    assert check_knowledge(eventco.model_copy(update={"offerings": [], "path": None})) == []
 
 
 @pytest.mark.parametrize("link", ["http://pay.example.com/ev1", "pay.example.com/ev1"])
