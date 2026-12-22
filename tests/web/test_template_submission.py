@@ -443,3 +443,55 @@ def test_a_templates_yaml_that_keeps_conflicting_makes_meta_retry(tmp_path, fold
     r = w.client.post("/webhooks/whatsapp", content=body, headers={"X-Hub-Signature-256": sig})
 
     assert r.status_code == 500
+
+
+def test_an_approved_resubmission_replaces_the_old_template(tmp_path, folder):
+    w, graph = submitted(tmp_path, folder)
+    webhook(w, "message_template_status_update", status("APPROVED"))
+    webhook(w, "message_template_status_update", status("PAUSED"))
+    assert w.client.post("/setup/drafts/1", data=edit_form(w)).status_code == 303
+    assert w.client.post("/setup/drafts/1/approve").status_code == 303
+    graph.answers.append(httpx.Response(200, json={"success": True}))
+    assert w.client.post("/setup/drafts/1/submit").status_code == 303
+
+    webhook(w, "message_template_status_update", status("APPROVED"))
+
+    t = templates(folder)[("event_thank_you", "en")]
+    assert (t.status, t.body) == ("approved", "Hi {{1}}, thanks for coming!")
+    assert [(v.key, v.source) for v in t.variables] == [("1", "lead.name")]
+
+
+def test_a_decision_is_still_told_when_meta_retries_after_a_busy_file(
+    tmp_path, folder, monkeypatch
+):
+    from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, ReloadResult
+
+    w, _ = submitted(tmp_path, folder)
+    real = w.holder.save
+    busy = lambda *a: ReloadResult(False, w.holder.current.version, [CHANGED_SINCE_OPENED])  # noqa: E731
+    monkeypatch.setattr(w.holder, "save", busy)
+    body = json.dumps(
+        {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "id": "102290129340398",
+                    "changes": [
+                        {"field": "message_template_status_update", "value": status("APPROVED")}
+                    ],
+                }
+            ],
+        }
+    ).encode()
+    sig = "sha256=" + hmac.new(WHATSAPP_APP_SECRET.encode(), body, hashlib.sha256).hexdigest()
+    headers = {"X-Hub-Signature-256": sig}
+
+    assert w.client.post("/webhooks/whatsapp", content=body, headers=headers).status_code == 500
+    assert row(w).meta_status == "pending"
+    assert w.notifier.sent == []
+
+    monkeypatch.setattr(w.holder, "save", real)
+    assert w.client.post("/webhooks/whatsapp", content=body, headers=headers).status_code == 200
+    assert row(w).meta_status == "approved"
+    assert "approved event_thank_you" in w.notifier.sent[-1][1]
+    assert ("event_thank_you", "en") in templates(folder)

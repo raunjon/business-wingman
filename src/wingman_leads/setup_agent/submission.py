@@ -131,14 +131,31 @@ def apply(
     """Record what Meta said on the draft it is about (if any) and in templates.yaml. Returns the
     decision when a submitted draft was just approved, rejected or disabled."""
     decision = None
+    before = None
     with draft_store._CHANGING:
         row = _find(session, update)
         if row is not None:
             session.refresh(row)
+            before = {f: getattr(row, f) for f in _REVIEW_FIELDS}
             decision = _on_draft(row, update, now)
             session.commit()
-    _on_file(session, holder, update, row, now)
+    try:
+        _on_file(session, holder, update, row, now)
+    except TemplatesFileBusy:
+        if row is not None:
+            # Undo the draft's change so Meta's redelivery is seen as new: the file is written
+            # and the owner told then.
+            with draft_store._CHANGING:
+                session.refresh(row)
+                for field, value in before.items():
+                    setattr(row, field, value)
+                draft_store._changed(row, now)
+                session.commit()
+        raise
     return decision
+
+
+_REVIEW_FIELDS = ("meta_status", "meta_reason", "meta_category", "decided_at")
 
 
 def check(session: Session, holder: KnowledgeHolder, source, now: datetime) -> list[Decision]:
@@ -300,27 +317,19 @@ def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDr
         if update.category and match.category != update.category.lower():
             match.category, changed = update.category.lower(), True
         if row is not None and update.status == "approved":
-            changed |= _fill(match, as_template(row, "approved"))
+            # Meta approved what the draft sent: its content, purpose and sources replace an
+            # older version of the template (paused, edited and resubmitted) or the bare copy a
+            # refresh read back.
+            drafted = as_template(row, "approved")
+            if drafted.model_dump() != match.model_dump():
+                templates[templates.index(match)] = drafted
+                changed = True
     elif row is not None and update.status == "approved":
         templates.append(as_template(row, "approved"))
         changed = True
     if not changed:
         return None
     return holder.save(TEMPLATES_FILE, to_yaml(templates), version)
-
-
-def _fill(existing: Template, drafted: Template) -> bool:
-    """Give a template read from Meta the draft's purpose and sources where it has none."""
-    changed = False
-    if existing.purpose is None and drafted.purpose is not None:
-        existing.purpose, changed = drafted.purpose, True
-    sources = {(v.part, v.key): v.source for v in drafted.variables}
-    for v in existing.variables:
-        if v.source is None and sources.get((v.part, v.key)) is not None:
-            v.source, changed = sources[(v.part, v.key)], True
-    if existing.meta_id is None and drafted.meta_id is not None:
-        existing.meta_id, changed = drafted.meta_id, True
-    return changed
 
 
 def tell(notifier, base_url: str, decisions: list[Decision]) -> None:
