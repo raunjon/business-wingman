@@ -53,6 +53,9 @@ class DraftResult(BaseModel):
     # What the model noticed about the lead (BW-37). Defaults to none so older stored results
     # and tests still parse; the request's schema still requires it (see `request_schema`).
     signals: list[Signal] = Field(default_factory=list)
+    # The id of the offering the lead is asking about, or None when it isn't clear (BW-74).
+    # A suggestion until the owner confirms it; defaults to None as `signals` does.
+    offering: str | None = None
 
     @classmethod
     def request_schema(cls) -> dict:

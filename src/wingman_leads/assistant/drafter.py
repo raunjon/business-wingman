@@ -180,6 +180,8 @@ class FakeDrafter:
     def __init__(self, results: list[DraftResult | str]) -> None:
         self._queue = list(results)
         self.calls: list[list[HistoryItem]] = []
+        # The offering each call was told (BW-74).
+        self.offerings: list[str | None] = []
 
     def draft(
         self,
@@ -189,6 +191,7 @@ class FakeDrafter:
         offering_id: str | None = None,
     ) -> DraftOutcome:
         self.calls.append(history)
+        self.offerings.append(offering_id)
         item = self._queue.pop(0) if self._queue else _HOLDING
         if isinstance(item, str):
             return DraftOutcome(

@@ -126,6 +126,17 @@ and press **Reload**. A refresh replaces Meta's side of each template and keeps 
 
 The Knowledge page shows the path as steps, and you edit it like the other files. `wingman check` makes sure stage ids and event names are unique, every event is a built-in one or listed, `template_sent` and `outcome_positive` follow a step that sends a template or is yours, every template the path names is in `templates.yaml` with a source for each variable, in every language, every current offering has the facts the steps need, and every ad maps to an offering. A template that isn't approved on WhatsApp right now is shown as a note, not an error, since Meta approves and pauses templates on its own. Wingman doesn't move leads along the path yet: that comes with phase 4.
 
+### Which offering a lead is about
+
+Every lead is about one offering, so its drafts are written for that event or product. Wingman picks it in this order:
+
+1. **Your choice.** The Offering section of the chat info panel on the Desk shows the lead's offering and how it was picked; choose another there (for example to move a lead to the next event). Your choice always wins.
+2. **The ad the lead came from.** A click-to-WhatsApp ad listed under `ads` in `path.yaml` links the lead to its offering on their first message. On the Cloud API Wingman reads the ad from Meta's webhook; a business's own system passes it as `ad_id` (above). An ad that isn't listed changes nothing.
+3. **Wingman's suggestion.** When nothing above links the lead, the drafter says which offering the lead is asking about. It is shown as *suggested* until you confirm it.
+4. **The current offering**, when nothing else applies.
+
+Every change is kept, so you can see how a lead moved. The Leads page shows each lead's offering when one is linked. The drafter is told the lead's offering with each draft.
+
 ### Setup agent: a proposed path from your templates
 
 Instead of filling in purposes, sources and `path.yaml` yourself, you can ask Claude to propose them:
@@ -210,7 +221,7 @@ If your business already runs its own system in front of its WhatsApp number (it
    # {"lead_id": 12, "message_id": 340, "duplicate": false}
    ```
 
-   Anything that isn't text (a photo, a voice note) goes as `"kind": "other", "label": "image"`; a person answers it.
+   Anything that isn't text (a photo, a voice note) goes as `"kind": "other", "label": "image"`; a person answers it. If the lead came from a click-to-WhatsApp ad, pass Meta's `referral.source_id` as `"ad_id"`: a lead from an ad listed in `path.yaml` `ads` is about that ad's offering (see [Which offering a lead is about](#which-offering-a-lead-is-about)).
 3. **Tell Wingman about messages your system sent itself** (a template, a flow, a person replying in your own chat), so it never drafts an answer to something already answered. A waiting draft is closed as "replied", as if you had replied yourself:
 
    ```bash

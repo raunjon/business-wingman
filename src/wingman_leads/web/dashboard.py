@@ -23,7 +23,7 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.checks.run import FactMark, check_reply, mark_facts
-from wingman_leads.core import actions, signals
+from wingman_leads.core import actions, lead_offerings, signals
 from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messages_after
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
@@ -253,6 +253,7 @@ def _reply_parts(
         "facts": [_fact(c, k) for c in draft.citations] if draft else [],
         "signals": [_signal(sig) for sig in signals.current(session, view.lead.id)],
         "info": _info(view, chat, k, now, k.settings.zone),
+        "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
     }
 
 
@@ -579,6 +580,22 @@ def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> 
     return _sent(lead_id)
 
 
+@router.post("/leads/{lead_id}/offering")
+def choose_offering(
+    request: Request, lead_id: int, offering_id: Annotated[str, Form()] = ""
+) -> Response:
+    """The owner says which offering this lead is about (or confirms Wingman's suggestion)."""
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        _require_lead(session, lead_id)
+        try:
+            lead_offerings.choose(session, lead_id, offering_id, deps.holder.current, deps.clock())
+        except ValueError:
+            raise HTTPException(422, "No such offering") from None
+        session.commit()
+    return RedirectResponse(f"/leads/{lead_id}", status_code=303)
+
+
 @router.post("/leads/{lead_id}/handled")
 def handled(request: Request, lead_id: int) -> Response:
     deps = request.app.state.deps
@@ -690,6 +707,30 @@ def _info(view: LeadView, chat: ChatSummary, k: Knowledge, now: datetime, zone: 
         "priority": chat_priority(chat, k=k, now=now) if chat.open else None,
         "past": [_past_draft(d, now, zone) for d in past],
         "any_drafts": bool(view.drafts),
+    }
+
+
+# How the lead came to be about its offering, as the info panel says it (BW-74).
+OFFERING_HOW = {
+    "owner": "Chosen by you",
+    "ad": "From an ad",
+    "model": "Suggested by Wingman: confirm or change it",
+    "current": "The current offering: change it if the lead is asking about another",
+}
+
+
+def _offering(link: lead_offerings.Link | None, k: Knowledge) -> dict:
+    """The info panel's Offering section: what the lead is about, how, and the choices."""
+    return {
+        "id": link.offering_id if link else None,
+        "name": link.offering.name if link else None,
+        "how": link.how if link else None,
+        "how_label": OFFERING_HOW[link.how] if link else None,
+        "suggested": bool(link and link.suggested),
+        "choices": [
+            {"id": o.id, "label": o.name if o.status != "past" else f"{o.name} (past)"}
+            for o in k.offerings
+        ],
     }
 
 

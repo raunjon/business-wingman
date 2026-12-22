@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
-from wingman_leads.core import priority
+from wingman_leads.core import lead_offerings, priority
 from wingman_leads.core.categories import NOT_SORTED, OTHER_LABEL, tags
 from wingman_leads.core.priority import chat_priority
 from wingman_leads.core.views import PER_PAGE, ChatFilter, ChatSummary, all_chats, count_chats
@@ -57,9 +57,9 @@ def leads(request: Request) -> Response:
         total = count_chats(session, filters=filters, rules=rules)
         last_page = max(1, -(-total // PER_PAGE))
         page = min(page, last_page)
-        chats = [
-            chat_row(c, k, now) for c in all_chats(session, filters=filters, rules=rules, page=page)
-        ]
+        found = all_chats(session, filters=filters, rules=rules, page=page)
+        links = lead_offerings.current_many(session, [c.lead.id for c in found], k)
+        chats = [chat_row(c, k, now, links[c.lead.id]) for c in found]
     labels = {
         "status": STATUSES,
         "priority": PRIORITIES,
@@ -89,10 +89,16 @@ def leads(request: Request) -> Response:
     return request.app.state.templates.TemplateResponse(request, "leads.html", context)
 
 
-def chat_row(chat: ChatSummary, k: Knowledge, now: datetime) -> dict:
-    """One chat as a Leads page row (also used on the Overview page)."""
+def chat_row(
+    chat: ChatSummary, k: Knowledge, now: datetime, link: lead_offerings.Link | None = None
+) -> dict:
+    """One chat as a Leads page row (also used on the Overview page). `link` is the lead's
+    offering; one that only defaults to the current offering isn't shown."""
+    shown = link if link is not None and link.how != "current" else None
     return {
         **_row(chat, k.settings.zone),
+        "offering": shown.offering.name if shown else None,
+        "offering_suggested": bool(shown and shown.suggested),
         "priority": chat_priority(chat, k=k, now=now),
         "categories": tags(k, chat.categories),
         "not_sorted": NOT_SORTED if chat.categories is None else None,

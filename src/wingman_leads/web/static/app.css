@@ -1151,3 +1151,11 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
   .draft-button, .draft-var { grid-template-columns: 1fr 1fr; }
   .draft-button input[name="button_value"], .draft-var-name { grid-column: 1 / -1; }
 }
+
+/* The lead's offering in the chat info panel (BW-74). */
+.offering p { margin: 0 0 0.5rem; }
+.offering form.inline { margin-bottom: 0.75rem; }
+.offering-change { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.offering-change label { flex-basis: 100%; }
+.offering-change select { flex: 1; min-width: 0; }
+.lead-offering { font-weight: 600; }

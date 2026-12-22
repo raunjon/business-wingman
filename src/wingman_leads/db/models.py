@@ -243,6 +243,27 @@ class LeadSignal(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+# How a lead came to be about an offering (BW-74): the owner chose it on the Desk, the
+# click-to-WhatsApp ad the lead arrived from maps to it, or the model inferred it (a suggestion
+# until the owner confirms it).
+OfferingHow = Literal["owner", "ad", "model"]
+
+
+class LeadOffering(Base):
+    """Which offering a lead is about, with history: one row per change. See
+    `core.lead_offerings` for which row counts."""
+
+    __tablename__ = "lead_offerings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    offering_id: Mapped[str] = mapped_column(String(64))
+    how: Mapped[str] = mapped_column(_choice(OfferingHow, "offering_how"))
+    # The ad's id, for `how="ad"`.
+    ad_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 KnowledgeHow = Literal["start", "save", "reload", "restore"]
 
 
