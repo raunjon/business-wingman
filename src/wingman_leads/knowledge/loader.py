@@ -1,6 +1,6 @@
 """Read a business's knowledge folder into one validated ``Knowledge`` object.
 
-Problems are collected across all six files and raised together, so an owner fixing
+Problems are collected across all the files and raised together, so an owner fixing
 the folder sees every mistake at once instead of one per attempt.
 
 When settings.yaml sets ``offerings_url``, the offerings come from that endpoint's JSON
@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from wingman_leads.knowledge.check import TEMPLATES_FILE
 from wingman_leads.knowledge.models import (
     BusinessSettings,
     Category,
@@ -27,6 +28,7 @@ from wingman_leads.knowledge.models import (
     KnowledgeError,
     Offering,
     Section,
+    Template,
 )
 
 FILES = (
@@ -36,7 +38,10 @@ FILES = (
     "faqs.yaml",
     "policies.md",
     "categories.yaml",
+    "templates.yaml",
 )
+# Files a folder may leave out: a business that sends no templates has no templates.yaml.
+OPTIONAL_FILES = frozenset({"templates.yaml"})
 OFFERINGS_FILE = "offerings.yaml"
 # How problems with offerings fetched from `offerings_url` are labelled.
 OFFERINGS_API = "offerings API"
@@ -114,7 +119,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
     from_api = settings is not None and settings.offerings_url is not None
 
     for name in files.missing:
-        if name == OFFERINGS_FILE and from_api:
+        if name in OPTIONAL_FILES or (name == OFFERINGS_FILE and from_api):
             continue
         errors.append(f"{name}: file is missing from {files.folder}")
     if from_api and OFFERINGS_FILE in raw:
@@ -132,6 +137,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
     faqs = _load_list("faqs.yaml", Faq, raw, errors)
     policies = _load_sections("policies.md", raw, errors)
     categories = _load_list("categories.yaml", Category, raw, errors)
+    templates = _load_list(TEMPLATES_FILE, Template, raw, errors)
 
     if errors:
         raise KnowledgeError(errors)
@@ -148,8 +154,18 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
         faqs=faqs,
         policies=policies,
         categories=categories,
+        templates=templates,
         version=_version(raw, offerings_digest),
     )
+
+
+def load_templates(content: bytes) -> list[Template]:
+    """templates.yaml on its own, validated as the loader does. Raises ``KnowledgeError``."""
+    errors: list[str] = []
+    templates = _load_list(TEMPLATES_FILE, Template, {TEMPLATES_FILE: content}, errors)
+    if errors:
+        raise KnowledgeError(errors)
+    return templates
 
 
 def _version(raw: dict[str, bytes], offerings_digest: bytes | None) -> str:
@@ -263,6 +279,8 @@ def _validate_entries[M: BaseModel](
         label = f"entry {position}"
         if isinstance(entry, dict) and "id" in entry:
             label += f" (id '{entry['id']}')"
+        elif isinstance(entry, dict) and "name" in entry:
+            label += f" (name '{entry['name']}')"
         if not isinstance(entry, dict):
             errors.append(f"{name}: {label} should be {shape}")
             continue
@@ -270,7 +288,9 @@ def _validate_entries[M: BaseModel](
             items.append(model.model_validate(entry))
         except ValidationError as exc:
             errors.extend(_describe(name, f"{label}, ", exc))
-    _check_unique_ids(name, [item.id for item in items], errors)
+    # Templates have no id: a name may repeat across languages (see check_templates).
+    if items and hasattr(items[0], "id"):
+        _check_unique_ids(name, [item.id for item in items], errors)
     return items
 
 

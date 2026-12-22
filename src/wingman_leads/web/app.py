@@ -29,6 +29,7 @@ from wingman_leads.channels.base import Channel
 from wingman_leads.channels.relay import RelayChannel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
+from wingman_leads.channels.whatsapp_templates import MetaTemplates
 from wingman_leads.core.changes import ChangeFeed
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.event_sender import EventSender, EventThread
@@ -38,6 +39,7 @@ from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft
 from wingman_leads.knowledge.holder import KnowledgeHolder, RefreshThread
 from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
+from wingman_leads.knowledge.templates_refresh import TemplateSource
 from wingman_leads.knowledge.versions import VersionLog
 from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
@@ -75,6 +77,8 @@ class AppDeps:
     clock: Callable[[], datetime] = field(default=utcnow)
     # Wakes open pages' event streams after every commit that wrote something (BW-55).
     changes: ChangeFeed = field(default_factory=ChangeFeed)
+    # Reads the WhatsApp account's templates (BW-65); None without the token and business account.
+    templates_source: TemplateSource | None = None
 
 
 def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> AppDeps:
@@ -104,6 +108,20 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         session_factory=session_factory,
         drafter=drafter,
         notifier=notifier,
+        templates_source=make_templates_source(settings),
+    )
+
+
+def make_templates_source(settings: Settings) -> TemplateSource | None:
+    """The account's templates through the Graph API, when the token and business account id are
+    set (with or without a connected number)."""
+    if not settings.templates_configured:
+        return None
+    return MetaTemplates(
+        settings.whatsapp_access_token.get_secret_value(),
+        settings.whatsapp_business_account_id,
+        version=settings.whatsapp_graph_version,
+        client=httpx.Client(),
     )
 
 

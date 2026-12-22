@@ -181,6 +181,49 @@ def test_whatsapp_configured(required, monkeypatch):
         assert secret not in repr(settings)
 
 
+def test_token_and_business_account_alone_read_templates_without_connecting_a_number(
+    required, monkeypatch
+):
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret")
+    monkeypatch.setenv("WHATSAPP_BUSINESS_ACCOUNT_ID", "2001")
+
+    settings = get_settings()
+
+    assert settings.templates_configured
+    assert not settings.whatsapp_configured
+
+
+def test_a_full_whatsapp_configuration_with_the_business_account_reads_templates_too(
+    required, monkeypatch
+):
+    for name, value in WHATSAPP.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("WHATSAPP_BUSINESS_ACCOUNT_ID", "2001")
+
+    settings = get_settings()
+
+    assert settings.whatsapp_configured and settings.templates_configured
+
+
+def test_without_the_business_account_there_are_no_templates_to_read(required, monkeypatch):
+    for name, value in WHATSAPP.items():
+        monkeypatch.setenv(name, value)
+
+    assert not get_settings().templates_configured
+
+
+def test_the_token_alone_says_what_each_use_needs(required, monkeypatch):
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "EAAG-secret")
+
+    with pytest.raises(ValidationError) as raised:
+        get_settings()
+
+    message = str(raised.value)
+    assert "WHATSAPP_BUSINESS_ACCOUNT_ID" in message  # to read templates
+    assert "WHATSAPP_PHONE_NUMBER_ID" in message  # to send and receive
+    assert "EAAG-secret" not in message
+
+
 @pytest.mark.parametrize(
     ("present", "missing"),
     [

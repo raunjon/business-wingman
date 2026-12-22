@@ -124,6 +124,81 @@ class Category(_Model):
 
 Entry = Offering | Faq | Section
 
+# What a template is for (templates.yaml, BW-65): filled in by the owner or the setup agent.
+TemplatePurpose = Literal[
+    "welcome", "payment_link", "confirmation", "reminder", "follow_up", "thank_you", "other"
+]
+# Where a template variable's value comes from when Wingman sends it (phase 4). `given`: whoever
+# sends it supplies the value (a ticket number, a tracking link).
+ValueSource = Literal[
+    "lead.name",
+    "lead.phone",
+    "business.name",
+    "offering.name",
+    "offering.date",
+    "offering.time",
+    "offering.location",
+    "offering.price",
+    "offering.payment_link",
+    "given",
+]
+# Meta's own statuses, folded to the ones that matter here; `missing`: listed in the file but not
+# on the WhatsApp account at the last refresh.
+TemplateStatus = Literal["approved", "pending", "rejected", "paused", "disabled", "missing"]
+TemplateCategory = Literal["marketing", "utility", "authentication"]
+
+# {{1}}, or a named parameter such as {{first_name}}.
+PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
+
+
+class TemplateButton(_Model):
+    # Meta's button type, lower case: quick_reply, url, phone_number, copy_code, otp, flow, ...
+    type: str
+    text: str = ""
+    url: str | None = None
+    phone_number: str | None = None
+
+
+class TemplateVariable(_Model):
+    # Where the placeholder is: "header", "body", or "button N" (the Nth button, from 1).
+    part: str = Field(pattern=r"^(header|body|button [1-9][0-9]*)$")
+    # "1" for {{1}}, or the name of a named parameter.
+    key: str
+    example: str = ""
+    source: ValueSource | None = None
+
+
+class Template(_Model):
+    name: str
+    language: str
+    status: TemplateStatus
+    category: TemplateCategory
+    # Meta's id for the template, when it was read from the account.
+    meta_id: str | None = None
+    purpose: TemplatePurpose | None = None
+    # text, image, video, document or location; None when there is no header.
+    header_format: str | None = None
+    header: str = ""
+    body: str
+    footer: str = ""
+    buttons: list[TemplateButton] = Field(default_factory=list)
+    variables: list[TemplateVariable] = Field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} ({self.language})"
+
+    def part_text(self, part: str) -> str | None:
+        """The text a variable's `part` points at, or None if there is no such part."""
+        if part == "header":
+            return self.header
+        if part == "body":
+            return self.body
+        index = int(part.removeprefix("button ")) - 1
+        if index >= len(self.buttons):
+            return None
+        return self.buttons[index].url or ""
+
 
 class Knowledge(_Model):
     settings: BusinessSettings
@@ -133,6 +208,8 @@ class Knowledge(_Model):
     policies: list[Section]
     categories: list[Category]
     version: str
+    # templates.yaml is optional: a business that never sends templates has none.
+    templates: list[Template] = Field(default_factory=list)
 
     @property
     def offerings_source(self) -> str:

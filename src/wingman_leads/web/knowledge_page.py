@@ -9,6 +9,9 @@ before anything is written, and a file changed on disk since it was opened is no
 Files edited on disk still need Reload on the Settings page. Needs a logged-in session, like
 every dashboard page; file contents are never logged.
 
+The Templates page (BW-65) lists the WhatsApp templates in templates.yaml; Refresh reads them from
+the account through `templates_refresh.refresh_holder`, which saves the merged file like an edit.
+
 The versions (BW-59) list the files kept each time a version went live, newest first, and can be
 looked up by the knowledge version a draft recorded. One version shows its files against the live
 ones; Restore puts them back through `KnowledgeHolder.restore`, checked like a save.
@@ -23,6 +26,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 
+from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.knowledge import forms
 from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
@@ -31,6 +35,7 @@ from wingman_leads.knowledge.holder import (
 )
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE
 from wingman_leads.knowledge.models import Knowledge, Offering
+from wingman_leads.knowledge.templates_refresh import RefreshOutcome, refresh_holder
 from wingman_leads.knowledge.versions import KEEP, SavedVersion, VersionLog, as_text
 from wingman_leads.web.auth import require_login
 
@@ -218,6 +223,56 @@ def knowledge_page(request: Request) -> Response:
             "faqs": [(f"faq:{f.id}", f) for f in k.faqs],
             "policies": [(f"policy:{s.id}", s) for s in k.policies],
         },
+    )
+
+
+NO_TEMPLATE_CREDENTIALS = (
+    "Wingman can't read your templates from WhatsApp: set WHATSAPP_ACCESS_TOKEN and "
+    "WHATSAPP_BUSINESS_ACCOUNT_ID in .env and restart Wingman."
+)
+
+
+@router.get("/knowledge/templates")
+def templates_page(request: Request) -> Response:
+    return _render_templates(request)
+
+
+@router.post("/knowledge/templates/refresh")
+async def refresh_templates(request: Request) -> Response:
+    deps = request.app.state.deps
+    if deps.templates_source is None:
+        return _render_templates(
+            request, RefreshOutcome(ok=False, errors=[NO_TEMPLATE_CREDENTIALS]), status_code=409
+        )
+    # Reads every page from Meta, then saves under the holder's lock: off the event loop.
+    outcome = await run_in_threadpool(refresh_holder, deps.holder, deps.templates_source)
+    # 502 when WhatsApp didn't list them; 422 when the merged file didn't pass the checks.
+    if outcome.ok:
+        status = 200
+    elif any(e in FETCH_FAILURES.values() for e in outcome.errors):
+        status = 502
+    else:
+        status = 422
+    return _render_templates(request, outcome, status_code=status)
+
+
+def _render_templates(
+    request: Request, outcome: RefreshOutcome | None = None, *, status_code: int = 200
+) -> Response:
+    deps = request.app.state.deps
+    k: Knowledge = deps.holder.current
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "knowledge_templates.html",
+        {
+            "templates": k.templates,
+            "version": k.version,
+            "can_refresh": deps.templates_source is not None,
+            "no_credentials": NO_TEMPLATE_CREDENTIALS,
+            "outcome": outcome,
+            "summary": outcome.report.summary() if outcome and outcome.report else [],
+        },
+        status_code=status_code,
     )
 
 

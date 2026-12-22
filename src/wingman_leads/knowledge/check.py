@@ -7,7 +7,9 @@ some other way than from files.
 
 from collections.abc import Sequence
 
-from wingman_leads.knowledge.models import Knowledge
+from wingman_leads.knowledge.models import PLACEHOLDER, Knowledge, Template
+
+TEMPLATES_FILE = "templates.yaml"
 
 # The classifier files a question it cannot place under "other", so a business may
 # not define its own category with that name.
@@ -48,7 +50,65 @@ def check_knowledge(k: Knowledge) -> list[str]:
                 f"{k.offerings_source}: '{offering.id}' payment_link must start with https:// "
                 f"(got '{offering.payment_link}')"
             )
+    return problems + check_templates(k.templates)
+
+
+def check_templates(templates: Sequence[Template]) -> list[str]:
+    """Problems in templates.yaml that need no other file: a name listed twice for one language,
+    placeholders and the variables list out of step, and, once a template has a purpose, a
+    variable with no source (Wingman wouldn't know what to put in it)."""
+    problems: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    reported: set[tuple[str, str]] = set()
+    for t in templates:
+        key = (t.name, t.language)
+        if key in seen and key not in reported:
+            problems.append(
+                f"{TEMPLATES_FILE}: '{t.name}' in language '{t.language}' is listed more than once"
+            )
+            reported.add(key)
+        seen.add(key)
+
+    for t in templates:
+        listed = {(v.part, v.key) for v in t.variables}
+        for part in ["header", "body"] + [f"button {i}" for i in range(1, len(t.buttons) + 1)]:
+            for key in _placeholders(t.part_text(part) or ""):
+                if (part, key) not in listed:
+                    problems.append(
+                        f"{TEMPLATES_FILE}: {t.label}: {{{{{key}}}}} in {_where(part)} has no "
+                        "entry under variables"
+                    )
+        for v in t.variables:
+            text = t.part_text(v.part)
+            if text is None:
+                problems.append(
+                    f"{TEMPLATES_FILE}: {t.label}: variables lists {{{{{v.key}}}}} in {v.part}, "
+                    f"but there is no {v.part}"
+                )
+            elif v.key not in _placeholders(text):
+                problems.append(
+                    f"{TEMPLATES_FILE}: {t.label}: variables lists {{{{{v.key}}}}} in "
+                    f"{_where(v.part)}, which {_where(v.part)} doesn't use"
+                )
+            elif t.purpose is not None and v.source is None:
+                problems.append(
+                    f"{TEMPLATES_FILE}: {t.label} has purpose '{t.purpose}', so "
+                    f"{{{{{v.key}}}}} in {_where(v.part)} needs a source: say where its value "
+                    "comes from (for example lead.name, or given)"
+                )
     return problems
+
+
+def _placeholders(text: str) -> list[str]:
+    keys: list[str] = []
+    for key in PLACEHOLDER.findall(text):
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _where(part: str) -> str:
+    return part if part.startswith("button") else f"the {part}"
 
 
 def _duplicate_ids(file_name: str, ids: Sequence[str]) -> list[str]:
