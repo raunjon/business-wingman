@@ -32,7 +32,7 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
-from wingman_leads.core import signals
+from wingman_leads.core import lead_offerings, signals
 from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
@@ -72,6 +72,8 @@ class _Work:
     covers_up_to_message_id: int
     history: list[HistoryItem]
     non_text: bool
+    # The offering the lead is about (BW-74), told to the drafter.
+    offering_id: str | None = None
 
 
 class WorkerThread(threading.Thread):
@@ -193,7 +195,7 @@ def _process_lead(
     if due_at is None:
         return None
 
-    work = _read(session, lead_id, due_at, now)
+    work = _read(session, lead_id, due_at, now, k)
     if work is None:
         _finish(_fresh_lead(session, lead_id, lock=True), due_at, now)
         session.commit()
@@ -202,7 +204,7 @@ def _process_lead(
     if work.non_text:
         outcome = None
     else:
-        outcome = _draft(drafter, k, work.history, now)
+        outcome = _draft(drafter, k, work.history, now, work.offering_id)
 
     # Drafting takes time: the window and the send are judged when the draft is published.
     published_at = max(now, clock())
@@ -233,7 +235,9 @@ def _claim(session: Session, lead_id: int, pass_now: datetime, now: datetime) ->
     return due_at
 
 
-def _read(session: Session, lead_id: int, due_at: datetime, claimed_at: datetime) -> _Work | None:
+def _read(
+    session: Session, lead_id: int, due_at: datetime, claimed_at: datetime, k: Knowledge
+) -> _Work | None:
     """The unanswered inbound messages and recent history, or None if there is nothing to draft
     now: nothing unanswered, or a message since the claim has postponed the due time."""
     lead = _fresh_lead(session, lead_id)
@@ -267,16 +271,23 @@ def _read(session: Session, lead_id: int, due_at: datetime, claimed_at: datetime
         covers_up_to_message_id=pending[-1].id,
         history=history,
         non_text=any(m.kind == "other" for m in pending),
+        offering_id=link.offering_id
+        if (link := lead_offerings.current(session, lead_id, k))
+        else None,
     )
     session.commit()  # hold nothing open while the model is called
     return work
 
 
 def _draft(
-    drafter: Drafter, k: Knowledge, history: list[HistoryItem], now: datetime
+    drafter: Drafter,
+    k: Knowledge,
+    history: list[HistoryItem],
+    now: datetime,
+    offering_id: str | None = None,
 ) -> DraftOutcome:
     try:
-        return drafter.draft(k, history, now)
+        return drafter.draft(k, history, now, offering_id)
     except Exception as error:
         # The drafter promises not to raise; if it does, a person still gets the lead.
         log.exception("drafter raised")
@@ -314,11 +325,15 @@ def _publish(
     lost_claim = lead.draft_claimed_at != work.claimed_at
     new_inbound = latest_inbound > covers
     owner_dealt = resolved is not None and resolved >= covers
+    # The owner moved the lead to another offering while this was being written (BW-74).
+    link = lead_offerings.current(session, lead.id, k)
+    moved = (link.offering_id if link else None) != work.offering_id
     if not lost_claim and outcome is not None and outcome.result is not None:
         # What the lead said stays true even if this draft is never sent.
         session.flush()
         signals.record(session, lead.id, covers, outcome.result.signals, draft.id, now)
-    if lost_claim or new_inbound or owner_dealt:
+        lead_offerings.from_model(session, lead.id, outcome.result.offering, k, now)
+    if lost_claim or new_inbound or owner_dealt or moved:
         # Kept for its token cost, but never sent or queued.
         draft.status = "superseded"
         draft.decided_at = now
@@ -326,9 +341,10 @@ def _publish(
         # over: its claim and due time are theirs now, so they are left alone.
         if lost_claim:
             log.warning("lead %d was taken over during drafting", lead.id)
-        elif new_inbound:
-            # A message came in while this was being written. Keep the lead due (a retried
-            # older message doesn't move draft_due_at), so the next pass answers it all.
+        elif new_inbound or (moved and not owner_dealt):
+            # A message came in, or the lead moved to another offering, while this was being
+            # written. Keep the lead due (a retried older message doesn't move draft_due_at),
+            # so the next pass answers it all.
             _finish(lead, work.due_at, now, keep_due=True)
         else:
             # The owner dealt with these messages meanwhile; nothing further is due.

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from wingman_leads.assistant.schema import HistoryItem
 from wingman_leads.knowledge.models import Knowledge, Offering
 
-PROMPT_VERSION = "draft-v2"
+PROMPT_VERSION = "draft-v3"
 
 
 def build_system_prompt(k: Knowledge) -> str:
@@ -51,7 +51,8 @@ def build_user_turn(
     local = now.replace(tzinfo=zone) if now.tzinfo is None else now.astimezone(zone)
     lines = [f"Current local time: {_when(local)}"]
     if offering_id:
-        lines.append(f"This lead is asking about {offering_id}.")
+        ref = offering_id if offering_id.startswith("offering:") else f"offering:{offering_id}"
+        lines.append(f"This lead is asking about {ref}.")
     if not any(item.direction == "out" for item in history):
         lines.append("This is the first reply to this lead.")
     lines += ["", "Conversation so far:"]
@@ -126,6 +127,10 @@ def _rules(k: Knowledge) -> str:
             "the lead's own words copied exactly from one of their messages, as short as "
             "makes the point; never paraphrase and never quote the business. Report each type "
             "at most once, only what the messages show, and an empty list when nothing does.",
+            "11. Set offering to the id of the offering the lead is asking about (for "
+            "example ev1 for [offering:ev1]), or null when the messages don't make it clear. "
+            "If the conversation names the offering the lead is asking about, keep it unless "
+            "the lead clearly asks about another.",
         ]
     )
 

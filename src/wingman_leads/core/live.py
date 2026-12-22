@@ -16,7 +16,14 @@ from sqlalchemy import case, func, select, type_coerce, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.db.base import UTCDateTime
-from wingman_leads.db.models import Draft, Lead, Message, SetupProposal, TemplateDraft
+from wingman_leads.db.models import (
+    Draft,
+    Lead,
+    LeadOffering,
+    Message,
+    SetupProposal,
+    TemplateDraft,
+)
 
 # A message's delivery status only moves forward (and `failed` only once), so the sum of these
 # ranks over every message grows with each status change.
@@ -42,6 +49,8 @@ class Cursor:
     setup_id: int = 0
     # Sum of every template draft's revision (BW-69): grows with each draft made or changed.
     drafts: int = 0
+    # The newest lead-offering link (BW-74): a lead moved or a suggestion confirmed.
+    offerings: int = 0
 
     def encode(self) -> str:
         return ".".join(str(part) for part in astuple(self))
@@ -70,11 +79,16 @@ def cursor(session: Session) -> Cursor:
             type_coerce(select(func.max(Lead.handled_at)).scalar_subquery(), UTCDateTime),
             select(func.max(SetupProposal.id)).scalar_subquery(),
             select(func.sum(TemplateDraft.revision)).scalar_subquery(),
+            select(func.max(LeadOffering.id)).scalar_subquery(),
         )
     ).one()
-    *numbers, handled, setup, drafts = row
+    *numbers, handled, setup, drafts, offerings = row
     return Cursor(
-        *(int(n or 0) for n in numbers), _micros(handled), int(setup or 0), int(drafts or 0)
+        *(int(n or 0) for n in numbers),
+        _micros(handled),
+        int(setup or 0),
+        int(drafts or 0),
+        int(offerings or 0),
     )
 
 

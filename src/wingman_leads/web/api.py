@@ -44,6 +44,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from wingman_leads.core import lead_offerings
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
 from wingman_leads.db.models import Lead, LeadEvent, Message
@@ -126,6 +127,11 @@ class InboundMessage(BaseModel):
         "future counts as now.",
     )
     display_name: Name | None = Field(None, description="The lead's name, if your system has one.")
+    ad_id: ExternalId | None = Field(
+        None,
+        description="The click-to-WhatsApp ad the lead came from (Meta's `referral.source_id`), "
+        "if any. A lead from an ad listed in path.yaml `ads` is about that ad's offering.",
+    )
 
     @field_validator("body")
     @classmethod
@@ -201,19 +207,28 @@ def inbound(message: InboundMessage, request: Request) -> Stored:
             "in",
             message.external_lead_id,
             message.external_message_id,
-            lambda: deps.core.receive_inbound(
-                session,
-                channel=CHANNEL,
-                external_lead_id=message.external_lead_id,
-                external_message_id=message.external_message_id,
-                kind=kind,
-                body=body,
-                received_at=_at(message.sent_at, deps.clock()),
-                display_name=message.display_name or None,
-            ),
+            lambda: _receive(deps, session, message, kind, body),
         )
     log.info("API: inbound message for lead %d (duplicate: %s)", result.lead_id, result.duplicate)
     return Stored(**vars(result))
+
+
+def _receive(deps, session: Session, message: InboundMessage, kind: str, body: str | None):
+    result = deps.core.receive_inbound(
+        session,
+        channel=CHANNEL,
+        external_lead_id=message.external_lead_id,
+        external_message_id=message.external_message_id,
+        kind=kind,
+        body=body,
+        received_at=_at(message.sent_at, deps.clock()),
+        display_name=message.display_name or None,
+    )
+    if not result.duplicate:
+        lead_offerings.from_ad(
+            session, result.lead_id, message.ad_id, deps.holder.current, deps.clock()
+        )
+    return result
 
 
 @router.post(

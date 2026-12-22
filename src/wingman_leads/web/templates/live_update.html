@@ -13,6 +13,9 @@
 {% elif warning_changed %}
 {% with warning_oob = true %}{% include "_reply_warning.html" %}{% endwith %}
 {% endif %}
+{% if not replace_reply and offering_changed %}
+{% with offering_oob = true %}{% include "_lead_offering.html" %}{% endwith %}
+{% endif %}
 {% if not replace_reply and notice %}
 <div id="reply-notice" hx-swap-oob="true"><p class="banner" role="status">{{ notice }}{% if notice_link %} <a href="{{ notice_link }}">Use the new suggestion</a> (replaces your text).{% endif %}</p></div>
 {% endif %}

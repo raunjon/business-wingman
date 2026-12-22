@@ -32,6 +32,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from wingman_leads.core import lead_offerings
 from wingman_leads.core.delivery import Failure, alert, handle_failure, record_status
 from wingman_leads.setup_agent import submission
 from wingman_leads.setup_agent.submission import TemplateUpdate
@@ -56,6 +57,8 @@ class _Inbound:
     body: str
     received_at: datetime
     display_name: str | None
+    # The click-to-WhatsApp ad the lead came from (Meta's `referral.source_id`), if any.
+    ad_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +185,10 @@ def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int
                 received_at=m.received_at,
                 display_name=m.display_name,
             )
+            if not result.duplicate:
+                lead_offerings.from_ad(
+                    session, result.lead_id, m.ad_id, deps.holder.current, deps.clock()
+                )
             new += not result.duplicate
         for st in statuses:
             failed = record_status(
@@ -359,7 +366,17 @@ def _parse(message: dict, names: dict, clock) -> _Inbound | None:
         body=body,
         received_at=_received_at(message.get("timestamp"), clock),
         display_name=names.get(sender),
+        ad_id=_ad_id(message),
     )
+
+
+def _ad_id(message: dict) -> str | None:
+    """The ad a click-to-WhatsApp message came from: Meta sends it on the lead's first message."""
+    referral = message.get("referral")
+    if not isinstance(referral, dict) or referral.get("source_type") != "ad":
+        return None
+    source = referral.get("source_id")
+    return source if isinstance(source, str) and source else None
 
 
 def _content(message: dict) -> tuple[Literal["text", "other"], str]:

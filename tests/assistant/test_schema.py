@@ -38,7 +38,7 @@ def test_draft_result_schema_is_closed_and_requires_every_field():
     schema = DraftResult.request_schema()
 
     assert schema["additionalProperties"] is False
-    assert set(schema["required"]) == set(VALID) | {"signals"}
+    assert set(schema["required"]) == set(VALID) | {"signals", "offering"}
     signal = schema["$defs"]["Signal"]
     assert signal["additionalProperties"] is False
     assert set(signal["required"]) == {"type", "strength", "objection", "quote"}

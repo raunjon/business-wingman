@@ -145,5 +145,15 @@ def test_user_turn_names_the_offering_when_known():
 
 
 def test_prompt_version_fits_the_draft_column():
-    assert PROMPT_VERSION == "draft-v2"
+    assert PROMPT_VERSION == "draft-v3"
     assert len(PROMPT_VERSION) <= 64
+
+
+def test_a_bare_offering_id_is_named_as_cited():
+    turn = build_user_turn([msg("in", "hi")], NOW, TZ, offering_id="ev1")
+
+    assert "This lead is asking about offering:ev1." in turn
+
+
+def test_the_prompt_asks_for_the_offering(eventco):
+    assert "Set offering to the id of the offering" in build_system_prompt(eventco)
