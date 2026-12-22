@@ -118,6 +118,7 @@ def submit(
         row.meta_reason = None
         row.decided_at = None
         row.submitted_at = now
+        row.added_version = None  # this submission isn't in templates.yaml yet
         asked = row.draft["category"]
         row.meta_category = result.category if result.category not in (None, asked) else None
         draft_store._changed(row, now)
@@ -280,6 +281,13 @@ def _on_file(
         else:
             raise TemplatesFileBusy()
     if result is None:
+        if row is not None and update.status == "approved" and row.added_version is None:
+            # Already there as approved: this submission is published.
+            with draft_store._CHANGING:
+                session.refresh(row)
+                row.added_version = holder.current.version
+                draft_store._changed(row, now)
+                session.commit()
         return
     if row is None:
         if not result.ok:
@@ -316,10 +324,10 @@ def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDr
             match.status, changed = update.status, True
         if update.category and match.category != update.category.lower():
             match.category, changed = update.category.lower(), True
-        if row is not None and update.status == "approved":
-            # Meta approved what the draft sent: its content, purpose and sources replace an
-            # older version of the template (paused, edited and resubmitted) or the bare copy a
-            # refresh read back.
+        if row is not None and update.status == "approved" and row.added_version is None:
+            # Once per submission, so later approvals leave the owner's edits alone. Meta
+            # approved what the draft sent: its content, purpose and sources replace an older
+            # version of the template (paused, edited and resubmitted) or a refresh's bare copy.
             drafted = as_template(row, "approved")
             if drafted.model_dump() != match.model_dump():
                 templates[templates.index(match)] = drafted

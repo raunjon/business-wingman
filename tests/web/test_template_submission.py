@@ -495,3 +495,27 @@ def test_a_decision_is_still_told_when_meta_retries_after_a_busy_file(
     assert row(w).meta_status == "approved"
     assert "approved event_thank_you" in w.notifier.sent[-1][1]
     assert ("event_thank_you", "en") in templates(folder)
+
+
+def test_checking_again_keeps_owner_edits_to_an_approved_template(tmp_path, folder):
+    w, graph = submitted(tmp_path, folder)
+    webhook(w, "message_template_status_update", status("APPROVED"))
+    content, version = w.holder.read_file("templates.yaml")
+    edited = content.decode().replace("purpose: thank_you", "purpose: reminder")
+    assert edited != content.decode()
+    assert w.holder.save("templates.yaml", edited.encode(), version).ok
+
+    webhook(w, "message_template_status_update", status("APPROVED"))
+    graph.listed = [
+        {
+            "id": META_ID,
+            "name": "event_thank_you",
+            "language": "en",
+            "status": "APPROVED",
+            "category": "MARKETING",
+            "components": [{"type": "BODY", "text": GOOD["body"]}],
+        }
+    ]
+    assert w.client.post("/setup/check-templates").status_code == 303
+
+    assert templates(folder)[("event_thank_you", "en")].purpose == "reminder"
