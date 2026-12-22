@@ -209,3 +209,50 @@ def test_a_link_to_a_removed_offering_no_longer_blocks_new_ones(world):
     world.draft(result(offering="ev0"))
 
     assert (link(world, lead_id).offering_id, link(world, lead_id).how) == ("ev0", "model")
+
+
+def test_moving_a_lead_supersedes_its_waiting_draft_and_drafts_again(world):
+    from wingman_leads.db.models import Draft
+
+    lead_id = world.inbound()
+    [first] = world.draft(result())
+    assert world.draft_row(first).status == "pending"
+
+    world.client.post(f"/leads/{lead_id}/offering", data={"offering_id": "ev0"})
+
+    assert world.draft_row(first).status == "superseded"
+    world.queue_drafts(result())
+    [second] = world.worker_pass()
+    assert world.drafter.offerings[-1] == "ev0"
+    with world.factory() as session:
+        assert session.get(Draft, second).status == "pending"
+
+
+def test_a_draft_written_before_a_move_is_never_sent(world):
+    lead_id = world.inbound()
+    world.set_auto("price")
+    real = world.drafter.draft
+
+    def move_meanwhile(k, history, now, offering_id=None):
+        with world.factory() as session:
+            lead_offerings.choose(session, lead_id, "ev0", k, now)
+            session.commit()
+        return real(k, history, now, offering_id)
+
+    world.drafter.draft = move_meanwhile
+    world.draft(result())
+    world.drafter.draft = real
+
+    assert world.outbound() == []
+    world.queue_drafts(result())
+    world.worker_pass()
+    assert world.drafter.offerings[-1] == "ev0"
+
+
+def test_choosing_the_offering_the_lead_already_has_keeps_the_draft(world):
+    lead_id = world.inbound()
+    [first] = world.draft(result())
+
+    world.client.post(f"/leads/{lead_id}/offering", data={"offering_id": "ev1"})
+
+    assert world.draft_row(first).status == "pending"
