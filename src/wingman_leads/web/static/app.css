@@ -1053,3 +1053,12 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .row-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 .form-field-checkbox { grid-column: 1 / -1; }
 .form-field-checkbox input[type="checkbox"] { flex: none; width: 1.1rem; height: 1.1rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--primary); }
+
+/* Templates (BW-65) */
+.row-actions form { margin: 0; }
+.success-box { margin: 1rem 0; }
+.success-box p { color: var(--ok); font-weight: 600; margin: 0; }
+.success-box ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+.template-vars { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-top: 0.5rem; }
+.template-vars th, .template-vars td { padding: 0.35rem 0.25rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.template-vars thead th { color: var(--muted); font-weight: 600; }

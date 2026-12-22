@@ -34,7 +34,43 @@ class KnowledgeSettings(BaseSettings):
     offerings_api_token: SecretStr | None = None
 
 
-class Settings(DatabaseSettings, KnowledgeSettings):
+class TemplatesSettings(KnowledgeSettings):
+    """What reading the WhatsApp account's templates needs (BW-65), so `wingman templates
+    refresh` runs without the app's other secrets. Reading needs only the token and the business
+    account id: a business whose own system sends and receives can still set just these two."""
+
+    model_config = _ENV
+
+    # The token is a permanent system-user token; the business account id is the WhatsApp
+    # Business Account that holds the number and its templates.
+    whatsapp_access_token: SecretStr | None = None
+    whatsapp_business_account_id: str | None = None
+    whatsapp_graph_version: str = DEFAULT_GRAPH_VERSION
+
+    @field_validator("whatsapp_access_token", "whatsapp_business_account_id", mode="before")
+    @classmethod
+    def _templates_blank_is_unset(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
+    @field_validator("whatsapp_graph_version")
+    @classmethod
+    def _graph_version(cls, value: str) -> str:
+        if not re.fullmatch(r"v\d+\.\d+", value):
+            raise ValueError(f"'{value}' is not a Graph API version; use one like v23.0")
+        return value
+
+    @property
+    def templates_configured(self) -> bool:
+        """Reading the account's templates: the token and the business account id are set."""
+        return (
+            self.whatsapp_access_token is not None and self.whatsapp_business_account_id is not None
+        )
+
+
+class Settings(DatabaseSettings, TemplatesSettings):
     model_config = _ENV
 
     # Only the starting values: a model and effort chosen on the Settings page are stored in the
@@ -65,12 +101,10 @@ class Settings(DatabaseSettings, KnowledgeSettings):
     auto_ready_min_decided: int = Field(default=20, ge=1)
     auto_ready_min_unedited_rate: float = Field(default=0.9, ge=0, le=1)
 
-    # WhatsApp Cloud API. All unset: simulator only. The token is a permanent system-user token;
-    # the business account id isn't needed to send, but belongs to the same configuration.
-    whatsapp_access_token: SecretStr | None = None
+    # WhatsApp Cloud API: with the token (in TemplatesSettings), sending and receiving through a
+    # number. All unset: simulator only. The business account id isn't needed to send; it is what
+    # templates are read from.
     whatsapp_phone_number_id: str | None = None
-    whatsapp_business_account_id: str | None = None
-    whatsapp_graph_version: str = DEFAULT_GRAPH_VERSION
     # The webhook: the Meta app's secret signs every delivery (X-Hub-Signature-256); the verify
     # token is the owner's own random value, typed into Meta's webhook settings too. A relay
     # that forwards Meta's payloads signs them with its own secret, set here instead.
@@ -156,9 +190,7 @@ class Settings(DatabaseSettings, KnowledgeSettings):
         return value
 
     @field_validator(
-        "whatsapp_access_token",
         "whatsapp_phone_number_id",
-        "whatsapp_business_account_id",
         "whatsapp_app_secret",
         "whatsapp_verify_token",
         mode="before",
@@ -168,13 +200,6 @@ class Settings(DatabaseSettings, KnowledgeSettings):
         if isinstance(value, str):
             value = value.strip()
             return value or None
-        return value
-
-    @field_validator("whatsapp_graph_version")
-    @classmethod
-    def _graph_version(cls, value: str) -> str:
-        if not re.fullmatch(r"v\d+\.\d+", value):
-            raise ValueError(f"'{value}' is not a Graph API version; use one like v23.0")
         return value
 
     @model_validator(mode="after")
@@ -188,6 +213,18 @@ class Settings(DatabaseSettings, KnowledgeSettings):
         }
         if not any(value is not None for value in given.values()):
             return self
+        set_names = [name for name, value in given.items() if value is not None]
+        if set(set_names) <= set(_TEMPLATES_ONLY):
+            if len(set_names) == len(_TEMPLATES_ONLY):
+                return self  # reading templates only; no number connected
+            missing = [name for name in _TEMPLATES_ONLY if given[name] is None]
+            raise ValueError(
+                f"WhatsApp is half configured: {set_names[0]} set but {missing[0]} is not. Set "
+                f"{' and '.join(_TEMPLATES_ONLY)} to read your templates, and also "
+                f"{', '.join(n for n in _WHATSAPP_REQUIRED if n not in _TEMPLATES_ONLY)} to send "
+                "and receive through WhatsApp; or leave every WHATSAPP_ setting empty to use the "
+                "simulator only."
+            )
         missing = [name for name in _WHATSAPP_REQUIRED if given[name] is None]
         if missing:
             set_names = ", ".join(name for name, value in given.items() if value is not None)
@@ -255,6 +292,8 @@ _WHATSAPP_REQUIRED = (
     "WHATSAPP_APP_SECRET",
     "WHATSAPP_VERIFY_TOKEN",
 )
+# Enough to read the account's templates without connecting a number.
+_TEMPLATES_ONLY = ("WHATSAPP_ACCESS_TOKEN", "WHATSAPP_BUSINESS_ACCOUNT_ID")
 
 
 def get_settings() -> Settings:

@@ -1,25 +1,38 @@
-"""The `wingman` command: `serve` runs Wingman, `check` checks a knowledge folder, `copy-db`
-copies a database for a PR preview."""
+"""The `wingman` command: `serve` runs Wingman, `check` checks a knowledge folder, `templates
+refresh` reads the WhatsApp account's templates into templates.yaml, `copy-db` copies a database
+for a PR preview."""
 
 import logging
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import typer
 import uvicorn
 from pydantic import ValidationError
 
 from wingman_leads import __version__
+from wingman_leads.channels.whatsapp_templates import MetaTemplates, TemplatesFetchError
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
 from wingman_leads.knowledge.check import check_knowledge
 from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, offerings_url, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError, api_token
-from wingman_leads.settings import KnowledgeSettings, get_settings
+from wingman_leads.knowledge.templates_refresh import refresh_folder
+from wingman_leads.settings import KnowledgeSettings, TemplatesSettings, get_settings
 from wingman_leads.web.app import build_deps, create_app, make_holder
 
 app = typer.Typer(help="Wingman: an AI that works your WhatsApp leads.", no_args_is_help=True)
+templates_app = typer.Typer(help="The WhatsApp account's message templates.", no_args_is_help=True)
+app.add_typer(templates_app, name="templates")
+
+NO_TEMPLATE_CREDENTIALS = (
+    "Wingman can't read your templates: set WHATSAPP_ACCESS_TOKEN and "
+    "WHATSAPP_BUSINESS_ACCOUNT_ID in .env (a system-user token with the "
+    "whatsapp_business_management permission, and the WhatsApp Business Account's id). "
+    "Or write templates.yaml by hand."
+)
 
 
 @app.callback()
@@ -66,6 +79,50 @@ def check(
     if problems:
         _fail(folder, problems)
     typer.echo(f"OK {knowledge.version}")
+
+
+@templates_app.command("refresh")
+def refresh_templates(
+    folder: Annotated[
+        Path | None,
+        typer.Argument(
+            help="Knowledge folder to write templates.yaml into. Default: KNOWLEDGE_DIR."
+        ),
+    ] = None,
+) -> None:
+    """Read every template on the WhatsApp account into templates.yaml. Each template's purpose
+    and each variable's source are kept; templates gone from the account are marked missing. A
+    running Wingman uses the new file after Reload."""
+    try:
+        settings = TemplatesSettings()
+    except ValidationError as exc:
+        names = sorted({str(error["loc"][0]).upper() for error in exc.errors() if error["loc"]})
+        typer.echo(f"Settings are invalid: {', '.join(names)}. Fix them in .env.")
+        raise typer.Exit(code=1) from None
+    folder = folder if folder is not None else settings.knowledge_dir
+    if not folder.is_dir():
+        _fail(folder, [f"{folder} is not a folder"])
+    if not settings.templates_configured:
+        typer.echo(NO_TEMPLATE_CREDENTIALS)
+        raise typer.Exit(code=1)
+
+    source = MetaTemplates(
+        settings.whatsapp_access_token.get_secret_value(),
+        settings.whatsapp_business_account_id,
+        version=settings.whatsapp_graph_version,
+        client=httpx.Client(),
+    )
+    try:
+        report = refresh_folder(folder, source)
+    except TemplatesFetchError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from None
+    except KnowledgeError as exc:
+        _fail(folder, exc.errors)
+    typer.echo(f"Wrote {folder / 'templates.yaml'}.")
+    for line in report.summary():
+        typer.echo(line)
+    typer.echo("Reload Wingman (Settings > Reload) if it is running, so it uses them.")
 
 
 @app.command()

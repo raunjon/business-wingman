@@ -59,6 +59,23 @@ class RefreshReport:
     # On the account, but Wingman couldn't read them.
     skipped: list[str] = field(default_factory=list)
 
+    def summary(self) -> list[str]:
+        """What the refresh did, a line per kind of change, for the CLI and the dashboard."""
+        noun = "template" if self.total == 1 else "templates"
+        lines = [f"{self.total} {noun} in templates.yaml."]
+        for label, names in (
+            ("Added", self.added),
+            ("Changed on WhatsApp", self.changed),
+            ("No longer on the account (kept, marked missing)", self.gone),
+            ("New variables set to 'given'; check where their values come from", self.given),
+            ("Couldn't read", self.skipped),
+        ):
+            if names:
+                lines.append(f"{label}: {', '.join(names)}")
+        if len(lines) == 1:
+            lines.append("Nothing changed on WhatsApp.")
+        return lines
+
 
 @dataclass(frozen=True)
 class RefreshOutcome:

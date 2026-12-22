@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Templates · Wingman{% endblock %}
+{% block content %}
+<p><a href="/knowledge" class="back">&larr; Knowledge</a></p>
+<h1>Templates</h1>
+<p>
+  Your WhatsApp message templates, from <code>templates.yaml</code>. Give each one a purpose and
+  say where each variable's value comes from; a refresh keeps them.
+</p>
+
+{% if outcome and outcome.ok %}
+<div class="success-box" role="status">
+  <p>Read from WhatsApp. Version {{ outcome.version }} is live.</p>
+  <ul>
+    {% for line in summary %}<li>{{ line }}</li>{% endfor %}
+  </ul>
+</div>
+{% elif outcome %}
+<div class="error" role="alert">
+  <p><strong>Not refreshed.</strong> Version {{ version }} is still live.</p>
+  <ul>
+    {% for problem in outcome.errors %}<li>{{ problem }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div class="row-actions">
+  {% if can_refresh %}
+  <form method="post" action="/knowledge/templates/refresh">
+    <button type="submit" class="button">Refresh from WhatsApp</button>
+  </form>
+  {% endif %}
+  <a href="/knowledge/edit?file=templates.yaml" class="button button-quiet">Edit templates.yaml</a>
+</div>
+{% if not can_refresh %}
+<p class="muted">{{ no_credentials }} Or write <code>templates.yaml</code> by hand.</p>
+{% endif %}
+
+{% if not templates %}
+<section class="card panel">
+  <p>No templates yet.{% if can_refresh %} Refresh to read them from your WhatsApp account.{% endif %}</p>
+</section>
+{% endif %}
+
+{% for t in templates %}
+<section class="card panel" aria-labelledby="template-{{ loop.index }}">
+  <h2 id="template-{{ loop.index }}">{{ t.name }} <code class="entry-id">{{ t.language }}</code></h2>
+  <dl class="facts">
+    <dt>Status</dt><dd>{{ t.status | capitalize }}</dd>
+    <dt>Category</dt><dd>{{ t.category | capitalize }}</dd>
+    <dt>Purpose</dt><dd>{% if t.purpose %}{{ t.purpose | replace("_", " ") | capitalize }}{% else %}<span class="muted">No purpose yet</span>{% endif %}</dd>
+  </dl>
+  {% if t.header_format and t.header_format != "text" %}
+  <p class="muted small">Header: {{ t.header_format }}</p>
+  {% elif t.header %}
+  <p><strong>{{ t.header }}</strong></p>
+  {% endif %}
+  <p class="prose">{{ t.body }}</p>
+  {% if t.footer %}<p class="muted small">{{ t.footer }}</p>{% endif %}
+  {% if t.buttons %}
+  <ul class="plain">
+    {% for b in t.buttons %}
+    <li><span class="badge">{{ b.text or b.type }}</span>{% if b.url %} <code>{{ b.url }}</code>{% endif %}{% if b.phone_number %} <code>{{ b.phone_number }}</code>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if t.variables %}
+  <div class="table-scroll">
+  <table class="template-vars">
+    <thead><tr><th scope="col">Variable</th><th scope="col">Example</th><th scope="col">Comes from</th></tr></thead>
+    <tbody>
+      {% for v in t.variables %}
+      <tr>
+        <td><code>{{ "{{" }}{{ v.key }}{{ "}}" }}</code> in {{ v.part }}</td>
+        <td>{{ v.example }}</td>
+        <td>{% if v.source %}<code>{{ v.source }}</code>{% else %}<span class="muted">Not set</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}
