@@ -233,11 +233,11 @@ def test_a_draft_written_before_a_move_is_never_sent(world):
     world.set_auto("price")
     real = world.drafter.draft
 
-    def move_meanwhile(k, history, now, offering_id=None):
+    def move_meanwhile(k, history, now, offering_id=None, missing=None):
         with world.factory() as session:
             lead_offerings.choose(session, lead_id, "ev0", k, now)
             session.commit()
-        return real(k, history, now, offering_id)
+        return real(k, history, now, offering_id, missing)
 
     world.drafter.draft = move_meanwhile
     world.draft(result())

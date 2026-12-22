@@ -24,7 +24,7 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.checks.run import FactMark, check_reply, mark_facts
-from wingman_leads.core import actions, lead_offerings, signals, stages
+from wingman_leads.core import actions, lead_facts, lead_offerings, signals, stages
 from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messages_after
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
@@ -257,7 +257,7 @@ def _reply_parts(
         "events": _lead_events(session, view.lead.id, now, k.settings.zone),
         "info": _info(view, chat, k, now, k.settings.zone),
         "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
-        "stage": _stage(view.lead, k),
+        "stage": _stage(session, view.lead, k),
     }
 
 
@@ -466,8 +466,11 @@ def _live_chat(
     out["interest"] = _interest(lead)
     # Moved along the path, or an event recorded, by the worker or in another tab (BW-78).
     path_changed = seen is None or seen.path != now_at.path
+    # A delivery tick or a new message can change which facts the lead has seen (BW-79), and
+    # another offering has other facts.
+    path_changed = path_changed or moved or bool(new) or offering_changed
     if path_changed:
-        out["stage"] = _stage(lead, k)
+        out["stage"] = _stage(session, lead, k)
         out["events"] = _lead_events(session, lead.id, now, zone)
     return {
         "lead": out,
@@ -779,16 +782,31 @@ def _offering(link: lead_offerings.Link | None, k: Knowledge) -> dict:
     }
 
 
-def _stage(lead: Lead, k: Knowledge) -> dict | None:
-    """Where the lead is on the path, with Mark paid / Cancelled; None when there's no path."""
+def _stage(session: Session, lead: Lead, k: Knowledge) -> dict | None:
+    """Where the lead is on the path, which facts about its offering it has received (BW-79),
+    with Mark paid / Cancelled; None when there's no path."""
     if k.path is None:
         return None
+    link = lead_offerings.current(session, lead.id, k)
+    facts = lead_facts.for_lead(session, lead, link.offering if link else None, k)
     view = stages.stage_view(k.path, lead)
     if view is not None and not view["removed"]:
         at = stages.index(k.path, lead.stage)
         view["position"] = f"Step {at + 1} of {len(k.path.stages)}"
         view["kind_label"] = "You do this" if view["kind"] == "human" else "Wingman proposes it"
-    return {"current": view, "record": stages.DESK_EVENTS}
+    return {"current": view, "record": stages.DESK_EVENTS, "facts": _facts(facts)}
+
+
+def _facts(facts: lead_facts.Facts | None) -> dict | None:
+    """Facts seen and still to tell, for the Stage section; None without an offering."""
+    if facts is None:
+        return None
+    return {
+        "seen": lead_facts.labels(facts.seen),
+        "next": facts.next_stage.name if facts.next_stage else None,
+        "missing": lead_facts.labels(facts.missing),
+        "blocked_on": lead_facts.labels(facts.blocked_on),
+    }
 
 
 # The most recent lead events the info panel lists.

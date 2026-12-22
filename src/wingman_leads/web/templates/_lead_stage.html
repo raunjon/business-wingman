@@ -10,6 +10,16 @@
   {% else %}
   <p class="muted small">Not on the path yet.</p>
   {% endif %}
+  {% if stage.facts %}
+  {% set f = stage.facts %}
+  <p class="small facts-seen"><span class="muted">Has seen:</span> {{ f.seen | join(", ") if f.seen else "nothing yet" }}</p>
+  {% if f.missing %}
+  <p class="small facts-missing"><span class="muted">Still to tell before {{ f.next }}:</span> {{ f.missing | join(", ") }}</p>
+  {% endif %}
+  {% if f.blocked_on %}
+  <p class="small facts-blocked" role="note">{{ f.next }} asks for money: it waits until the lead has seen the {{ f.blocked_on | join(", ") }}.</p>
+  {% endif %}
+  {% endif %}
   <details class="stage-record">
     <summary class="small">Record a payment or cancellation</summary>
     <div class="stage-record-actions">

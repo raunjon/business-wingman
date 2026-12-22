@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from wingman_leads.assistant.schema import HistoryItem
 from wingman_leads.knowledge.models import Knowledge, Offering, SignalDef
 
-PROMPT_VERSION = "draft-v4"
+PROMPT_VERSION = "draft-v5"
 
 
 def build_system_prompt(k: Knowledge) -> str:
@@ -45,16 +45,28 @@ def build_system_prompt(k: Knowledge) -> str:
 
 
 def build_user_turn(
-    history: list[HistoryItem], now: datetime, tz: str, offering_id: str | None = None
+    history: list[HistoryItem],
+    now: datetime,
+    tz: str,
+    offering_id: str | None = None,
+    missing: list[str] | None = None,
 ) -> str:
-    """The per-request part: local time first, then the offering (if known), then the
-    conversation oldest first, ending with the instruction to draft."""
+    """The per-request part: local time first, then the offering (if known) and the facts
+    about it the lead hasn't received yet (BW-79), then the conversation oldest first, ending
+    with the instruction to draft."""
     zone = ZoneInfo(tz)
     local = now.replace(tzinfo=zone) if now.tzinfo is None else now.astimezone(zone)
     lines = [f"Current local time: {_when(local)}"]
     if offering_id:
         ref = offering_id if offering_id.startswith("offering:") else f"offering:{offering_id}"
         lines.append(f"This lead is asking about {ref}.")
+        if missing:
+            lines.append(
+                "The lead hasn't been told its "
+                + _and(missing)
+                + " yet. Work them into the reply where they fit naturally, from the "
+                "offering's entry; don't list them all at once."
+            )
     if not any(item.direction == "out" for item in history):
         lines.append("This is the first reply to this lead.")
     lines += ["", "Conversation so far:"]
@@ -164,3 +176,7 @@ def _when(moment: datetime) -> str:
 def _number(value: object) -> str:
     text = str(value)
     return text[:-2] if text.endswith(".0") else text
+
+
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]

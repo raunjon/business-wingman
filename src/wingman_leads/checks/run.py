@@ -114,7 +114,7 @@ def check_reply(
     )
     failures += _mismatches(TIME_MISMATCH, extract_times(reply), times, same=_same, show=_show_time)
 
-    for url in _unique(extract_urls(reply), key=_url_key):
+    for url in _unique(extract_urls(reply), key=url_key):
         if not _known_url(url, k):
             failures.append(CheckFailure(UNKNOWN_URL, f"{url} isn't in the knowledge files"))
     for phone in _unique(extract_phones(reply)):
@@ -240,7 +240,7 @@ def _cited_values(cited: list[Entry], k: Knowledge, now: datetime) -> tuple[list
 def _known_url(url: str, k: Knowledge) -> bool:
     # Read knowledge links with the same extractor as the reply's, and only that one, so
     # "*https://x*" in an FAQ is known as https://x and nothing looser is let through.
-    return _url_key(url) in {_url_key(u) for text in k.texts() for u in extract_urls(text)}
+    return url_key(url) in {url_key(u) for text in k.texts() for u in extract_urls(text)}
 
 
 def _known_phone(phone: str, k: Knowledge) -> bool:
@@ -291,7 +291,7 @@ def _mismatches(
     return failures
 
 
-def _url_key(url: str) -> str:
+def url_key(url: str) -> str:
     """Links match ignoring the scheme, the host's case and a trailing slash on the path.
     Everything after the host keeps its case, and the query and fragment are kept exactly:
     payment links carry case-sensitive tokens, sometimes straight after the host

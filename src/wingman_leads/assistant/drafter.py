@@ -36,6 +36,7 @@ class Drafter(Protocol):
         history: list[HistoryItem],
         now: datetime,
         offering_id: str | None = None,
+        missing: list[str] | None = None,
     ) -> DraftOutcome: ...
 
 
@@ -57,9 +58,10 @@ class ClaudeDrafter:
         history: list[HistoryItem],
         now: datetime,
         offering_id: str | None = None,
+        missing: list[str] | None = None,
     ) -> DraftOutcome:
         choice = self._choose()
-        request = _request(choice, k, history, now, offering_id)
+        request = _request(choice, k, history, now, offering_id, missing)
         outcome = DraftOutcome(
             result=None, error=None, model=choice.model, prompt_version=PROMPT_VERSION
         )
@@ -109,6 +111,7 @@ def _request(
     history: list[HistoryItem],
     now: datetime,
     offering_id: str | None,
+    missing: list[str] | None = None,
 ) -> dict[str, Any]:
     request: dict[str, Any] = {
         "model": choice.model,
@@ -125,7 +128,7 @@ def _request(
         "messages": [
             {
                 "role": "user",
-                "content": build_user_turn(history, now, k.settings.timezone, offering_id),
+                "content": build_user_turn(history, now, k.settings.timezone, offering_id, missing),
             }
         ],
         "output_config": {
@@ -180,8 +183,9 @@ class FakeDrafter:
     def __init__(self, results: list[DraftResult | str]) -> None:
         self._queue = list(results)
         self.calls: list[list[HistoryItem]] = []
-        # The offering each call was told (BW-74).
+        # The offering each call was told (BW-74), and the facts the lead still needed (BW-79).
         self.offerings: list[str | None] = []
+        self.missing: list[list[str] | None] = []
 
     def draft(
         self,
@@ -189,9 +193,11 @@ class FakeDrafter:
         history: list[HistoryItem],
         now: datetime,
         offering_id: str | None = None,
+        missing: list[str] | None = None,
     ) -> DraftOutcome:
         self.calls.append(history)
         self.offerings.append(offering_id)
+        self.missing.append(missing)
         item = self._queue.pop(0) if self._queue else _HOLDING
         if isinstance(item, str):
             return DraftOutcome(
