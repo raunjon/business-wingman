@@ -69,6 +69,13 @@ class VersionLog:
             )
             session.add(row)
             session.flush()
+            if newest is not None:
+                # In the same transaction, so a change is sent once and only if it's kept.
+                from wingman_leads.core import events  # core imports knowledge
+
+                events.emit_knowledge_changed(
+                    session, version, list(row.changed), how, row.went_live_at
+                )
             old = session.scalars(
                 select(KnowledgeVersion.id).order_by(KnowledgeVersion.id.desc()).offset(KEEP)
             ).all()
@@ -76,6 +83,16 @@ class VersionLog:
                 session.execute(delete(KnowledgeVersion).where(KnowledgeVersion.id.in_(old)))
             session.commit()
             return _saved(row)
+
+    def went_live(self, how: str, version: str, at: datetime | None = None) -> None:
+        """A new version went live with the files of the newest one kept: only the offerings
+        fetched from `offerings_url` changed. Nothing is kept; `knowledge.changed` is sent
+        with no files."""
+        from wingman_leads.core import events  # core imports knowledge
+
+        with self._sessions() as session:
+            events.emit_knowledge_changed(session, version, [], how, at or utcnow())
+            session.commit()
 
     def recent(self, version: str | None = None) -> list[SavedVersion]:
         """The versions kept, newest first; with `version`, only those with that knowledge id."""

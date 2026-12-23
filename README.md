@@ -94,6 +94,8 @@ You can still edit the files in the folder directly. After editing them on disk,
 
 Every set of files that goes live (at start, and from an editor save, a Reload or a restore) is kept in the database: **Versions** on the knowledge page lists the newest 50, with when and how each went live, the files it changed and its knowledge version id (the one each draft records, so you can look up what a draft was written from). Open one to compare its files with the live ones, and **Restore** to put them back: they are checked like an editor save and go live as a new version only if they pass. Offerings fetched from `offerings_url` aren't kept; a restore fetches them again.
 
+Your own system can do the same with the API key, with the same checks. `GET /api/knowledge` gives the live version id and each file's `revision`; `GET /api/knowledge/files/{name}` gives one file as text, and `GET /api/knowledge/entries` the entries drafts cite, as the knowledge page shows them. `PUT /api/knowledge/files/{name}` with `{"text": "...", "revision": "..."}` saves a file: it goes live and is kept as a version only if the whole folder passes the checks (else `422 invalid_knowledge`, with `problems`, and nothing written); a revision that is no longer the file's answers `409 changed_since`, and offerings that come from `offerings_url` answer `409 offerings_from_api`. `GET /api/knowledge/versions` and `GET /api/knowledge/versions/{id}` list and read the versions kept, `POST /api/knowledge/versions/{id}/restore` restores one, `POST /api/knowledge/reload` reads the folder again, and `POST /api/knowledge/templates/refresh` reads the templates from WhatsApp (`409 no_credentials` without them). Each new version sends a `knowledge.changed` event.
+
 With docker compose the knowledge folder is mounted writable so the editor can save into it. The app runs as user id 10001: on Linux, let it write the folder (`sudo chown -R 10001 knowledge`), or saves are refused with "could not be written". Docker Desktop on macOS and Windows needs nothing.
 
 ### Offerings from your own system
@@ -352,6 +354,7 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `lead.converted` | The lead converted: the confirmation template was sent, or it was marked converted | `conversion`: `offering_id`, `how` (`sent`, `reported`, `desk` or `api`), `message_id`, `converted_at` |
 | `lead.interest_changed` | How interested the lead looks changes (warm, cool, cold) | `interest`: `level`, `reasons`, `rules_version`, `at`; `previous`: `level`, `reasons` (null the first time) |
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
+| `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, or new offerings at `offerings_url`. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the fetched offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`) |
 
 Each is one JSON POST:
 

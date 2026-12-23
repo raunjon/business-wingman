@@ -19,6 +19,8 @@ What becomes an event:
 - a lead converting (core/conversions.py) → `lead.converted`;
 - a delivery status that moves forward → `message.status_changed` (written by
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
+- a new version of the knowledge going live, with its files changed (`knowledge.versions`)
+  → `knowledge.changed`, the one event about no lead (`lead` is null).
 
 A draft written and discarded in the same transaction (the lead wrote again while it was being
 drafted) is no event: nobody was ever asked to approve it.
@@ -91,6 +93,32 @@ def emit(session: Session, type: str, lead: Lead, data: dict[str, Any], at: date
     if not enabled(session):
         return
     session.add(_event(type, lead, data, at))
+
+
+def emit_knowledge_changed(
+    session: Session, version: str, files: list[str], how: str, at: datetime
+) -> None:
+    """A new knowledge version went live (BW-88): its id, the files that changed and how
+    (`save`, `reload`, `restore`, `start` for files changed in the folder while Wingman was
+    down, or `refresh` for offerings fetched again from `offerings_url`, with no files). Not
+    about a lead. Does nothing when events are off."""
+    if not enabled(session):
+        return
+    event_id = str(uuid.uuid4())
+    session.add(
+        Event(
+            event_id=event_id,
+            type="knowledge.changed",
+            lead_id=None,
+            payload={
+                "id": event_id,
+                "type": "knowledge.changed",
+                "created_at": _iso(at),
+                "lead": None,
+                "data": {"version": version, "files": files, "how": how},
+            },
+        )
+    )
 
 
 def message_data(message: Message) -> dict[str, Any]:
