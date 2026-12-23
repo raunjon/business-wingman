@@ -654,7 +654,7 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
     k = deps.holder.current
     now = deps.clock()
     with deps.session_factory() as session:
-        lead = session.get(Lead, body.lead_id, with_for_update=True)
+        lead = template_sends.lock_lead(session, body.lead_id)
         if lead is None:
             raise ApiError(404, "lead_not_found", "Wingman has no lead with this lead_id.")
         stored = _stored_send(session, body.external_send_id)

@@ -72,8 +72,8 @@ async def decide_proposal(request: Request, lead_id: int, send_id: int) -> Respo
     k = deps.holder.current
     now = deps.clock()
     with deps.session_factory() as session:
-        lead = session.get(Lead, lead_id, with_for_update=True)
-        row = session.get(TemplateSend, send_id)
+        lead = template_sends.lock_lead(session, lead_id)
+        row = session.get(TemplateSend, send_id, populate_existing=True)
         if lead is None or row is None or row.lead_id != lead_id:
             raise HTTPException(404, "No such proposal")
         if row.status != "pending":

@@ -673,3 +673,31 @@ def test_the_desk_offers_a_template_without_a_path(tmp_path):
         assert f'href="/leads/{lead_id}/templates"' in desk(w, lead_id)
     finally:
         w.engine.dispose()
+
+
+def test_the_lead_lock_holds_on_sqlite(world):
+    """`lock_lead` (used by Send, the API and automatic sends) makes a second one wait until
+    the first commits, on SQLite too, where FOR UPDATE alone locks nothing."""
+    import threading
+    import time
+
+    lead_id = welcomed(world)
+    first = world.factory()
+    template_sends.lock_lead(first, lead_id)
+    locked = []
+
+    def second():
+        with world.factory() as session:
+            template_sends.lock_lead(session, lead_id)
+            locked.append(time.monotonic())
+            session.rollback()
+
+    thread = threading.Thread(target=second)
+    thread.start()
+    time.sleep(0.5)
+    assert locked == []  # waiting for the first
+    released = time.monotonic()
+    first.commit()
+    first.close()
+    thread.join(10)
+    assert locked and locked[0] >= released

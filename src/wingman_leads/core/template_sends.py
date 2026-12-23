@@ -471,6 +471,21 @@ def _locked_lead_for(session: Session, row_id: int) -> Lead | None:
     lead_id = session.scalar(select(TemplateSend.lead_id).where(TemplateSend.id == row_id))
     if lead_id is None:
         return None
+    return lock_lead(session, lead_id)
+
+
+def lock_lead(session: Session, lead_id: int) -> Lead | None:
+    """Lock the lead for the rest of the transaction and read it afresh; None if there's none.
+
+    SQLite ignores `FOR UPDATE`, so a no-op write takes the lock first (SQLite's write lock; the
+    row lock on Postgres), as `actions._locked_lead` does for drafts. Without it two sends of
+    one proposal could both see it pending and both reach WhatsApp."""
+    session.execute(
+        update(Lead)
+        .where(Lead.id == lead_id)
+        .values(id=Lead.id)
+        .execution_options(synchronize_session=False)
+    )
     return session.scalar(
         select(Lead)
         .where(Lead.id == lead_id)
