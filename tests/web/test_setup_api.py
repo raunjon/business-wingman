@@ -443,3 +443,55 @@ def test_the_routes_need_a_key(tmp_path, folder):
     w = make_world(tmp_path, folder)
     assert w.client.post("/api/setup/runs").status_code == 401
     assert w.client.get("/api/setup/template-drafts").status_code == 401
+
+
+class Stopped(Exception):
+    """Wingman stopping mid-request."""
+
+
+def test_a_status_event_lost_to_a_crash_is_sent_on_metas_retry(tmp_path, folder, monkeypatch):
+    """The draft's new status is committed before the event: if Wingman stops in between, Meta's
+    redelivery (or Check with WhatsApp) must still send it, once."""
+    from wingman_leads.setup_agent import submission
+
+    graph = Graph()
+    graph.answers.append(httpx.Response(200, json=CREATED))
+    w = make_world(tmp_path, folder, drafting(GOOD), graph)
+    made = ok(call(w, "POST", "/api/setup/template-drafts", json={"purpose": "thank_you"}), 201)
+    ok(call(w, "POST", f"/api/setup/template-drafts/{made['id']}/approve"))
+    ok(call(w, "POST", f"/api/setup/template-drafts/{made['id']}/submit"))
+
+    real = submission._on_file
+
+    def crash(*args, **kwargs):
+        real(*args, **kwargs)
+        raise Stopped("stopped after the file, before the event")
+
+    monkeypatch.setattr(submission, "_on_file", crash)
+    # The webhook answers 500 (Meta delivers it again) with the draft already approved.
+    with pytest.raises(AssertionError, match="500"):
+        webhook(w, "message_template_status_update", status("APPROVED"))
+    monkeypatch.setattr(submission, "_on_file", real)
+    assert ok(call(w, "GET", f"/api/setup/template-drafts/{made['id']}"))["meta_status"] == (
+        "approved"
+    )
+    assert events(w, "template.status_changed") == []
+
+    webhook(w, "message_template_status_update", status("APPROVED"))
+    webhook(w, "message_template_status_update", status("APPROVED"))
+
+    [event] = events(w, "template.status_changed")
+    assert event["data"]["status"] == "approved"
+
+
+def test_a_submission_is_not_announced_as_metas_decision(tmp_path, folder):
+    graph = Graph()
+    graph.answers.append(httpx.Response(200, json=CREATED))
+    w = make_world(tmp_path, folder, drafting(GOOD), graph)
+    made = ok(call(w, "POST", "/api/setup/template-drafts", json={"purpose": "thank_you"}), 201)
+    ok(call(w, "POST", f"/api/setup/template-drafts/{made['id']}/approve"))
+    ok(call(w, "POST", f"/api/setup/template-drafts/{made['id']}/submit"))
+
+    webhook(w, "message_template_status_update", status("PENDING"))
+
+    assert events(w, "template.status_changed") == []

@@ -267,3 +267,37 @@ def test_the_spend_downgrade_keeps_rows_that_point_at_drafts_and_messages(tmp_pa
         columns = {c["name"] for c in inspect(conn).get_columns("messages")}
     engine.dispose()
     assert "api_key_id" not in columns
+
+
+def test_drafts_already_with_meta_count_as_announced_after_0026(tmp_path):
+    """0026 (BW-89) marks each draft Meta has a status for as announced, so the upgrade sends no
+    `template.status_changed` about old decisions; drafts not submitted stay unmarked."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0025")
+    engine = create_engine(url)
+    insert = (
+        "INSERT INTO template_drafts (id, created_at, updated_at, purpose, state, problems,"
+        " history, model, revision, meta_status, meta_category) VALUES"
+        " (:id, '2026-12-20', '2026-12-20', 'welcome', :state, '[]', '[]', 'm', 1, :status,"
+        " :category)"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(insert), {"id": 1, "state": "draft", "status": None, "category": None})
+        conn.execute(
+            text(insert), {"id": 2, "state": "submitted", "status": "approved", "category": None}
+        )
+        conn.execute(
+            text(insert),
+            {"id": 3, "state": "submitted", "status": "pending", "category": "utility"},
+        )
+
+    command.upgrade(config, "head")
+    with engine.connect() as conn:
+        marks = dict(conn.execute(text("SELECT id, announced FROM template_drafts")).all())
+    assert marks == {1: None, 2: "approved|", 3: "pending|utility"}
+
+    command.downgrade(config, "0025")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM template_drafts")).scalar() == 3
+    engine.dispose()

@@ -122,6 +122,8 @@ def submit(
         row.added_version = None  # this submission isn't in templates.yaml yet
         asked = row.draft["category"]
         row.meta_category = result.category if result.category not in (None, asked) else None
+        # Wingman's own submission, not a decision of Meta's: nothing to announce.
+        row.announced = announced(row)
         draft_store._changed(row, now)
         session.commit()
         return []
@@ -156,18 +158,31 @@ def apply(
                     draft_store._changed(row, now)
                     session.commit()
             raise
-        if row is not None and _seen_change(row, before):
+        if row is not None:
             _announce(session, row, now)
         return decision
 
 
-def _seen_change(row: TemplateDraft, before: dict) -> bool:
-    return (row.meta_status, row.meta_category) != (before["meta_status"], before["meta_category"])
+def announced(row: TemplateDraft) -> str:
+    """The draft's Meta status and category, as `TemplateDraft.announced` keeps them."""
+    return f"{row.meta_status}|{row.meta_category or ''}"
 
 
 def _announce(session: Session, row: TemplateDraft, now: datetime) -> None:
-    """`template.status_changed` (BW-89): sent once the update is on the draft and in
-    templates.yaml, so a retried webhook doesn't send it twice."""
+    """`template.status_changed` (BW-89), once the update is on the draft and in templates.yaml,
+    for a status or category not sent yet. The event and the mark are one commit: a retried
+    webhook sends nothing twice, and a decision committed before Wingman stopped is sent when
+    Meta delivers it again (or Check with WhatsApp reads it)."""
+    with draft_store._CHANGING:
+        session.refresh(row)
+        if row.meta_status is None or row.announced == announced(row):
+            return
+        row.announced = announced(row)
+        _event(session, row, now)
+        session.commit()
+
+
+def _event(session: Session, row: TemplateDraft, now: datetime) -> None:
     d = row.draft or {}
     events.emit_global(
         session,
@@ -184,7 +199,6 @@ def _announce(session: Session, row: TemplateDraft, now: datetime) -> None:
         },
         now,
     )
-    session.commit()
 
 
 _REVIEW_FIELDS = ("meta_status", "meta_reason", "meta_category", "decided_at")
