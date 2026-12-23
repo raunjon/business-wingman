@@ -701,3 +701,27 @@ def test_the_lead_lock_holds_on_sqlite(world):
     first.close()
     thread.join(10)
     assert locked and locked[0] >= released
+
+
+def test_an_unclear_send_never_lets_go_of_its_id(world, monkeypatch):
+    """No rollback between the failed send and storing it: a request waiting with the same id
+    would otherwise get in and send again."""
+    from sqlalchemy.orm import Session
+
+    lead_id = welcomed(world)
+    world.channel.fail_with = "timeout"
+    rollbacks = []
+    original = Session.rollback
+
+    def spy(self):
+        rollbacks.append(1)
+        return original(self)
+
+    monkeypatch.setattr(Session, "rollback", spy)
+    r = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
+    monkeypatch.setattr(Session, "rollback", original)
+
+    assert r.status_code == 502
+    assert rollbacks == []
+    [api_row] = [r for r in rows(world) if r.source == "api"]
+    assert api_row.status == "unclear" and "can't tell" in api_row.send_error

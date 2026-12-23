@@ -715,26 +715,14 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
             session.rollback()
             raise ApiError(422, "missing_value", str(error)) from None
         except ChannelError as error:
-            session.rollback()
             if error.reason in UNKNOWN_OUTCOMES:
-                # It may have reached the lead: keep the id, so sending it again sends nothing.
-                session.add(
-                    TemplateSend(
-                        lead_id=body.lead_id,
-                        template=template.name,
-                        language=template.language,
-                        source="api",
-                        status="unclear",
-                        proposed=values,
-                        values=values,
-                        send_error=str(error),
-                        external_id=body.external_send_id,
-                        created_at=now,
-                        decided_at=now,
-                        decided_by="api",
-                    )
-                )
+                # It may have reached the lead: the reserved id stays taken (never released,
+                # not even for a moment), so sending it again sends nothing. The channel is
+                # called before anything else is stored, so the reservation is all there is.
+                row.send_error = str(error)
                 session.commit()
+            else:
+                session.rollback()
             raise ApiError(502, "send_failed", str(error)) from None
         row.status = "sent"
         row.message_id = message_id
