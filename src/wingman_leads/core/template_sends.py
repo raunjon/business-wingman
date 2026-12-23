@@ -154,9 +154,7 @@ def components(template: Template, values: dict[str, str]) -> list[dict]:
     found: list[dict] = []
     for part in ("header", "body"):
         params = [
-            _param(v.key, values.get(key(part, v.key), ""))
-            for v in template.variables
-            if v.part == part
+            _param(v.key, values.get(key(part, v.key), "")) for v in _in_order(template, part)
         ]
         if params:
             found.append({"type": part, "parameters": params})
@@ -164,8 +162,7 @@ def components(template: Template, values: dict[str, str]) -> list[dict]:
         part = f"button {index + 1}"
         params = [
             {"type": "text", "text": values.get(key(part, v.key), "")}
-            for v in template.variables
-            if v.part == part
+            for v in _in_order(template, part)
         ]
         if params:
             found.append(
@@ -526,6 +523,13 @@ def _label(part: str, variable: str, source: str | None, *, capital: bool = True
 
 def _fill(text: str, part: str, values: dict[str, str]) -> str:
     return PLACEHOLDER.sub(lambda m: values.get(key(part, m.group(1)), m.group(0)), text)
+
+
+def _in_order(template: Template, part: str) -> list:
+    # WhatsApp fills numbered parameters by position, and templates.yaml may list {{2}} before
+    # {{1}}: numbered ones go by number (named ones are sent with their names, in any order).
+    found = [v for v in template.variables if v.part == part]
+    return sorted(found, key=lambda v: (not v.key.isdigit(), int(v.key) if v.key.isdigit() else 0))
 
 
 def _param(variable: str, value: str) -> dict:

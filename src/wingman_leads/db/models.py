@@ -36,8 +36,10 @@ Outcome = Literal["converted", "maybe", "not_interested", "no_answer"]
 OutcomeSource = Literal["desk", "api"]
 # A template Wingman sends (BW-81): proposed by a stage and waiting for the owner, sent (as
 # proposed, or with values the owner changed), dismissed, or superseded by a later proposal.
+# `unclear`: sent through the API, but WhatsApp's answer never came (it may have reached the
+# lead); kept so the same external_send_id sends nothing again.
 TemplateSendStatus = Literal[
-    "pending", "sent", "sent_edited", "auto_sent", "dismissed", "superseded"
+    "pending", "sent", "sent_edited", "auto_sent", "dismissed", "superseded", "unclear"
 ]
 # Who asked for it: a stage the lead reached, the owner on the Desk, or the messaging API.
 TemplateSendSource = Literal["stage", "desk", "api"]

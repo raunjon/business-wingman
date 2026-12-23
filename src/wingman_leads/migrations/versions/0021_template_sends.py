@@ -15,7 +15,15 @@ down_revision: str | None = "0020"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-STATUSES = ("pending", "sent", "sent_edited", "auto_sent", "dismissed", "superseded")
+STATUSES = (
+    "pending",
+    "sent",
+    "sent_edited",
+    "auto_sent",
+    "dismissed",
+    "superseded",
+    "unclear",
+)
 SOURCES = ("stage", "desk", "api")
 MODES = ("approval", "auto")
 

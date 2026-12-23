@@ -543,3 +543,58 @@ def test_a_proposal_follows_the_lead_to_another_offering(world):
 
     [(_, _, _, components)] = world.channel.templates
     assert components[0]["parameters"][1]["text"] == "Friday Mixer, Lower Parel"
+
+
+def test_numbered_parameters_go_in_placeholder_order():
+    """templates.yaml may list body 2 before body 1: WhatsApp fills numbered parameters by
+    position, so they go out sorted by number."""
+    from wingman_leads.knowledge.models import Template, TemplateVariable
+
+    template = Template(
+        name="t",
+        language="en",
+        status="approved",
+        category="marketing",
+        body="Hi {{1}}, see you at {{2}}",
+        variables=[
+            TemplateVariable(part="body", key="2"),
+            TemplateVariable(part="body", key="1"),
+        ],
+    )
+    [body] = template_sends.components(template, {"body 1": "Asha", "body 2": "Bandra"})
+    assert [p["text"] for p in body["parameters"]] == ["Asha", "Bandra"]
+    assert template_sends.render(template, {"body 1": "Asha", "body 2": "Bandra"}) == (
+        "Hi Asha, see you at Bandra"
+    )
+
+
+@pytest.mark.parametrize("reason", ["timeout", "unclear"])
+def test_an_api_send_with_an_unclear_outcome_is_not_sent_again(world, reason):
+    """WhatsApp may have taken it: the id is kept, so sending it again sends nothing."""
+    lead_id = welcomed(world)
+    world.channel.fail_with = reason
+    first = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
+    assert first.status_code == 502 and first.json()["error"]["code"] == "send_failed"
+
+    world.channel.fail_with = None
+    again = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
+    assert again.status_code == 200, again.text
+    assert again.json()["duplicate"] is True and again.json()["message_id"] is None
+    assert world.channel.templates == []
+    [api_row] = [r for r in rows(world) if r.source == "api"]
+    assert api_row.status == "unclear" and api_row.message_id is None
+
+
+def test_an_api_send_that_surely_failed_can_be_tried_again(world):
+    lead_id = welcomed(world)
+    world.channel.fail_with = "unreachable"
+    assert (
+        api_send(
+            world, lead_id=lead_id, external_send_id="s1", template="event_welcome"
+        ).status_code
+        == 502
+    )
+    world.channel.fail_with = None
+    again = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
+    assert again.json()["duplicate"] is False
+    assert len(world.channel.templates) == 1

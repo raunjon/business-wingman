@@ -45,7 +45,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from wingman_leads.channels.base import ChannelError
+from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.core import lead_offerings, outcomes, template_sends
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
@@ -621,7 +621,10 @@ class TemplateSendIn(BaseModel):
 class TemplateSent(BaseModel):
     lead_id: int
     send_id: int = Field(description="Wingman's id for the send.")
-    message_id: int | None = Field(description="Wingman's id for the message sent.")
+    message_id: int | None = Field(
+        description="Wingman's id for the message sent; null when the first try's outcome was "
+        "unclear (WhatsApp didn't answer, so it may or may not have reached the lead)."
+    )
     duplicate: bool
 
 
@@ -636,7 +639,11 @@ class TemplateSent(BaseModel):
             "description": "`relay_lead`: this lead writes through your system, which sends "
             "its templates. `send_id_conflict`: the id is already used for another send.",
         },
-        502: {"model": ErrorBody, "description": "`send_failed`: WhatsApp didn't take it."},
+        502: {
+            "model": ErrorBody,
+            "description": "`send_failed`: WhatsApp didn't take it, or didn't answer. When it "
+            "didn't answer the id is kept: sending it again sends nothing (it may have arrived).",
+        },
     },
     summary="Send a template",
     description="Sends an approved template to a lead on Wingman's own WhatsApp number, after "
@@ -682,6 +689,25 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
             raise ApiError(422, "missing_value", str(error)) from None
         except ChannelError as error:
             session.rollback()
+            if error.reason in UNKNOWN_OUTCOMES:
+                # It may have reached the lead: keep the id, so sending it again sends nothing.
+                session.add(
+                    TemplateSend(
+                        lead_id=body.lead_id,
+                        template=template.name,
+                        language=template.language,
+                        source="api",
+                        status="unclear",
+                        proposed=values,
+                        values=values,
+                        send_error=str(error),
+                        external_id=body.external_send_id,
+                        created_at=now,
+                        decided_at=now,
+                        decided_by="api",
+                    )
+                )
+                session.commit()
             raise ApiError(502, "send_failed", str(error)) from None
         row = TemplateSend(
             lead_id=lead.id,
