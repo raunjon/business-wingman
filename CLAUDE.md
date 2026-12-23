@@ -14,6 +14,9 @@ new kind of bug.
 - **Review:** Codex, by commenting `@codex review` on the PR.
 - **Merge:** Claude merges when Codex's review of the head commit has no findings and CI is green, then moves on
   to the next ticket.
+- **Planning:** (read by `planning-an-epic`) issue types Epic and Task; assignee
+  `712020:84043f7b-71f8-4ef0-ab03-e80282d222e9`; new tickets go to 21 To Do; roadmap: README "Coming next";
+  designs: `docs/superpowers/`.
 - **Standing rules:**
   - Real outward actions (a template sent to a real number, even Meta's test number on staging) are the owner's;
     never do them.
