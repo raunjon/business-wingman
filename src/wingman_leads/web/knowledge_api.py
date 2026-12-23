@@ -1,0 +1,374 @@
+"""The knowledge on the messaging API (BW-88): read and change the business's knowledge files
+with the same safety as the dashboard's editor.
+
+Every change goes through the `KnowledgeHolder`, as the editor's does: a save is checked with
+the whole folder before anything is written, refused when the file changed since the revision it
+was based on, kept as a version and live at once. Versions, Restore, Reload and the template
+refresh are the dashboard's own. Each new version that goes live, from here or the dashboard,
+is sent as one `knowledge.changed` event (`knowledge.versions`). Offerings held at
+`offerings_url` live in the business's own system and can't be saved here. Auth and error shape
+are the messaging API's (`web/api.py`).
+"""
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Path, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
+from wingman_leads.knowledge.holder import (
+    CHANGED_ON_DISK,
+    CHANGED_SINCE_OPENED,
+    OFFERINGS_FROM_API,
+    ReloadResult,
+)
+from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE
+from wingman_leads.knowledge.templates_refresh import refresh_holder
+from wingman_leads.knowledge.versions import SavedVersion, VersionLog
+from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
+from wingman_leads.web.knowledge_page import NO_TEMPLATE_CREDENTIALS
+
+router = APIRouter(prefix=f"{PREFIX}/knowledge")
+
+_AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
+_FILE = Annotated[str, Path(description=f"One of: {', '.join(FILES)}.")]
+# A knowledge file is bigger than a message; this still keeps a request's body bounded.
+MAX_FILE = 50 * MAX_TEXT
+
+
+class FileInfo(BaseModel):
+    name: str
+    exists: bool = Field(description="False for an optional file the folder doesn't have.")
+    revision: str = Field(
+        description="The file as it is on disk now; pass it back when saving it, so a save "
+        "made by someone else since isn't overwritten."
+    )
+    from_api: bool = Field(
+        description="offerings.yaml when the offerings come from `offerings_url`: change them "
+        "in your own system."
+    )
+
+
+class KnowledgeOut(BaseModel):
+    version: str = Field(description="The live knowledge version id, as drafts record it.")
+    files: list[FileInfo]
+
+
+class FileText(FileInfo):
+    text: str | None = Field(description="Null when the file doesn't exist.")
+
+
+class Entry(BaseModel):
+    id: str = Field(description="The id drafts cite, e.g. `offering:ev1`.")
+    title: str
+    text: str
+
+
+class OfferingEntry(BaseModel):
+    id: str = Field(description="The id drafts cite, e.g. `offering:ev1`.")
+    name: str
+    status: Literal["current", "upcoming", "past"]
+    starts_at: datetime | None
+    location: str | None
+    price: Decimal | None
+    payment_link: str | None
+    details: str
+
+
+class Entries(BaseModel):
+    version: str
+    business: list[Entry]
+    offerings: list[OfferingEntry]
+    faqs: list[Entry] = Field(description="`title` is the question, `text` the answer.")
+    policies: list[Entry]
+
+
+class SaveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=MAX_FILE, description="The whole new file.")
+    revision: str = Field(description="The `revision` the edit was based on.")
+
+
+class Changed(BaseModel):
+    version: str = Field(description="The live knowledge version after the change.")
+
+
+class VersionSummary(BaseModel):
+    id: int
+    version: str = Field(description="The knowledge version id it went live as.")
+    went_live_at: datetime
+    how: str = Field(description="`start`, `save`, `reload` or `restore`.")
+    changed: list[str] = Field(description="The files that changed from the version before.")
+    live: bool = Field(description="Its files are the live ones (the newest such version).")
+
+
+class VersionList(BaseModel):
+    versions: list[VersionSummary] = Field(description="Newest first.")
+
+
+class VersionDetail(VersionSummary):
+    files: dict[str, str] = Field(description="Each file's text, by name.")
+
+
+class RefreshResult(Changed):
+    total: int = Field(description="Templates WhatsApp listed.")
+    added: list[str]
+    changed: list[str]
+    gone: list[str] = Field(description="In the file but no longer on the account: `missing`.")
+    skipped: list[str] = Field(description="On the account, but Wingman couldn't read them.")
+    incomplete: bool = Field(description="WhatsApp's list stopped early; none marked missing.")
+    summary: list[str] = Field(description="What it did, a line per kind of change.")
+
+
+_REFUSED = {
+    409: {
+        "model": ErrorBody,
+        "description": "`changed_since`: saved by someone else since that revision; "
+        "`offerings_from_api`: the offerings come from `offerings_url`. Nothing written.",
+    },
+    422: {
+        "model": ErrorBody,
+        "description": "`invalid_knowledge`: the knowledge wouldn't pass its checks "
+        "(`error.problems`). Nothing written.",
+    },
+}
+
+
+@router.get(
+    "",
+    response_model=KnowledgeOut,
+    responses=_AUTH,
+    summary="The live version and each file's revision",
+)
+def knowledge(request: Request) -> KnowledgeOut:
+    holder = request.app.state.deps.holder
+    return KnowledgeOut(
+        version=holder.current.version, files=[_info(holder, name) for name in FILES]
+    )
+
+
+@router.get(
+    "/files/{name}",
+    response_model=FileText,
+    responses={**_AUTH, 404: {"model": ErrorBody, "description": "`unknown_file`."}},
+    summary="One knowledge file as text",
+)
+def read_file(request: Request, name: _FILE) -> FileText:
+    holder = request.app.state.deps.holder
+    _known(name)
+    content, revision = holder.read_file(name)
+    return FileText(
+        **_info(holder, name, content, revision).model_dump(),
+        text=content.decode("utf-8", errors="replace") if content is not None else None,
+    )
+
+
+@router.put(
+    "/files/{name}",
+    response_model=Changed,
+    responses={**_AUTH, 404: {"model": ErrorBody, "description": "`unknown_file`."}, **_REFUSED},
+    summary="Save a knowledge file",
+    description="As the editor's Check & save: the folder with the new file must pass the same "
+    "checks as Reload before anything is written; then it is kept as a version and live at "
+    "once, and `knowledge.changed` is sent.",
+)
+def save_file(request: Request, name: _FILE, body: SaveBody) -> Changed:
+    _known(name)
+    holder = request.app.state.deps.holder
+    text = body.text.replace("\r\n", "\n")
+    return _changed(holder.save(name, text.encode("utf-8"), body.revision))
+
+
+@router.get(
+    "/entries",
+    response_model=Entries,
+    responses=_AUTH,
+    summary="The entries drafts cite",
+    description='As "View the knowledge base" shows them, with the ids drafts cite.',
+)
+def entries(request: Request) -> Entries:
+    k = request.app.state.deps.holder.current
+    return Entries(
+        version=k.version,
+        business=[Entry(id=f"business:{s.id}", title=s.title, text=s.body) for s in k.business],
+        offerings=[
+            OfferingEntry(
+                id=f"offering:{o.id}",
+                name=o.name,
+                status=o.status,
+                starts_at=o.starts_at,
+                location=o.location,
+                price=o.price,
+                payment_link=o.payment_link,
+                details=o.details,
+            )
+            for o in k.offerings
+        ],
+        faqs=[Entry(id=f"faq:{f.id}", title=f.question, text=f.answer) for f in k.faqs],
+        policies=[Entry(id=f"policy:{s.id}", title=s.title, text=s.body) for s in k.policies],
+    )
+
+
+@router.get(
+    "/versions",
+    response_model=VersionList,
+    responses=_AUTH,
+    summary="The versions kept, newest first",
+)
+def versions(request: Request) -> VersionList:
+    every, live_id = _versions(request)
+    return VersionList(versions=[_summary(v, live_id) for v in every])
+
+
+@router.get(
+    "/versions/{version_id}",
+    response_model=VersionDetail,
+    responses={**_AUTH, 404: {"model": ErrorBody, "description": "`unknown_version`."}},
+    summary="One version, with its files",
+)
+def version(request: Request, version_id: int) -> VersionDetail:
+    kept = _kept(request, version_id)
+    _, live_id = _versions(request)
+    return VersionDetail(**_summary(kept, live_id).model_dump(), files=dict(kept.files))
+
+
+@router.post(
+    "/versions/{version_id}/restore",
+    response_model=Changed,
+    responses={
+        **_AUTH,
+        404: {"model": ErrorBody, "description": "`unknown_version`."},
+        409: {
+            "model": ErrorBody,
+            "description": "`changed_on_disk`: a file was edited in the folder since the live "
+            "version was loaded. Nothing restored.",
+        },
+        422: _REFUSED[422],
+    },
+    summary="Restore a version",
+    description="Its files are checked as a save is, then written and live as a new version.",
+)
+def restore(request: Request, version_id: int) -> Changed:
+    kept = _kept(request, version_id)
+    return _changed(request.app.state.deps.holder.restore(kept.files))
+
+
+@router.post(
+    "/reload",
+    response_model=Changed,
+    responses={**_AUTH, 422: _REFUSED[422]},
+    summary="Read the knowledge folder again",
+    description="As Reload on the Settings page, for files changed on disk. When they don't "
+    "pass, the live version stays and the problems are returned.",
+)
+def reload(request: Request) -> Changed:
+    return _changed(request.app.state.deps.holder.reload())
+
+
+@router.post(
+    "/templates/refresh",
+    response_model=RefreshResult,
+    responses={
+        **_AUTH,
+        409: {
+            "model": ErrorBody,
+            "description": "`no_credentials`: Wingman has no WhatsApp credentials to read the "
+            "templates with.",
+        },
+        422: _REFUSED[422],
+        502: {"model": ErrorBody, "description": "`fetch_failed`: WhatsApp didn't list them."},
+    },
+    summary="Read the templates from WhatsApp into templates.yaml",
+)
+def refresh_templates(request: Request) -> RefreshResult:
+    deps = request.app.state.deps
+    if deps.templates_source is None:
+        raise ApiError(409, "no_credentials", NO_TEMPLATE_CREDENTIALS)
+    outcome = refresh_holder(deps.holder, deps.templates_source)
+    if not outcome.ok:
+        if any(e in FETCH_FAILURES.values() for e in outcome.errors):
+            raise ApiError(502, "fetch_failed", " ".join(outcome.errors))
+        _invalid(outcome.errors)
+    report = outcome.report
+    return RefreshResult(
+        version=outcome.version or deps.holder.current.version,
+        total=report.total,
+        added=list(report.added),
+        changed=list(report.changed),
+        gone=list(report.gone),
+        skipped=list(report.skipped),
+        incomplete=report.incomplete,
+        summary=report.summary(),
+    )
+
+
+def _info(holder, name: str, content: bytes | None = None, revision: str | None = None):
+    if revision is None:
+        content, revision = holder.read_file(name)
+    return FileInfo(
+        name=name,
+        exists=content is not None,
+        revision=revision,
+        from_api=name == OFFERINGS_FILE and holder.offerings_url is not None,
+    )
+
+
+def _known(name: str) -> None:
+    if name not in FILES:
+        raise ApiError(404, "unknown_file", f"Not a knowledge file. The files: {', '.join(FILES)}.")
+
+
+def _changed(result: ReloadResult) -> Changed:
+    if result.ok:
+        return Changed(version=result.version)
+    if result.errors == [CHANGED_SINCE_OPENED]:
+        raise ApiError(
+            409,
+            "changed_since",
+            "This file was saved since that revision, so nothing was written. Read it again "
+            "and reapply the edit.",
+        )
+    if result.errors == [OFFERINGS_FROM_API]:
+        raise ApiError(409, "offerings_from_api", OFFERINGS_FROM_API)
+    if result.errors == [CHANGED_ON_DISK]:
+        raise ApiError(409, "changed_on_disk", CHANGED_ON_DISK)
+    _invalid(result.errors)
+
+
+def _invalid(errors: list[str]) -> None:
+    raise ApiError(
+        422,
+        "invalid_knowledge",
+        "The knowledge wouldn't pass its checks, so nothing was written.",
+        extra={"problems": errors},
+    )
+
+
+def _versions(request: Request) -> tuple[list[SavedVersion], int | None]:
+    from wingman_leads.knowledge.versions import as_text
+
+    every = VersionLog(request.app.state.deps.session_factory).recent()
+    live = as_text(request.app.state.deps.holder.live_files)
+    # Restoring repeats old files: only the newest copy of the live files is live.
+    return every, next((v.id for v in every if v.files == live), None)
+
+
+def _kept(request: Request, version_id: int) -> SavedVersion:
+    kept = VersionLog(request.app.state.deps.session_factory).get(version_id)
+    if kept is None:
+        raise ApiError(404, "unknown_version", "There is no kept version with this id.")
+    return kept
+
+
+def _summary(v: SavedVersion, live_id: int | None) -> VersionSummary:
+    return VersionSummary(
+        id=v.id,
+        version=v.version,
+        went_live_at=v.went_live_at,
+        how=v.how,
+        changed=list(v.changed),
+        live=v.id == live_id,
+    )

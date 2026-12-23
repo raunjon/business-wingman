@@ -9,6 +9,9 @@ Leads are listed, the warmest first, with `GET /api/leads`; one lead is read wit
 `POST /api/leads/{ref}/offering` (web/leads_api.py). Its call brief and the template sends its
 stage proposes are under `/api/leads/{ref}/brief` and `/api/leads/{ref}/templates/proposals`
 (web/lead_actions_api.py).
+
+The knowledge files are read and saved, and its versions restored, under `/api/knowledge`
+(web/knowledge_api.py), with the editor's checks.
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
 is passed in with `POST /api/leads/events`, and how a call went with `POST /api/leads/outcomes`.
 The OpenAPI document is at `/api/openapi.json`.
@@ -1047,7 +1050,7 @@ async def _http_error(request: Request, exc: StarletteHTTPException) -> Response
 
 def _routers() -> list[APIRouter]:
     """Every router of the API: installed on the app and documented, from this one list."""
-    return [router, _approvals(), _leads(), _usage(), _lead_actions()]
+    return [router, _approvals(), _leads(), _usage(), _lead_actions(), _knowledge()]
 
 
 def _approvals() -> APIRouter:
@@ -1076,6 +1079,13 @@ def _lead_actions() -> APIRouter:
     from wingman_leads.web.lead_actions_api import router as lead_actions
 
     return lead_actions
+
+
+def _knowledge() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.knowledge_api import router as knowledge
+
+    return knowledge
 
 
 def _openapi() -> dict:
@@ -1154,6 +1164,14 @@ _EVENT_TYPES = {
         "handled_outside, superseded or expired. `data.draft`, with `decided_by`: `desk`, "
         "`auto`, the name given through the approval API, or null when an event closed it."
     ),
+    "knowledge.changed": (
+        "A new version of the knowledge went live: saved in the editor or through "
+        "`PUT /api/knowledge/files/{name}`, reloaded, restored, or the folder changed while "
+        "Wingman was down, or the offerings at `offerings_url` changed. `data.version` (the "
+        "knowledge version id drafts record), `data.files` (the files that changed; empty when "
+        "only the fetched offerings did) and `data.how` (`save`, `reload`, `restore`, `start` "
+        "or `refresh`). `lead` is null."
+    ),
 }
 
 _EVENT_SCHEMA = {
@@ -1164,7 +1182,8 @@ _EVENT_SCHEMA = {
         "type": {"type": "string", "enum": list(_EVENT_TYPES)},
         "created_at": {"type": "string", "format": "date-time"},
         "lead": {
-            "type": "object",
+            "type": ["object", "null"],
+            "description": "The lead it is about; null for `knowledge.changed`.",
             "properties": {
                 "id": {"type": "integer", "description": "Wingman's lead id."},
                 "channel": {"type": "string", "examples": ["relay", "whatsapp_cloud"]},

@@ -80,6 +80,9 @@ class VersionRecorder(Protocol):
 
     def record(self, how, raw: Mapping[str, bytes], version: str) -> object: ...
 
+    def went_live(self, how: str, version: str) -> None:
+        """A new version went live with the same files: only the fetched offerings changed."""
+
 
 @dataclass(frozen=True)
 class ReloadResult:
@@ -361,22 +364,35 @@ class KnowledgeHolder:
         if url is not None:
             self._api.save(url, body)
             self._note(url, [])
-        if knowledge.version != self._current.version:
+        new_version = knowledge.version != self._current.version
+        if new_version:
             self._current = knowledge
             log.info("knowledge version %s is live", knowledge.version)
         self._files = files
-        if how is not None:
-            self._record(how, files)
+        kept = self._record(how, files) if how is not None else None
+        if new_version and kept is None:
+            self._went_live(how or "refresh")
         return ReloadResult(ok=True, version=self._current.version)
 
-    def _record(self, how: str, files: FolderFiles) -> None:
-        """Keep the live files as a version. A failure is logged; the version stays live."""
+    def _record(self, how: str, files: FolderFiles) -> object:
+        """Keep the live files as a version: what the recorder returns, None when nothing new
+        was kept. A failure is logged (and counts as kept); the version stays live."""
+        if self._versions is None:
+            return None
+        try:
+            return self._versions.record(how, files.raw, self._current.version)
+        except Exception as error:
+            log.error("knowledge version not kept: %s", type(error).__name__)
+            return error
+
+    def _went_live(self, how: str) -> None:
+        """Tell the recorder a new version went live without new files to keep (BW-88)."""
         if self._versions is None:
             return
         try:
-            self._versions.record(how, files.raw, self._current.version)
+            self._versions.went_live(how, self._current.version)
         except Exception as error:
-            log.error("knowledge version not kept: %s", type(error).__name__)
+            log.error("knowledge change not announced: %s", type(error).__name__)
 
     def _start(self) -> tuple[Knowledge, FolderFiles]:
         files = read_folder(self.folder)
