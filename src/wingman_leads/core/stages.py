@@ -128,6 +128,11 @@ def advance(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[L
         moves.append(row)
     if moves:
         session.flush()
+        # The stage the lead ends up at proposes its template (BW-81). Imported here: it reads
+        # the lead's facts, which read this module.
+        from wingman_leads.core import template_sends
+
+        template_sends.propose(session, lead, moves[-1].stage, k, now)
     return moves
 
 

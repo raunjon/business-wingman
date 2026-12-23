@@ -32,7 +32,7 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
-from wingman_leads.core import interest, lead_facts, lead_offerings, signals, stages
+from wingman_leads.core import interest, lead_facts, lead_offerings, signals, stages, template_sends
 from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
@@ -167,6 +167,7 @@ def process_due(
             created.append(draft_id)
     # After drafting, so signals just recorded move their leads in this same pass.
     _advance_stages(session, now, knowledge)
+    _send_templates(session, core, now, knowledge)
     return created
 
 
@@ -178,6 +179,15 @@ def _advance_stages(session: Session, now: datetime, k: Knowledge) -> None:
     except Exception:
         session.rollback()
         log.exception("moving leads along the path failed; retried next pass")
+
+
+def _send_templates(session: Session, core: MessagingCore, now: datetime, k: Knowledge) -> None:
+    """Templates proposed by stages switched to automatic, sent (BW-81)."""
+    try:
+        template_sends.send_due(session, core, k, now)
+    except Exception:
+        session.rollback()
+        log.exception("sending automatic templates failed; retried next pass")
 
 
 def _rescore_interest(session: Session, now: datetime, k: Knowledge) -> None:

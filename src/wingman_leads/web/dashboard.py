@@ -24,7 +24,7 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.checks.run import FactMark, check_reply, mark_facts
-from wingman_leads.core import actions, lead_facts, lead_offerings, signals, stages
+from wingman_leads.core import actions, lead_facts, lead_offerings, signals, stages, template_sends
 from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messages_after
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
@@ -258,6 +258,7 @@ def _reply_parts(
         "info": _info(view, chat, k, now, k.settings.zone),
         "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
         "stage": _stage(session, view.lead, k),
+        "can_send_template": _can_send_template(view.lead, k),
     }
 
 
@@ -471,6 +472,7 @@ def _live_chat(
     path_changed = path_changed or moved or bool(new) or offering_changed
     if path_changed:
         out["stage"] = _stage(session, lead, k)
+        out["can_send_template"] = _can_send_template(lead, k)
         out["events"] = _lead_events(session, lead.id, now, zone)
     return {
         "lead": out,
@@ -794,7 +796,41 @@ def _stage(session: Session, lead: Lead, k: Knowledge) -> dict | None:
         at = stages.index(k.path, lead.stage)
         view["position"] = f"Step {at + 1} of {len(k.path.stages)}"
         view["kind_label"] = "You do this" if view["kind"] == "human" else "Wingman proposes it"
-    return {"current": view, "record": stages.DESK_EVENTS, "facts": _facts(facts)}
+    return {
+        "current": view,
+        "record": stages.DESK_EVENTS,
+        "facts": _facts(facts),
+        "proposal": _proposal(session, lead, k),
+    }
+
+
+def _can_send_template(lead: Lead, k: Knowledge) -> bool:
+    """Whether the Desk offers "Send a template…", with or without a path (BW-81). Wingman
+    sends templates only to leads on its own number; a relay lead's system does."""
+    return lead.channel not in template_sends.NOT_SENDING and bool(template_sends.approved(k))
+
+
+def _proposal(session: Session, lead: Lead, k: Knowledge) -> dict | None:
+    """A template a stage proposes sending, waiting for the owner (BW-81)."""
+    row = template_sends.pending(session, lead.id)
+    if row is None or row.source != "stage":
+        return None
+    template = template_sends.pick(k, row.template)
+    stage = next((s for s in k.path.stages if s.id == row.stage), None) if k.path else None
+    if template is None or stage is None or template_sends.stale(row, k):
+        return None
+    # Shown as it would go out now: an unchanged proposal follows the lead's offering.
+    values = template_sends.fresh(session, row, lead, template, k)
+    return {
+        "id": row.id,
+        "template": template.name,
+        "stage": stage.name,
+        "text": template_sends.render(template, values),
+        "fields": template_sends.fields(template, values),
+        "missing": template_sends.missing(template, values),
+        "blocked_on": lead_facts.labels(template_sends.blocked_on(session, lead, stage, k)),
+        "error": row.send_error,
+    }
 
 
 def _facts(facts: lead_facts.Facts | None) -> dict | None:

@@ -21,6 +21,26 @@
   <p class="small facts-blocked" role="note">{{ f.next }} asks for money: it waits until the lead has seen the {{ f.blocked_on | join(", ") }}.</p>
   {% endif %}
   {% endif %}
+  {% if stage.proposal %}
+  {% set p = stage.proposal %}
+  <form method="post" action="/leads/{{ lead.lead_id }}/templates/{{ p.id }}" class="stage-proposal" id="stage-proposal">
+    <p class="small"><strong>{{ p.stage }}</strong> proposes sending <code>{{ p.template }}</code>:</p>
+    <blockquote class="small proposal-text template-text">{{ p.text }}</blockquote>
+    {% if p.blocked_on %}<p class="small facts-blocked" role="note">This asks for money before the lead has seen the {{ p.blocked_on | join(", ") }}. It won't go out by itself; send it only if you're sure.</p>{% endif %}
+    {% if p.error %}<p class="small error" role="alert">{{ p.error }}</p>{% endif %}
+    <details class="proposal-values"{% if p.missing %} open{% endif %}>
+      <summary class="small">Values{% if p.missing %} <span class="error">({{ p.missing | length }} missing)</span>{% endif %}</summary>
+      {% for f in p.fields %}
+      <label class="small">{{ f.label }}<input type="text" name="v:{{ f.key }}" value="{{ f.value }}" maxlength="1000"></label>
+      {% endfor %}
+    </details>
+    <div class="proposal-actions">
+      <button type="submit" name="action" value="send" class="button button-small">Send template</button>
+      <button type="submit" name="action" value="dismiss" class="button button-quiet button-small" formnovalidate>Dismiss</button>
+    </div>
+  </form>
+  {% endif %}
+  {% if lead.can_send_template %}<p><a class="small" href="/leads/{{ lead.lead_id }}/templates">Send a template…</a></p>{% endif %}
   <details class="stage-record">
     <summary class="small">Record a payment or cancellation</summary>
     <div class="stage-record-actions">
@@ -33,4 +53,7 @@
     </div>
   </details>
 </section>
+{% elif lead.can_send_template %}
+{# No path: the owner can still send a template, e.g. after the 24-hour window closed. #}
+<p class="lead-send-template"><a class="small" href="/leads/{{ lead.lead_id }}/templates">Send a template…</a></p>
 {% endif %}

@@ -110,3 +110,8 @@ class Channel(Protocol):
         with `wants_context = True` is also passed `context=SendContext(...)`.
         """
         ...
+
+
+# A channel that can send approved templates (the Cloud API, and the simulator standing in for
+# it) also has `send_template(to, name, language, components) -> str`, failing like
+# `send_text`. The relay has none: the business's own system sends its templates (BW-81).

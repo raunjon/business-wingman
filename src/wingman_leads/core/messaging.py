@@ -5,7 +5,8 @@ Inbound messages are deduplicated by the channel's message id, a burst is answer
 message supersedes any draft still waiting for the owner, so an outdated reply can't be approved.
 
 Every outbound message goes through `send_text`, which refuses free text outside the 24-hour
-window after the lead's last message. Nothing else may call a channel's `send_text`.
+window after the lead's last message, or `send_template` (BW-81), which may send after it.
+Nothing else may call a channel's `send_text` or `send_template`.
 
 A business's own system can also send to its leads without Wingman (a template, a flow, a person
 in its own chat). `record_outbound` stores such a message on the lead and treats it like the
@@ -307,6 +308,56 @@ class MessagingCore:
             delivery_status="sent" if getattr(channel, "reports_delivery", False) else "delivered",
             delivery_status_at=now,
         )
+        session.add(message)
+        session.flush()
+        return message.id
+
+    def send_template(
+        self,
+        session: Session,
+        *,
+        lead_id: int,
+        name: str,
+        language: str,
+        components: list[dict],
+        text: str,
+        sender: Literal["assistant", "owner", "api"],
+        now: datetime,
+    ) -> int:
+        """Send an approved template to a lead and store it (`text` is how it reads, values
+        filled in; `template` its name, so a stage can start on it); return the message's id.
+
+        Unlike free text it may go out after the 24-hour window. The channel is called before
+        anything is stored, so a channel error leaves no outbound row. Raises `ValueError` for a
+        channel that sends no templates (the relay). Flushes; the caller commits.
+        """
+        lead = session.scalar(
+            select(Lead)
+            .where(Lead.id == lead_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if lead is None:
+            raise LookupError(f"no lead with id {lead_id}")
+        channel = self.channels.get(lead.channel)
+        if channel is None or not hasattr(channel, "send_template"):
+            raise ValueError(f"channel '{lead.channel}' sends no templates")
+        external_id = channel.send_template(lead.external_id, name, language, components)
+        message = Message(
+            lead_id=lead.id,
+            channel=lead.channel,
+            external_id=external_id,
+            direction="out",
+            kind="text",
+            body=text,
+            template=name,
+            sender=sender,
+            source=lead.source,
+            created_at=now,
+            delivery_status="sent" if getattr(channel, "reports_delivery", False) else "delivered",
+            delivery_status_at=now,
+        )
+        # Stored, it marks the lead's stage due (`template_sent` can move it on).
         session.add(message)
         session.flush()
         return message.id

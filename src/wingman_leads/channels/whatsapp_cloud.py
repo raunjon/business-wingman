@@ -1,6 +1,7 @@
 """Sending to a lead's WhatsApp through Meta's Cloud API (the Graph API), per decision D5.
 
-One call per message: `POST /<phone-number-id>/messages` with a text body and the system-user
+One call per message: `POST /<phone-number-id>/messages` with a text body (or a template and its
+values, BW-81) and the system-user
 token as a bearer header. Every failure becomes a `ChannelError` whose reason the owner can act
 on. Nothing is retried here: after a timeout Meta may have delivered the message, and a retry
 could send it twice.
@@ -122,6 +123,24 @@ class WhatsAppCloudChannel:
             "type": "text",
             "text": {"preview_url": False, "body": text},
         }
+        return self._post_message(payload)
+
+    def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:
+        """Send an approved template with its variable values (BW-81). Allowed outside the
+        24-hour window. Fails like `send_text`."""
+        template: dict = {"name": name, "language": {"code": language}}
+        if components:
+            template["components"] = components
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to,
+            "type": "template",
+            "template": template,
+        }
+        return self._post_message(payload)
+
+    def _post_message(self, payload: dict) -> str:
         try:
             response = self._client.post(
                 self._url, json=payload, headers=self._headers, timeout=TIMEOUT

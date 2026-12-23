@@ -89,6 +89,31 @@ def test_send_posts_text_with_bearer_token_and_returns_the_wamid():
     }
 
 
+def test_send_template_posts_the_template_and_its_values():
+    requests = []
+    components = [{"type": "body", "parameters": [{"type": "text", "text": "Asha"}]}]
+
+    wamid = channel(ok, requests).send_template(LEAD, "event_welcome", "en", components)
+
+    assert wamid == WAMID
+    [request] = requests
+    assert request.url == f"https://graph.facebook.com/v23.0/{PHONE_ID}/messages"
+    assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert json.loads(request.content) == {
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": LEAD,
+        "type": "template",
+        "template": {"name": "event_welcome", "language": {"code": "en"}, "components": components},
+    }
+
+
+def test_send_template_fails_like_text():
+    with pytest.raises(ChannelError) as error:
+        channel(meta_error(131030)).send_template(LEAD, "event_welcome", "en", [])
+    assert error.value.reason == "not_allowed"
+
+
 @pytest.mark.parametrize(
     ("code", "reason"),
     [
