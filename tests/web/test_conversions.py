@@ -284,3 +284,17 @@ def test_an_open_desk_sees_a_conversion(world):
     live = world.client.get("/live", params=_poller(page))
     assert live.status_code == 200
     assert 'id="lead-path"' in live.text and "Mark converted" not in live.text
+
+
+def test_a_confirmation_counts_for_its_offering_even_if_the_lead_moves_before_the_worker(world):
+    """The owner moves the lead to ev0 right after its ev1 ticket went out, before the worker
+    pass: the ticket still counts for ev1, and a later ev0 ticket for ev0."""
+    lead_id = relay_lead(world)
+    reported(world, 1)
+    choose(world, lead_id, "ev0")
+    world.worker_pass()
+    assert [c.offering_id for c in conversions(world)] == ["ev1"]
+
+    reported(world, 2)
+    world.worker_pass()
+    assert [c.offering_id for c in conversions(world)] == ["ev1", "ev0"]

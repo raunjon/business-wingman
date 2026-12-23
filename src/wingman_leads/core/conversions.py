@@ -5,7 +5,8 @@ to it, or when someone marks it converted for a confirmation sent some other way
   message marks due. Each of the lead's messages is looked at once
   (`Lead.conversion_checked_up_to`), so a confirmation counts for the offering the lead is on
   when it is sent: one sent for an earlier offering doesn't count again after the lead moves to
-  another. Wingman's own sends are
+  another. A change of the lead's offering (core/lead_offerings.py) runs `detect` first, so a
+  confirmation sent just before it counts for the old offering. Wingman's own sends are
   `sent` (they have a `TemplateSend`); one the business's system reported is `reported`.
 - `mark` is the Desk's Mark converted and `POST /api/leads/conversions`.
 

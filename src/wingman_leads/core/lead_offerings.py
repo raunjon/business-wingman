@@ -73,6 +73,7 @@ def from_ad(session: Session, lead_id: int, ad_id: str | None, k: Knowledge, now
     offering_id = next((a.offering for a in k.path.ads if a.ad_id == ad_id), None)
     if offering_id is None or _offering(k, offering_id) is None or _settled(session, lead_id, k):
         return
+    _before_change(session, lead_id, k, now)
     session.add(
         LeadOffering(
             lead_id=lead_id, offering_id=offering_id, how="ad", ad_id=ad_id, created_at=now
@@ -98,6 +99,7 @@ def from_model(
     )
     if last == offering_id:
         return
+    _before_change(session, lead_id, k, now)
     session.add(LeadOffering(lead_id=lead_id, offering_id=offering_id, how="model", created_at=now))
     session.flush()
 
@@ -123,6 +125,7 @@ def choose(session: Session, lead_id: int, offering_id: str, k: Knowledge, now: 
     )
     if last == offering_id:
         return
+    _before_change(session, lead_id, k, now)
     session.add(LeadOffering(lead_id=lead_id, offering_id=offering_id, how="owner", created_at=now))
     session.flush()
     if before is not None and before.offering_id == offering_id:
@@ -176,3 +179,13 @@ def _settled(session: Session, lead_id: int, k: Knowledge) -> bool:
 
 def _offering(k: Knowledge, offering_id: str) -> Offering | None:
     return next((o for o in k.offerings if o.id == offering_id), None)
+
+
+def _before_change(session: Session, lead_id: int, k: Knowledge, now: datetime) -> None:
+    """A confirmation already sent counts for the offering the lead was on then (BW-82): judged
+    before the lead's offering changes, not at the next worker pass."""
+    from wingman_leads.core import conversions  # it reads this module
+
+    lead = session.get(Lead, lead_id)
+    if lead is not None:
+        conversions.detect(session, lead, k, now)
