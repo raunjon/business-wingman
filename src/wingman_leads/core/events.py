@@ -24,9 +24,11 @@ What becomes an event:
 - a setup run that finished (`web/setup_page.py`, `setup_agent/store.py`) →
   `setup.proposal_ready`;
 - Meta's decision on a submitted template draft (`setup_agent/submission.py`) →
-  `template.status_changed`.
+  `template.status_changed`;
+- a change to a mode, the drafting choice or the reply wait (`core/settings_changes.py`) →
+  `settings.changed`.
 
-The last three are about no lead: `lead` is null.
+The last four are about no lead: `lead` is null.
 
 A draft written and discarded in the same transaction (the lead wrote again while it was being
 drafted) is no event: nobody was ever asked to approve it.
