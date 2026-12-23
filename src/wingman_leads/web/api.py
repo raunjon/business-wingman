@@ -4,7 +4,9 @@ That system passes each lead message it receives to `POST /api/messages/inbound`
 Wingman about every message it sent the lead itself (a template, a flow, a person in its own
 chat) with `POST /api/messages/outbound`. Leads passed in this way live on the `relay` channel.
 Drafts waiting for a person can be listed and decided under `/api/drafts` (web/approvals.py).
-Leads are listed, the warmest first, with `GET /api/leads` (web/leads_api.py).
+Leads are listed, the warmest first, with `GET /api/leads`; one lead is read with
+`GET /api/leads/{ref}` and `.../messages`, and its offering chosen with
+`POST /api/leads/{ref}/offering` (web/leads_api.py).
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
 is passed in with `POST /api/leads/events`, and how a call went with `POST /api/leads/outcomes`.
 The OpenAPI document is at `/api/openapi.json`.
