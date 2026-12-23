@@ -26,6 +26,7 @@ from wingman_leads.db.models import (
     Message,
     SetupProposal,
     TemplateDraft,
+    TemplateSend,
 )
 
 # A message's delivery status only moves forward (and `failed` only once), so the sum of these
@@ -59,6 +60,9 @@ class Cursor:
     # The newest stage move plus the newest lead event and outcome (BW-78, BW-80): grows when a
     # payment, a cancellation or a signal moves a lead, or an event or outcome is recorded.
     path: int = 0
+    # Sum of every template send's revision (BW-81): grows when a proposal is made, sent,
+    # dismissed or superseded, or a send fails, which moves no message or stage.
+    template_sends: int = 0
 
     def encode(self) -> str:
         return ".".join(str(part) for part in astuple(self))
@@ -92,9 +96,10 @@ def cursor(session: Session) -> Cursor:
             select(func.max(LeadStage.id)).scalar_subquery(),
             select(func.max(LeadEvent.id)).scalar_subquery(),
             select(func.max(LeadOutcome.id)).scalar_subquery(),
+            select(func.sum(TemplateSend.revision)).scalar_subquery(),
         )
     ).one()
-    *numbers, handled, setup, drafts, offerings, interest, stage, event, outcome = row
+    *numbers, handled, setup, drafts, offerings, interest, stage, event, outcome, sends = row
     return Cursor(
         *(int(n or 0) for n in numbers),
         _micros(handled),
@@ -103,6 +108,7 @@ def cursor(session: Session) -> Cursor:
         int(offerings or 0),
         int(interest or 0),
         int(stage or 0) + int(event or 0) + int(outcome or 0),
+        int(sends or 0),
     )
 
 

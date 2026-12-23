@@ -810,3 +810,41 @@ def test_a_live_update_keeps_the_owner_s_edited_proposal_values(world):
     assert "input.value !== input.defaultValue" in code
     assert 'incoming.getAttribute("action") !== mine.getAttribute("action")' in code
     assert "keepEditedProposal(event.detail);" in script
+
+
+# ---------------------------------------------------------------- live updates
+
+
+def _poller(page: str) -> dict[str, str]:
+    import re
+    from urllib.parse import parse_qs, urlparse
+
+    url = re.search(r'<div id="live"[^>]*hx-get="([^"]+)"', page).group(1)
+    return {k: v[0] for k, v in parse_qs(urlparse(url.replace("&amp;", "&")).query).items()}
+
+
+def test_a_failed_automatic_send_shows_on_an_open_desk(world):
+    """The owner has the lead open; an automatic send fails (no message, no stage move): the
+    next live update redraws the proposal with the reason, without a reload."""
+    lead_id = welcomed(world)
+    page = world.client.get(f"/leads/{lead_id}").text
+    auto(world, "welcome")
+    world.channel.fail_with = "unreachable"
+    world.worker_pass()
+    assert [r.send_error for r in rows(world)][0]
+
+    live = world.client.get("/live", params=_poller(page))
+    assert live.status_code == 200
+    assert "WhatsApp couldn't be reached" in unescape(live.text)
+    assert 'id="lead-path"' in live.text
+
+
+def test_a_proposal_dealt_with_in_another_tab_leaves_an_open_desk(world):
+    lead_id = welcomed(world)
+    page = world.client.get(f"/leads/{lead_id}").text
+    [row] = rows(world)
+    assert decide(world, lead_id, row.id, action="dismiss").status_code == 303
+
+    live = world.client.get("/live", params=_poller(page))
+    assert live.status_code == 200
+    assert 'id="lead-path"' in live.text and "proposes sending" not in live.text

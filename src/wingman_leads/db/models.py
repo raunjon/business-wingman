@@ -4,7 +4,7 @@ drafting model chosen on the Settings page."""
 from datetime import datetime
 from typing import Any, Literal, get_args
 
-from sqlalchemy import JSON, Enum, Float, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Enum, Float, ForeignKey, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from wingman_leads.assistant.models import Effort
@@ -385,6 +385,14 @@ class TemplateSend(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     decided_by: Mapped[str | None] = mapped_column(String(32))
+    # Goes up with every change (sent, dismissed, failed, values edited), so an open Desk's
+    # live cursor sees it (`core.live`).
+    revision: Mapped[int] = mapped_column(default=1, server_default="1")
+
+
+@event.listens_for(TemplateSend, "before_update")
+def _next_revision(_mapper, _connection, target: TemplateSend) -> None:
+    target.revision = (target.revision or 0) + 1
 
 
 class StageSetting(Base):

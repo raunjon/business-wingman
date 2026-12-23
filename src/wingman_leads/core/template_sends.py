@@ -212,7 +212,7 @@ def propose(session: Session, lead: Lead, stage_id: str, k: Knowledge, now: date
             TemplateSend.status == "pending",
             TemplateSend.source == "stage",
         )
-        .values(status="superseded", decided_at=now)
+        .values(status="superseded", decided_at=now, revision=TemplateSend.revision + 1)
     )
     path = k.path
     stage = next((s for s in path.stages if s.id == stage_id), None) if path else None
