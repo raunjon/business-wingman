@@ -125,10 +125,10 @@ def _backfill() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("drafts") as batch:
-        batch.drop_column("cost_usd")
-    with op.batch_alter_table("messages") as batch:
-        batch.drop_column("api_key_id")
+    # Dropped in place (SQLite 3.35+ drops a plain column without rebuilding the table): a
+    # rebuild of `drafts` or `messages` fails while other rows point at them.
+    op.drop_column("drafts", "cost_usd")
+    op.drop_column("messages", "api_key_id")
     op.drop_index(op.f("ix_claude_calls_day"), table_name="claude_calls")
     op.drop_index(op.f("ix_claude_calls_api_key_id"), table_name="claude_calls")
     op.drop_table("claude_calls")
