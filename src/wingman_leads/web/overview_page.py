@@ -33,13 +33,6 @@ def overview(request: Request) -> Response:
     now = deps.clock()
     rules = priority.rules(k, now)
     today = start_of_day(now, k.settings.zone)
-    counts = [
-        ("Open chats", ChatFilter(status="open"), {"status": "open"}),
-        ("Waiting for you", ChatFilter(status="waiting"), {"status": "waiting"}),
-        ("Not answered yet", ChatFilter(status="unanswered"), {"status": "unanswered"}),
-        ("High priority", ChatFilter(priority="high"), {"priority": "high"}),
-        ("New leads today", ChatFilter(created_since=today), {"new": "today"}),
-    ]
     with deps.session_factory() as session:
         tiles = [
             {
@@ -47,7 +40,7 @@ def overview(request: Request) -> Response:
                 "count": count_chats(session, filters=filters, rules=rules),
                 "url": _leads_url(params),
             }
-            for label, filters, params in counts
+            for _key, label, filters, params in tile_filters(today)
         ]
         urgent = all_chats(
             session,
@@ -98,6 +91,23 @@ def overview(request: Request) -> Response:
         "updated": now.astimezone(k.settings.zone).strftime("%H:%M"),
     }
     return request.app.state.templates.TemplateResponse(request, "overview.html", context)
+
+
+def tile_filters(today) -> list[tuple[str, str, ChatFilter, dict[str, str]]]:
+    """The Overview's counts: (API name, label, filter, Leads page query). Shared with
+    `GET /api/metrics/overview`, so both count the same chats."""
+    return [
+        ("open", "Open chats", ChatFilter(status="open"), {"status": "open"}),
+        ("waiting", "Waiting for you", ChatFilter(status="waiting"), {"status": "waiting"}),
+        (
+            "unanswered",
+            "Not answered yet",
+            ChatFilter(status="unanswered"),
+            {"status": "unanswered"},
+        ),
+        ("high_priority", "High priority", ChatFilter(priority="high"), {"priority": "high"}),
+        ("new_today", "New leads today", ChatFilter(created_since=today), {"new": "today"}),
+    ]
 
 
 def _number_rows(numbers: dict[str, Numbers]) -> list[dict]:

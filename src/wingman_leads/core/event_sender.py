@@ -9,6 +9,12 @@ A failed event is tried again after 1, 5 and 15 minutes, then hourly, and is mar
 has been failing for 24 hours (the Settings page lists dead events). A lead's later events wait
 behind its earliest undelivered one, so the receiver sees each lead's events in order; a dead
 event stops holding them up.
+
+`retry` (`POST /api/events/{id}/retry`) puts a dead event back in line. It takes `_SENDING`,
+which a delivery pass holds while it checks, posts and records each event, and the pass checks
+that the event is still its lead's earliest undelivered one just before posting it: a pass picks
+its heads up front, so without that a head picked before a retry could go out ahead of the
+retried event.
 """
 
 import json
@@ -31,6 +37,9 @@ TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 GIVE_UP_AFTER = timedelta(hours=24)
 _DELAYS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15))
 _BATCH = 100
+# Held while one event is checked, posted and recorded, and by `retry`: the sender runs in the
+# app's process, like the API, so a retry never lands between the check and the post.
+_SENDING = threading.Lock()
 
 
 def retry_delay(attempts: int) -> timedelta:
@@ -65,11 +74,18 @@ class EventSender:
             for head in session.scalars(_due_heads(now)).all():
                 event: Event | None = head
                 while event is not None and attempts < _BATCH:
-                    attempts += 1
-                    if not self._attempt(event, now):
+                    with _SENDING:
+                        # End the read so the check sees a retry committed since the heads
+                        # were picked.
+                        session.commit()
+                        if not _still_first(session, event):
+                            break
+                        attempts += 1
+                        ok = self._attempt(event, now)
+                        session.commit()
+                    if not ok:
                         break
                     delivered += 1
-                    session.commit()
                     event = session.scalar(_next_due(event, now))
                 session.commit()
                 if attempts >= _BATCH:
@@ -116,6 +132,19 @@ class EventSender:
         return f"HTTP {response.status_code}"
 
 
+def retry(session: Session, event: Event) -> None:
+    """Put a dead event back in line: due now, with a fresh 24 hours. It goes before the lead's
+    later waiting events, which wait for it again. Commits."""
+    with _SENDING:
+        session.refresh(event)
+        if event.status != "dead":
+            raise ValueError(f"event {event.id} is {event.status}, not dead")
+        event.status = "pending"
+        event.next_attempt_at = None
+        event.first_attempt_at = None
+        session.commit()
+
+
 class EventThread(threading.Thread):
     """Delivers due events every `interval` seconds until `stop()`. Never raises."""
 
@@ -150,6 +179,21 @@ def _due_heads(now: datetime):
         select(func.min(Event.id)).where(Event.status == "pending").group_by(Event.lead_id)
     ).scalar_subquery()
     return select(Event).where(Event.id.in_(heads), _is_due(now)).order_by(Event.id).limit(_BATCH)
+
+
+def _same_lead(event: Event):
+    return Event.lead_id.is_(None) if event.lead_id is None else Event.lead_id == event.lead_id
+
+
+def _still_first(session: Session, event: Event) -> bool:
+    """Whether the event is still pending and its lead's earliest pending event."""
+    session.refresh(event)
+    if event.status != "pending":
+        return False
+    first = session.scalar(
+        select(func.min(Event.id)).where(Event.status == "pending", _same_lead(event))
+    )
+    return first == event.id
 
 
 def _next_due(event: Event, now: datetime):

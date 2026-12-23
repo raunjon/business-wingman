@@ -196,6 +196,10 @@ def test_openapi_document(world):
         "/api/settings/drafting",
         "/api/settings/reply-wait",
         "/api/settings/history",
+        "/api/metrics/conversions",
+        "/api/metrics/overview",
+        "/api/events",
+        "/api/events/{event_id}/retry",
     }
     assert doc["components"]["securitySchemes"]["apiKey"]["scheme"] == "bearer"
     # Only the API: the dashboard's routes are not part of it.

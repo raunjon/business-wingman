@@ -170,6 +170,8 @@ A lead converts when `path.yaml`'s `confirmation_template` (EventCo's `ticket_co
 
 The Overview's **Conversions** section counts, per offering, the leads it was about and how many converted, then all leads together, flagged as a small sample under 20 leads.
 
+Your own system can show the same numbers: `GET /api/metrics/conversions` gives that table (`?from=2026-12-01&to=2026-12-31` keeps only leads first seen on those days, in the knowledge's time zone, with their conversions whenever they happened), and `GET /api/metrics/overview` gives the rest of the Overview: open, waiting, unanswered, high-priority and new chats, and today's and the last 7 days' leads, messages, median time to first reply, replies sent as drafted, edited, written by you or sent automatically, and reply windows missed.
+
 ### Which offering a lead is about
 
 Every lead is about one offering, so its drafts are written for that event or product. Wingman picks it in this order:
@@ -375,7 +377,7 @@ Each is one JSON POST:
 }
 ```
 
-with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
+with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. To check from your side, `GET /api/events?status=dead` (or `pending`; `limit`, and `cursor` from `next_cursor`) lists them with their attempts and the last error (a status code or an error type), and `POST /api/events/{id}/retry` sends a dead one again, with a fresh 24 hours: it goes before the lead's later waiting events, so those still arrive after it (events of the lead already delivered while it was dead stay delivered). A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
 
 ### Approvals: decide drafts in your own system
 
