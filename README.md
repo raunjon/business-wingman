@@ -4,7 +4,7 @@
 
 Wingman is an open-source, self-hosted lead assistant for businesses that sell over WhatsApp. It drafts replies from your own knowledge files, cites the entry behind every fact, and checks every price, date and link before anything goes out. A person approves each reply until that kind of question has earned automatic sending.
 
-> Status: phase 2 of 6: real WhatsApp. Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
+> Status: phases 1 to 4 of 6 are done: real WhatsApp, the setup agent and the conversion path. Next is evals, metrics and learning ([Coming next](#coming-next)). Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
 
 | Simulator: you play the lead | Lead page: the conversation, the draft and your choices |
 |---|---|
@@ -63,7 +63,7 @@ Wingman knows only what is in its knowledge folder. Copy an example and edit it:
 cp -r examples/eventco knowledge
 ```
 
-Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your business details never reach the repo). The folder has six files, and two more that are optional:
+Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your business details never reach the repo). The folder has six files, and four more that are optional:
 
 | File | What goes in it |
 |---|---|
@@ -120,7 +120,7 @@ uv run wingman templates refresh ./knowledge
 
 and press **Reload**. A refresh replaces Meta's side of each template and keeps the purpose and sources you filled in. A template that is no longer on the account stays in the file marked `missing`, and is listed, so nothing you filled in disappears without you seeing it. A template WhatsApp lists but Wingman can't read keeps its last entry as it was, and if WhatsApp's list is cut short (more than 5,000 templates), none are marked missing. If a template that has a purpose, or that your [conversion path](#conversion-path) sends, gains a new variable, its source is set to `given` and listed, so you can say where it really comes from. A new language of a template that has a purpose gets the same purpose, and the sources of the variables it shares with the language already there. The file is rewritten each time, so comments you add to it are not kept. Without the credentials, write `templates.yaml` by hand in the editor.
 
-`wingman check` makes sure a name appears once per language, that every `{{1}}` (or named `{{first_name}}`) in a template's header, body or button link has an entry under `variables` and the other way round, and that once a template has a purpose, each variable has a source. Nothing sends templates yet: that comes with the conversion path.
+`wingman check` makes sure a name appears once per language, that every `{{1}}` (or named `{{first_name}}`) in a template's header, body or button link has an entry under `variables` and the other way round, and that once a template has a purpose, each variable has a source. The conversion path sends them (see [Sending the path's templates](#sending-the-paths-templates)).
 
 ### Conversion path
 
@@ -142,7 +142,7 @@ Leads often miss what the ad said: the date, the price, that it is a paid event.
 
 A fact counts when a delivered message carries it: the date, time or price written in the text and the same as the offering's; the payment link; the name or location written out; and the details when the reply was a draft that cited the offering. A template is read the same way, from its text as sent, with its variables filled in. It is worked out against `offerings.yaml` as it is now, so after a price change, leads who were told the old price haven't seen the new one.
 
-The drafter is told which of the next stage's `required_facts` the lead hasn't received yet (only those the offering has), and works them into its reply where they fit. The Desk's Stage section shows what the lead has seen and what is still to tell before the next stage. When the next stage asks for money (its template carries `offering.payment_link`), it says the stage waits until the lead has seen the rest; Wingman will hold such a template back when it sends templates.
+The drafter is told which of the next stage's `required_facts` the lead hasn't received yet (only those the offering has), and works them into its reply where they fit. The Desk's Stage section shows what the lead has seen and what is still to tell before the next stage. When the next stage asks for money (its template carries `offering.payment_link`), it says the stage waits until the lead has seen the rest, and Wingman holds such a template back until then (see [Sending the path's templates](#sending-the-paths-templates)).
 
 #### The brief before a call, and how it went
 
@@ -347,6 +347,7 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
 | `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text`, `decided_by` (`desk`, `auto`, the name given through the approval API, or null when an event closed it) |
 | `lead.stage_changed` | The lead entered a stage of `path.yaml` | `stage`: `id`, `reason`, `entered_at`; `previous`: `id` (null for its first stage) |
+| `lead.outcome_recorded` | How a step you do yourself (a call) went, recorded on the Desk or with `POST /api/leads/outcomes` | `outcome`: `outcome` (`converted`, `maybe`, `not_interested`, `no_answer`), `reason`, `stage` (the lead's stage then), `source` (`desk` or `api`), `external_id`, `recorded_at` |
 | `lead.converted` | The lead converted: the confirmation template was sent, or it was marked converted | `conversion`: `offering_id`, `how` (`sent`, `reported`, `desk` or `api`), `message_id`, `converted_at` |
 | `lead.interest_changed` | How interested the lead looks changes (warm, cool, cold) | `interest`: `level`, `reasons`, `rules_version`, `at`; `previous`: `level`, `reasons` (null the first time) |
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
@@ -431,9 +432,9 @@ Interest is worked out after each draft, again when you change the rules, and ho
 
 #### The lead list: whom to deal with first
 
-The Leads page puts warm leads first, then cool (with leads not worked out yet), then cold; within each, the lead that wrote last comes first. Each row shows the level and its top reason, and the lead's offering. Filter by interest and by offering, as well as by status, priority, category and channel. Every lead is listed; interest only orders them.
+The Leads page puts warm leads first, then cool (with leads not worked out yet), then cold; within each, the lead that wrote last comes first. Each row shows the level and its top reason, and the lead's offering. Filter by interest, offering and stage, as well as by status, priority, category and channel. Every lead is listed; interest only orders them.
 
-Your own system gets the same list, in the same order, with the API key: `GET /api/leads?interest=&offering=&status=&channel=&limit=&offset=`. Each lead has its `status`, `interest` (`level`, `reasons`, `rules_version`, `checked_at`, or null before it is worked out) and `offering` (`id`, `name`, `how`, `suggested`). `total` counts every match, and `next_offset` gives the next page (null on the last). An unknown offering id is refused with `422`. Interest can change while you page, so a lead can move from one page to another; the `lead.interest_changed` event tells you when it does.
+Your own system gets the same list, in the same order, with the API key: `GET /api/leads?interest=&offering=&status=&channel=&stage=&to_call=&limit=&offset=` (`to_call=true`: only leads at a stage you do yourself). Each lead has its `status`, `stage`, `interest` (`level`, `reasons`, `rules_version`, `checked_at`, or null before it is worked out) and `offering` (`id`, `name`, `how`, `suggested`). `total` counts every match, and `next_offset` gives the next page (null on the last). An unknown offering id is refused with `422`. Interest can change while you page, so a lead can move from one page to another; the `lead.interest_changed` event tells you when it does.
 
 To check signals against the real model (costs a few cents; needs Claude credentials):
 
@@ -459,7 +460,7 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
 | `WINGMAN_API_KEY` | | Turns on the messaging API for your own system (at least 32 characters). Unset, the API is off. |
 | `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. |
-| `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts waiting and decided) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. |
+| `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. |
 | `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
 | `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
@@ -485,8 +486,8 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 
 1. ~~**Core with the simulator.**~~ Done.
 2. ~~**WhatsApp Cloud API and your own systems:** receiving, sending and delivery status; an API to pass messages in, events posted to your system, and approvals from it.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
-3. **Setup agent:** ~~reading your WhatsApp templates~~ and ~~proposing your conversion path~~ done ([Setup agent](#setup-agent-a-proposed-path-from-your-templates)). ~~reviewing and applying it on the Setup page~~ and ~~drafting the templates you are missing~~ and ~~submitting them to WhatsApp~~ done.
-4. **Conversion path:** ~~interest levels~~ done ([Insights](#insights-what-wingman-notices-about-each-lead)). Still to come: facts every lead must see, a call list and briefs for hand-offs, conversion tracking.
+3. ~~**Setup agent:** reading your WhatsApp templates, proposing your conversion path, reviewing and applying it on the Setup page, drafting the templates you are missing and submitting them to WhatsApp.~~ Done (see [Setup agent](#setup-agent-a-proposed-path-from-your-templates)).
+4. ~~**Conversion path:** interest levels, moving leads along the path, facts every lead must see, a call list and briefs for hand-offs, sending the path's templates, and conversion tracking.~~ Done (see [Conversion path](#conversion-path) and [Insights](#insights-what-wingman-notices-about-each-lead)).
 5. **Evals, metrics and learning** from what converted.
 6. **MCP server**, so you can ask Claude "who's warm today?"
 
