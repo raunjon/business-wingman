@@ -470,6 +470,8 @@ def _live_chat(
     # A delivery tick or a new message can change which facts the lead has seen (BW-79), and
     # another offering has other facts.
     path_changed = path_changed or moved or bool(new) or offering_changed
+    # A proposal made, sent, dismissed or failed (BW-81), by the worker or in another tab.
+    path_changed = path_changed or seen is None or seen.template_sends != now_at.template_sends
     if path_changed:
         out["stage"] = _stage(session, lead, k)
         out["can_send_template"] = _can_send_template(lead, k)
