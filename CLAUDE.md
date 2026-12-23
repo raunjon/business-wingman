@@ -40,5 +40,8 @@ new kind of bug.
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade
     on a database with rows that reference the table.
+  - **Events after a change:** an event written in a later commit than the change it reports
+    is lost if Wingman stops in between, and a retry sees no change. Write it in the same
+    commit, or keep a mark on the row of what was announced so a retry sends it.
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).

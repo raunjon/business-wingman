@@ -13,7 +13,10 @@ proposal can be decided on, and not once it is out of date. Needs the dashboard 
 
 import logging
 import threading
+import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -21,6 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
+from wingman_leads.core import events
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.live import cursor
 from wingman_leads.db.models import SetupProposal
@@ -45,8 +49,24 @@ NO_CLAUDE = "Claude isn't set up on this server (DRAFTER is fake), so setup can'
 _CONFLICTS = {review.OUT_OF_DATE, review.NOT_LATEST, CHANGED_SINCE_OPENED}
 
 
+@dataclass
+class RunState:
+    """One setup run, for `GET /api/setup/runs/{id}` (BW-89). Kept in memory: Wingman is one
+    process (decision 77), and the proposal a run made is in the database either way."""
+
+    id: str
+    started_at: datetime
+    api_key_id: int | None = None
+    state: str = "running"  # running, done (a proposal was kept, maybe with an error), failed
+    proposal_id: int | None = None
+    failure: str | None = None  # why it ended without a proposal
+    finished_at: datetime | None = None
+
+
 class SetupRunner:
     """At most one setup run at a time, in a background thread."""
+
+    KEEP = 20  # finished runs remembered
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -54,25 +74,55 @@ class SetupRunner:
         self.running = False
         # Why the last run ended without a proposal being saved, if it did.
         self.failure: str | None = None
+        self.current: RunState | None = None
+        self._runs: dict[str, RunState] = {}
 
-    def start(self, job: Callable[[], None]) -> bool:
+    def start(
+        self,
+        job: Callable[[RunState], int],
+        now: datetime | None = None,
+        *,
+        api_key_id: int | None = None,
+        failed: Callable[[RunState], None] | None = None,
+    ) -> RunState | None:
+        """Start `job` (which keeps a proposal and returns its id) unless a run is going: then
+        None. `failed` is called when it ends without a proposal."""
         with self._lock:
             if self.running:
-                return False
+                return None
             self.running, self.failure = True, None
-            self._thread = threading.Thread(target=self._run, args=(job,), daemon=True)
+            run = RunState(
+                id=uuid.uuid4().hex, started_at=now or datetime.now(UTC), api_key_id=api_key_id
+            )
+            self.current = run
+            self._runs[run.id] = run
+            for old in list(self._runs)[: -self.KEEP]:
+                del self._runs[old]
+            self._thread = threading.Thread(target=self._run, args=(job, run, failed), daemon=True)
             self._thread.start()
-            return True
+            return run
 
-    def _run(self, job: Callable[[], None]) -> None:
+    def get(self, run_id: str) -> RunState | None:
+        return self._runs.get(run_id)
+
+    def _run(self, job, run: RunState, failed) -> None:
         try:
-            job()
+            run.proposal_id = job(run)
+            run.state = "done"
         except KnowledgeError as exc:
             self.failure = "The knowledge doesn't load: " + "; ".join(exc.errors)
         except Exception:
             log.exception("setup run failed")
             self.failure = "The run failed; the server log says why."
         finally:
+            run.finished_at = datetime.now(UTC)
+            if run.state != "done":
+                run.state, run.failure = "failed", self.failure
+                if failed is not None:
+                    try:
+                        failed(run)
+                    except Exception:
+                        log.exception("setup run's failure not announced")
             self.running = False
 
     def join(self, timeout: float | None = None) -> None:
@@ -80,8 +130,8 @@ class SetupRunner:
             self._thread.join(timeout)
 
 
-def _run_job(deps) -> Callable[[], None]:
-    def job() -> None:
+def _run_job(deps, api_key_id: int | None = None) -> Callable[[RunState], int]:
+    def job(state: RunState) -> int:
         if deps.templates_source is not None:
             outcome = refresh_holder(deps.holder, deps.templates_source)
             if not outcome.ok:
@@ -95,9 +145,33 @@ def _run_job(deps) -> Callable[[], None]:
         with deps.session_factory() as session:
             choice = current_choice(session, deps.settings)
             run = run_setup(deps.claude, choice, files, body)
-            save_run(session, run, now=deps.clock())
+            row = save_run(session, run, now=deps.clock(), api_key_id=api_key_id, run_id=state.id)
+            return row.id
 
     return job
+
+
+def _failed(deps) -> Callable[[RunState], None]:
+    """Sends `setup.proposal_ready` for a run that ended without a proposal."""
+
+    def told(run: RunState) -> None:
+        with deps.session_factory() as session:
+            events.emit_global(
+                session,
+                "setup.proposal_ready",
+                {"run_id": run.id, "proposal_id": None, "error": run.failure, "cost_usd": None},
+                deps.clock(),
+            )
+            session.commit()
+
+    return told
+
+
+def start(deps, api_key_id: int | None = None, runner: SetupRunner | None = None):
+    """Start a run from the page or the API: the same job, the same events."""
+    return runner.start(
+        _run_job(deps, api_key_id), deps.clock(), api_key_id=api_key_id, failed=_failed(deps)
+    )
 
 
 @router.get("/setup")
@@ -110,7 +184,7 @@ def start_run(request: Request) -> Response:
     deps = request.app.state.deps
     if deps.claude is None:
         raise HTTPException(status_code=409, detail=NO_CLAUDE)
-    request.app.state.setup_runner.start(_run_job(deps))
+    start(deps, runner=request.app.state.setup_runner)
     return RedirectResponse("/setup", status_code=303)
 
 

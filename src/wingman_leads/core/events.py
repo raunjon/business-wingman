@@ -20,7 +20,13 @@ What becomes an event:
 - a delivery status that moves forward → `message.status_changed` (written by
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
 - a new version of the knowledge going live, with its files changed (`knowledge.versions`)
-  → `knowledge.changed`, the one event about no lead (`lead` is null).
+  → `knowledge.changed`;
+- a setup run that finished (`web/setup_page.py`, `setup_agent/store.py`) →
+  `setup.proposal_ready`;
+- Meta's decision on a submitted template draft (`setup_agent/submission.py`) →
+  `template.status_changed`.
+
+The last three are about no lead: `lead` is null.
 
 A draft written and discarded in the same transaction (the lead wrote again while it was being
 drafted) is no event: nobody was ever asked to approve it.
@@ -102,20 +108,26 @@ def emit_knowledge_changed(
     (`save`, `reload`, `restore`, `start` for files changed in the folder while Wingman was
     down, or `refresh` for offerings fetched again from `offerings_url`, with no files). Not
     about a lead. Does nothing when events are off."""
+    emit_global(session, "knowledge.changed", {"version": version, "files": files, "how": how}, at)
+
+
+def emit_global(session: Session, type: str, data: dict[str, Any], at: datetime) -> None:
+    """Add one event about no lead (`lead` null): knowledge, setup and templates (BW-88, BW-89).
+    Does nothing when events are off."""
     if not enabled(session):
         return
     event_id = str(uuid.uuid4())
     session.add(
         Event(
             event_id=event_id,
-            type="knowledge.changed",
+            type=type,
             lead_id=None,
             payload={
                 "id": event_id,
-                "type": "knowledge.changed",
+                "type": type,
                 "created_at": _iso(at),
                 "lead": None,
-                "data": {"version": version, "files": files, "how": how},
+                "data": data,
             },
         )
     )

@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wingman_leads.channels.whatsapp_templates import FetchedTemplates, TemplateSubmitError
+from wingman_leads.core import events
 from wingman_leads.db.models import TemplateDraft
 from wingman_leads.knowledge.check import TEMPLATES_FILE
 from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, KnowledgeHolder
@@ -121,6 +122,8 @@ def submit(
         row.added_version = None  # this submission isn't in templates.yaml yet
         asked = row.draft["category"]
         row.meta_category = result.category if result.category not in (None, asked) else None
+        # Wingman's own submission, not a decision of Meta's: nothing to announce.
+        row.announced = announced(row)
         draft_store._changed(row, now)
         session.commit()
         return []
@@ -155,7 +158,47 @@ def apply(
                     draft_store._changed(row, now)
                     session.commit()
             raise
+        if row is not None:
+            _announce(session, row, now)
         return decision
+
+
+def announced(row: TemplateDraft) -> str:
+    """The draft's Meta status and category, as `TemplateDraft.announced` keeps them."""
+    return f"{row.meta_status}|{row.meta_category or ''}"
+
+
+def _announce(session: Session, row: TemplateDraft, now: datetime) -> None:
+    """`template.status_changed` (BW-89), once the update is on the draft and in templates.yaml,
+    for a status or category not sent yet. The event and the mark are one commit: a retried
+    webhook sends nothing twice, and a decision committed before Wingman stopped is sent when
+    Meta delivers it again (or Check with WhatsApp reads it)."""
+    with draft_store._CHANGING:
+        session.refresh(row)
+        if row.meta_status is None or row.announced == announced(row):
+            return
+        row.announced = announced(row)
+        _event(session, row, now)
+        session.commit()
+
+
+def _event(session: Session, row: TemplateDraft, now: datetime) -> None:
+    d = row.draft or {}
+    events.emit_global(
+        session,
+        "template.status_changed",
+        {
+            "draft_id": row.id,
+            "name": d.get("name"),
+            "language": d.get("language"),
+            "meta_id": row.meta_id,
+            "status": row.meta_status,
+            "reason": row.meta_reason,
+            "category": row.meta_category or d.get("category"),
+            "recategorised": row.meta_category is not None,
+        },
+        now,
+    )
 
 
 _REVIEW_FIELDS = ("meta_status", "meta_reason", "meta_category", "decided_at")

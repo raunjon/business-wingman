@@ -583,6 +583,9 @@ class TemplateDraft(Base):
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # The knowledge version that added it to templates.yaml once approved.
     added_version: Mapped[str | None] = mapped_column(String(64))
+    # The Meta status and category last sent as `template.status_changed` ("status|category"),
+    # so a decision committed before its event was written is still sent on Meta's retry.
+    announced: Mapped[str | None] = mapped_column(String(64))
 
 
 class ApiKey(Base):
