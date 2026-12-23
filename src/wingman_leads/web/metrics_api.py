@@ -17,7 +17,7 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from wingman_leads.core import conversions, priority
+from wingman_leads.core import conversions, event_sender, priority
 from wingman_leads.core.stats import PERIODS, overview_numbers
 from wingman_leads.core.views import count_chats
 from wingman_leads.db.models import Event
@@ -211,15 +211,13 @@ def list_events(
 )
 def retry_event(request: Request, event_id: int) -> EventOut:
     with request.app.state.deps.session_factory() as session:
-        event = session.get(Event, event_id, with_for_update=True)
+        event = session.get(Event, event_id)
         if event is None:
             raise ApiError(404, "event_not_found", "No event with this id.")
-        if event.status != "dead":
-            raise ApiError(409, "not_dead", f"This event is {event.status}, not dead.")
-        event.status = "pending"
-        event.next_attempt_at = None
-        event.first_attempt_at = None
-        session.commit()
+        try:
+            event_sender.retry(session, event)
+        except ValueError:
+            raise ApiError(409, "not_dead", f"This event is {event.status}, not dead.") from None
         return _event(event)
 
 

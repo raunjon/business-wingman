@@ -43,5 +43,8 @@ new kind of bug.
   - **Events after a change:** an event written in a later commit than the change it reports
     is lost if Wingman stops in between, and a retry sees no change. Write it in the same
     commit, or keep a mark on the row of what was announced so a retry sends it.
+  - **Background passes:** a worker or sender that picks its rows up front (a batch of
+    due heads) can act on a row an API call changed since. Recheck each row just before
+    acting on it, and share a lock where the check and the action must not be split.
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).

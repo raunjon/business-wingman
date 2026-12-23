@@ -4,6 +4,7 @@ events in order."""
 
 import json
 import re
+import threading
 from datetime import datetime, time, timedelta
 from html import unescape
 
@@ -13,6 +14,7 @@ from sqlalchemy import select
 from test_conversions import choose, mark
 from world import EVENTS_SECRET, EVENTS_URL, World
 
+from wingman_leads.core import event_sender
 from wingman_leads.core.event_sender import EventSender
 from wingman_leads.db.models import Event, Lead
 
@@ -243,3 +245,57 @@ def test_the_routes_need_a_key(world):
     for url in ("/api/metrics/conversions", "/api/metrics/overview", "/api/events"):
         assert world.client.get(url).status_code == 401
     assert world.client.post("/api/events/1/retry").status_code == 401
+
+
+def kill(world, ids):
+    with world.factory() as session:
+        for event in session.scalars(select(Event).where(Event.id.in_(ids))):
+            event.status, event.last_error = "dead", "HTTP 503"
+        session.commit()
+
+
+def test_a_retry_during_a_delivery_pass_still_goes_first(world):
+    """A pass picks each lead's first waiting event up front. A dead event retried while the pass
+    posts another lead's event must still go out before its lead's later events."""
+    world.inbound("Hi", lead="y", name="Yash")  # events 1, 2
+    world.inbound("Hi", lead="x", name="Xena")  # events 3, 4
+    world.inbound("Again", lead="y", name="Yash", n=2)  # event 5
+    with world.factory() as session:
+        y = [e.id for e in session.scalars(select(Event).order_by(Event.id))][:2]
+    kill(world, y)
+    got: list[tuple[str, str]] = []
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        got.append((payload["lead"]["external_id"], payload["type"]))
+        if len(got) == 1:  # while posting x's first event, someone retries y's
+            with world.factory() as session:
+                for event in session.scalars(select(Event).where(Event.id.in_(y))):
+                    event.status, event.first_attempt_at = "pending", None
+                session.commit()
+        return httpx.Response(200)
+
+    client = httpx.Client(transport=httpx.MockTransport(receive))
+    sender = EventSender(EVENTS_URL, EVENTS_SECRET, client=client)
+    sender.deliver_due(world.factory, now=world.clock())
+    sender.deliver_due(world.factory, now=world.clock())
+
+    of_y = [t for lead, t in got if lead == "y"]
+    assert of_y == ["lead.created", "message.received", "message.received"]
+
+
+def test_a_retry_waits_for_a_send_in_progress(world):
+    world.inbound()
+    dead = kill_first(world)
+    result = {}
+
+    def call_retry():
+        result["status"] = world.client.post(f"/api/events/{dead}/retry", headers=AUTH)
+
+    with event_sender._SENDING:
+        thread = threading.Thread(target=call_retry)
+        thread.start()
+        thread.join(0.3)
+        assert thread.is_alive()  # held back while an event is being sent
+    thread.join(5)
+    assert result["status"].status_code == 200
