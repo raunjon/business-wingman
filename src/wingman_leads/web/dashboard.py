@@ -817,7 +817,7 @@ def _proposal(session: Session, lead: Lead, k: Knowledge) -> dict | None:
         return None
     template = template_sends.pick(k, row.template)
     stage = next((s for s in k.path.stages if s.id == row.stage), None) if k.path else None
-    if template is None or stage is None:
+    if template is None or stage is None or template_sends.stale(row, k):
         return None
     # Shown as it would go out now: an unchanged proposal follows the lead's offering.
     values = template_sends.fresh(session, row, lead, template, k)

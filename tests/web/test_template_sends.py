@@ -725,3 +725,54 @@ def test_an_unclear_send_never_lets_go_of_its_id(world, monkeypatch):
     assert rollbacks == []
     [api_row] = [r for r in rows(world) if r.source == "api"]
     assert api_row.status == "unclear" and "can't tell" in api_row.send_error
+
+
+def test_desk_sends_run_off_the_event_loop(world):
+    """A send waits on WhatsApp (up to its timeout): it must not hold up other requests."""
+    import asyncio
+
+    lead_id = welcomed(world)
+    loops = []
+    original = world.channel.send_template
+
+    def recording(*args):
+        try:
+            asyncio.get_running_loop()
+            loops.append("event loop")
+        except RuntimeError:
+            loops.append("thread")
+        return original(*args)
+
+    world.channel.send_template = recording
+    [row] = rows(world)
+    assert decide(world, lead_id, row.id, **WELCOME).status_code == 303
+    assert len(world.channel.templates) == 1
+    r = world.client.post(
+        f"/leads/{lead_id}/templates",
+        data={"template": "event_welcome", **{f"v:{k}": v for k, v in WELCOME.items()}},
+    )
+    assert r.status_code == 303, r.text
+    assert loops == ["thread", "thread"]
+
+
+def test_a_proposal_for_a_template_the_stage_no_longer_has_is_not_sent(world):
+    """path.yaml gave the stage another template while the proposal waited: the old one is
+    dropped, not sent (its prerequisites were checked against the new one)."""
+    welcomed(world)
+    auto(world, "welcome")
+    k = world.holder.current
+    path = k.path.model_copy(
+        update={
+            "stages": [
+                s.model_copy(update={"template": "ticket_confirmation"}) if s.id == "welcome" else s
+                for s in k.path.stages
+            ]
+        }
+    )
+    changed = k.model_copy(update={"path": path})
+    with world.factory() as session:
+        assert template_sends.send_due(session, world.core, changed, world.clock()) == 0
+    assert world.channel.templates == []
+    assert [r.status for r in rows(world)] == ["superseded"]
+    assert template_sends.stale(rows(world)[0], changed)
+    assert not template_sends.stale(rows(world)[0], k)

@@ -353,6 +353,12 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
                 session.rollback()
                 continue
             stage = next(s for s in auto if s.id == row.stage)
+            if stale(row, k):
+                # path.yaml gave the stage another template since: never send the old one
+                # (its prerequisites were checked against the new one).
+                row.status = "superseded"
+                session.commit()
+                continue
             if lead.stage != row.stage or blocked_on(session, lead, stage, k):
                 session.rollback()
                 continue
@@ -472,6 +478,14 @@ def _locked_lead_for(session: Session, row_id: int) -> Lead | None:
     if lead_id is None:
         return None
     return lock_lead(session, lead_id)
+
+
+def stale(row: TemplateSend, k: Knowledge) -> bool:
+    """A stage's proposal whose stage is gone from the path or now names another template."""
+    if row.source != "stage":
+        return False
+    stage = next((s for s in k.path.stages if s.id == row.stage), None) if k.path else None
+    return stage is None or stage.template != row.template
 
 
 def lock_lead(session: Session, lead_id: int) -> Lead | None:

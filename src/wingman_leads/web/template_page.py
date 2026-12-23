@@ -3,6 +3,7 @@ values, or dismissed; and any approved template, sent by hand. Only to leads on 
 number: a relay lead's system sends its templates. Needs a logged-in session."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
@@ -27,7 +28,14 @@ def send_page(request: Request, lead_id: int, template: str | None = None) -> Re
 @router.post("/leads/{lead_id}/templates")
 async def send_by_hand(request: Request, lead_id: int) -> Response:
     form = await request.form()
-    name = str(form.get("template", ""))
+    # The send waits on WhatsApp (up to its timeout) and the lead's lock: off the event loop,
+    # so other requests (webhooks, live updates) aren't held up.
+    return await run_in_threadpool(
+        _send_by_hand, request, lead_id, str(form.get("template", "")), _values(form)
+    )
+
+
+def _send_by_hand(request: Request, lead_id: int, name: str, given: dict[str, str]) -> Response:
     deps = request.app.state.deps
     k = deps.holder.current
     with deps.session_factory() as session:
@@ -35,7 +43,7 @@ async def send_by_hand(request: Request, lead_id: int) -> Response:
         template = template_sends.pick(k, name)
         if template is None:
             raise HTTPException(422, "No such approved template")
-        values = template_sends.clean(template, _values(form))
+        values = template_sends.clean(template, given)
         try:
             message_id = template_sends.send(
                 session, deps.core, lead, template, values, sender="owner", now=deps.clock()
@@ -68,6 +76,12 @@ async def decide_proposal(request: Request, lead_id: int, send_id: int) -> Respo
     action = str(form.get("action", ""))
     if action not in ("send", "dismiss"):
         raise HTTPException(422, "Send or dismiss")
+    return await run_in_threadpool(_decide, request, lead_id, send_id, action, _values(form))
+
+
+def _decide(
+    request: Request, lead_id: int, send_id: int, action: str, given: dict[str, str]
+) -> Response:
     deps = request.app.state.deps
     k = deps.holder.current
     now = deps.clock()
@@ -76,6 +90,10 @@ async def decide_proposal(request: Request, lead_id: int, send_id: int) -> Respo
         row = session.get(TemplateSend, send_id, populate_existing=True)
         if lead is None or row is None or row.lead_id != lead_id:
             raise HTTPException(404, "No such proposal")
+        if row.status == "pending" and template_sends.stale(row, k):
+            # path.yaml changed the stage's template since: this proposal is no longer its.
+            row.status = "superseded"
+            session.commit()
         if row.status != "pending":
             # Already sent, dismissed or replaced, maybe in another tab.
             return RedirectResponse(f"/leads/{lead_id}", status_code=303)
@@ -84,9 +102,7 @@ async def decide_proposal(request: Request, lead_id: int, send_id: int) -> Respo
             session.commit()
             return RedirectResponse(f"/leads/{lead_id}", status_code=303)
         try:
-            template_sends.decide(
-                session, deps.core, row, lead, k, _values(form), by="desk", now=now
-            )
+            template_sends.decide(session, deps.core, row, lead, k, given, by="desk", now=now)
         except (template_sends.CantSend, ChannelError):
             # The proposal keeps the values tried and why it failed; the Desk shows both.
             session.commit()
