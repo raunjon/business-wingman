@@ -38,6 +38,7 @@ from wingman_leads.core import (
     lead_facts,
     lead_offerings,
     signals,
+    spend,
     stages,
     template_sends,
 )
@@ -371,6 +372,8 @@ def _publish(
     lead = _fresh_lead(session, work.lead_id, lock=True)
     draft = _new_draft(work, outcome, failures, k, now)
     session.add(draft)
+    # Spent whatever happens to the draft next (BW-85).
+    spend.for_draft(session, draft, now)
 
     latest_inbound = session.scalar(
         select(func.max(Message.id)).where(Message.lead_id == lead.id, Message.direction == "in")

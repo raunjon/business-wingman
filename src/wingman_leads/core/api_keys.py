@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import Engine, case, delete, func, insert, or_, select, update
 from sqlalchemy.orm import Session
 
-from wingman_leads.db.models import ApiCall, ApiKey
+from wingman_leads.db.models import ApiCall, ApiKey, ClaudeCall
 
 # Every secret made here starts with this, so a leaked one is easy to recognise.
 SECRET_PREFIX = "wm_live_"
@@ -40,13 +40,26 @@ class Caller:
     name: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class UsageDay:
+    """One key's day: its API calls, and the Claude spend it caused (BW-85). `key_id` None is
+    Wingman itself, which makes no API calls."""
+
     day: date
-    key_id: int
+    key_id: int | None
     key_name: str
-    calls: int
-    errors: int
+    calls: int = 0
+    errors: int = 0
+    claude_calls: int = 0
+    # Of the Claude calls at listed models; `unpriced` counts the others.
+    cost_usd: float = 0.0
+    unpriced: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+# The name of spend no API key caused.
+WINGMAN = "Wingman itself"
 
 
 def hash_secret(secret: str) -> str:
@@ -173,19 +186,50 @@ def prune(session: Session, now: datetime) -> int:
 
 
 def usage(session: Session, start: date, end: date, key_id: int | None = None) -> list[UsageDay]:
-    """Calls and errors (status 400 and above) per key per day from `start` to `end`, both
-    included; newest day first, then by key."""
+    """Per key per day from `start` to `end`, both included: API calls and errors (status 400
+    and above), and Claude calls, cost and tokens. Spend no key caused is under Wingman itself,
+    left out when `key_id` picks one key. Newest day first, then by key (Wingman itself last)."""
+    days: dict[tuple[date, int | None], UsageDay] = {}
+    names = dict(session.execute(select(ApiKey.id, ApiKey.name)).all())
+
+    def row(day: date, kid: int | None) -> UsageDay:
+        if (day, kid) not in days:
+            days[(day, kid)] = UsageDay(day, kid, names.get(kid, WINGMAN) if kid else WINGMAN)
+        return days[(day, kid)]
+
     errors = func.sum(case((ApiCall.status >= 400, 1), else_=0))
-    query = (
-        select(ApiCall.day, ApiKey.id, ApiKey.name, func.count(), errors)
-        .join(ApiKey, ApiKey.id == ApiCall.api_key_id)
+    api = (
+        select(ApiCall.day, ApiCall.api_key_id, func.count(), errors)
         .where(ApiCall.day >= start, ApiCall.day <= end)
-        .group_by(ApiCall.day, ApiKey.id, ApiKey.name)
-        .order_by(ApiCall.day.desc(), ApiKey.id)
+        .group_by(ApiCall.day, ApiCall.api_key_id)
+    )
+    unpriced = func.sum(case((ClaudeCall.cost_usd.is_(None), 1), else_=0))
+    claude = (
+        select(
+            ClaudeCall.day,
+            ClaudeCall.api_key_id,
+            func.count(),
+            func.sum(ClaudeCall.cost_usd),
+            unpriced,
+            func.sum(ClaudeCall.input_tokens),
+            func.sum(ClaudeCall.output_tokens),
+        )
+        .where(ClaudeCall.day >= start, ClaudeCall.day <= end)
+        .group_by(ClaudeCall.day, ClaudeCall.api_key_id)
     )
     if key_id is not None:
-        query = query.where(ApiCall.api_key_id == key_id)
-    return [
-        UsageDay(day=day, key_id=kid, key_name=name, calls=int(calls), errors=int(errs or 0))
-        for day, kid, name, calls, errs in session.execute(query)
-    ]
+        api = api.where(ApiCall.api_key_id == key_id)
+        claude = claude.where(ClaudeCall.api_key_id == key_id)
+    for day, kid, calls, errs in session.execute(api):
+        item = row(day, kid)
+        item.calls, item.errors = int(calls), int(errs or 0)
+    for day, kid, count, cost, missing, read, written in session.execute(claude):
+        item = row(day, kid)
+        item.claude_calls = int(count)
+        item.cost_usd = float(cost or 0)
+        item.unpriced = int(missing or 0)
+        item.input_tokens, item.output_tokens = int(read or 0), int(written or 0)
+    return sorted(
+        days.values(),
+        key=lambda u: (-u.day.toordinal(), u.key_id is None, u.key_id or 0),
+    )

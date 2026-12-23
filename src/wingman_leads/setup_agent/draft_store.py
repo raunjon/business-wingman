@@ -14,6 +14,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wingman_leads.core import spend
 from wingman_leads.db.models import TemplateDraft
 from wingman_leads.setup_agent.drafter import DraftRun
 from wingman_leads.setup_agent.drafts import Draft, check_draft
@@ -70,7 +71,9 @@ def current(session: Session) -> list[TemplateDraft]:
     )
 
 
-def start(session: Session, run: DraftRun, now: datetime) -> TemplateDraft:
+def start(
+    session: Session, run: DraftRun, now: datetime, api_key_id: int | None = None
+) -> TemplateDraft:
     row = TemplateDraft(
         created_at=now,
         updated_at=now,
@@ -83,7 +86,8 @@ def start(session: Session, run: DraftRun, now: datetime) -> TemplateDraft:
         revision=1,
     )
     session.add(row)
-    _agent_version(row, run, None, now)
+    session.flush()
+    _agent_version(session, row, run, None, now, api_key_id)
     session.commit()
     return row
 
@@ -95,20 +99,27 @@ def regenerated(
     note: str | None,
     now: datetime,
     revision: int | None = None,
+    api_key_id: int | None = None,
 ) -> None:
-    """Keep a new agent version; raises `Stale` if the draft changed since `revision`."""
+    """Keep a new agent version; raises `Stale` if the draft changed since `revision`. Its
+    spend counts against `api_key_id` (None: Wingman itself)."""
     with _CHANGING:
         _check(session, row, revision)
         _editable(row)
-        _regenerated(session, row, run, note, now)
+        _regenerated(session, row, run, note, now, api_key_id)
 
 
 def _regenerated(
-    session: Session, row: TemplateDraft, run: DraftRun, note: str | None, now: datetime
+    session: Session,
+    row: TemplateDraft,
+    run: DraftRun,
+    note: str | None,
+    now: datetime,
+    api_key_id: int | None = None,
 ) -> None:
     row.note = note or None
     row.state = DRAFT
-    _agent_version(row, run, row.note, now)
+    _agent_version(session, row, run, row.note, now, api_key_id)
     session.commit()
 
 
@@ -197,7 +208,15 @@ def taken_by_others(existing: list[str], row: TemplateDraft) -> list[str]:
     return [n for n in existing if n != own]
 
 
-def _agent_version(row: TemplateDraft, run: DraftRun, note: str | None, now: datetime) -> None:
+def _agent_version(
+    session: Session,
+    row: TemplateDraft,
+    run: DraftRun,
+    note: str | None,
+    now: datetime,
+    api_key_id: int | None = None,
+) -> None:
+    spend.record(session, run, kind="template_draft", at=now, api_key_id=api_key_id, ref_id=row.id)
     if row.meta_id and row.draft and run.draft is not None:
         # Meta reviews a resubmitted template under the name and language it already has.
         name, language = identity(row)

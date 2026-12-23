@@ -12,7 +12,6 @@ the reason in ``error``.
 import json
 import logging
 from dataclasses import dataclass, field
-from decimal import Decimal
 from typing import Any
 
 import anthropic
@@ -97,18 +96,16 @@ class SetupRun:
 
 def list_price(run: Any) -> float | None:
     """What a run's calls cost at list price (`run` has the model and the four token counts),
-    or None for a model Wingman doesn't list. Cache reads cost 0.1x input, writes 1.25x."""
-    model = supported_model(run.model)
-    if model is None:
-        return None
-    million = Decimal(1_000_000)
-    cost = (
-        run.input_tokens * model.input_price
-        + run.output_tokens * model.output_price
-        + run.cache_read_tokens * model.input_price * Decimal("0.1")
-        + run.cache_write_tokens * model.input_price * Decimal("1.25")
-    ) / million
-    return float(cost)
+    or None for a model Wingman doesn't list."""
+    from wingman_leads.core.spend import list_price as price  # core imports setup_agent
+
+    return price(
+        run.model,
+        run.input_tokens,
+        run.output_tokens,
+        run.cache_read_tokens,
+        run.cache_write_tokens,
+    )
 
 
 def run_setup(

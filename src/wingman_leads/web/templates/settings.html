@@ -166,22 +166,23 @@
     <input id="api-key-name" name="name" maxlength="60" placeholder="ThirtyPlus operator" required>
     <button type="submit" class="button">Make a key</button>
   </form>
-  <h3>Usage, last {{ usage_days }} days</h3>
+  <h3>Usage and Claude spend, last {{ usage_days }} days</h3>
+  <p class="muted small">A draft counts against the key that passed in the message it answers; an opening line, setup run or template draft asked for through the API, against the key that asked. The rest (the dashboard, Cloud API leads) is <em>Wingman itself</em>. Costs are at Claude's list prices.</p>
   {% if api_usage %}
   <div class="table-scroll">
     <table class="categories" id="api-usage">
       <thead>
-        <tr><th scope="col">Day (UTC)</th><th scope="col">Key</th><th scope="col">Calls</th><th scope="col">Errors</th></tr>
+        <tr><th scope="col">Day (UTC)</th><th scope="col">Key</th><th scope="col">Calls</th><th scope="col">Errors</th><th scope="col">Claude calls</th><th scope="col">Claude cost</th><th scope="col">Tokens in / out</th></tr>
       </thead>
       <tbody>
         {% for u in api_usage %}
-        <tr><td>{{ u.day.strftime("%d %b") }}</td><td>{{ u.key_name }}</td><td>{{ u.calls }}</td><td>{{ u.errors }}</td></tr>
+        <tr><td>{{ u.day.strftime("%d %b") }}</td><td>{{ u.key_name }}</td><td>{{ u.calls }}</td><td>{{ u.errors }}</td><td>{{ u.claude_calls }}</td><td>{% if u.claude_calls %}${{ "%.4f" | format(u.cost_usd) }}{% if u.unpriced %} <span class="muted small">+ {{ u.unpriced }} unpriced</span>{% endif %}{% else %}–{% endif %}</td><td>{% if u.claude_calls %}{{ u.input_tokens }} / {{ u.output_tokens }}{% else %}–{% endif %}</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
   {% else %}
-  <p class="muted small">No calls yet.</p>
+  <p class="muted small">No API calls or Claude spend yet.</p>
   {% endif %}
 </section>
 

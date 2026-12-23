@@ -176,11 +176,12 @@ _HOLDING = DraftResult(
 class FakeDrafter:
     """For tests and ``DRAFTER=fake``: no API key, no network.
 
-    Returns the queued items in order (a ``str`` becomes an outcome with that error), then a
-    holding draft that needs a person. Each call's ``history`` is kept in ``calls``.
+    Returns the queued items in order (a ``str`` becomes an outcome with that error, a
+    ``DraftOutcome`` is returned as it is, e.g. with a model and tokens), then a holding draft
+    that needs a person. Each call's ``history`` is kept in ``calls``.
     """
 
-    def __init__(self, results: list[DraftResult | str]) -> None:
+    def __init__(self, results: list[DraftResult | DraftOutcome | str]) -> None:
         self._queue = list(results)
         self.calls: list[list[HistoryItem]] = []
         # The offering each call was told (BW-74), and the facts the lead still needed (BW-79).
@@ -199,6 +200,8 @@ class FakeDrafter:
         self.offerings.append(offering_id)
         self.missing.append(missing)
         item = self._queue.pop(0) if self._queue else _HOLDING
+        if isinstance(item, DraftOutcome):
+            return item
         if isinstance(item, str):
             return DraftOutcome(
                 result=None, error=item, model="fake", prompt_version=PROMPT_VERSION
