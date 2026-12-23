@@ -147,17 +147,34 @@ class Funnel:
     label: str
     conversations: int
     converted: int
+    # The offering's id; "" for leads with no offering, None for all leads.
+    offering_id: str | None = None
 
     @property
     def small(self) -> bool:
         return self.conversations < SMALL_SAMPLE
 
 
-def funnels(session: Session, k: Knowledge) -> tuple[list[Funnel], Funnel]:
+def funnels(
+    session: Session,
+    k: Knowledge,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> tuple[list[Funnel], Funnel]:
     """For the Overview: per offering, the leads it was about (on it now, or converted for it)
     and how many of them converted for it, in the knowledge's order; then all leads together.
-    Leads with no offering count in a row of their own. Every lead ever, in a few queries."""
-    lead_ids = session.scalars(select(Lead.id)).all()
+    Leads with no offering count in a row of their own. Every lead ever, in a few queries.
+
+    `since`/`until` (the API's date filter) keep only leads first seen in `[since, until)`, with
+    their conversions whenever they happened, so a row never converts more leads than it has."""
+    query = select(Lead.id)
+    if since is not None:
+        query = query.where(Lead.created_at >= since)
+    if until is not None:
+        query = query.where(Lead.created_at < until)
+    lead_ids = session.scalars(query).all()
+    kept = set(lead_ids)
     links = lead_offerings.current_many(session, lead_ids, k)
     about: dict[str, set[int]] = defaultdict(set)
     for lead_id, link in links.items():
@@ -166,13 +183,18 @@ def funnels(session: Session, k: Knowledge) -> tuple[list[Funnel], Funnel]:
     for lead_id, offering_id in session.execute(
         select(LeadConversion.lead_id, LeadConversion.offering_id)
     ):
+        if lead_id not in kept:
+            continue
         won[offering_id].add(lead_id)
         about[offering_id].add(lead_id)
     names = {o.id: o.name for o in k.offerings}
     order = [o.id for o in k.offerings] + sorted(set(about) - set(names) - {""}) + [""]
     rows = [
         Funnel(
-            names.get(oid) or ("No offering" if oid == "" else oid), len(about[oid]), len(won[oid])
+            names.get(oid) or ("No offering" if oid == "" else oid),
+            len(about[oid]),
+            len(won[oid]),
+            oid,
         )
         for oid in order
         if about.get(oid)
