@@ -6,7 +6,9 @@ chat) with `POST /api/messages/outbound`. Leads passed in this way live on the `
 Drafts waiting for a person can be listed and decided under `/api/drafts` (web/approvals.py).
 Leads are listed, the warmest first, with `GET /api/leads`; one lead is read with
 `GET /api/leads/{ref}` and `.../messages`, and its offering chosen with
-`POST /api/leads/{ref}/offering` (web/leads_api.py).
+`POST /api/leads/{ref}/offering` (web/leads_api.py). Its call brief and the template sends its
+stage proposes are under `/api/leads/{ref}/brief` and `/api/leads/{ref}/templates/proposals`
+(web/lead_actions_api.py).
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
 is passed in with `POST /api/leads/events`, and how a call went with `POST /api/leads/outcomes`.
 The OpenAPI document is at `/api/openapi.json`.
@@ -888,10 +890,8 @@ def install(app: FastAPI) -> None:
     def openapi() -> dict:
         return document
 
-    app.include_router(router)
-    app.include_router(_approvals())
-    app.include_router(_leads())
-    app.include_router(_usage())
+    for part in _routers():
+        app.include_router(part)
     app.add_exception_handler(ApiError, lambda request, exc: _error(exc))
     app.add_exception_handler(RequestValidationError, _invalid)
     app.add_exception_handler(StarletteHTTPException, _http_error)
@@ -1045,6 +1045,11 @@ async def _http_error(request: Request, exc: StarletteHTTPException) -> Response
     )
 
 
+def _routers() -> list[APIRouter]:
+    """Every router of the API: installed on the app and documented, from this one list."""
+    return [router, _approvals(), _leads(), _usage(), _lead_actions()]
+
+
 def _approvals() -> APIRouter:
     # Imported here: the approval routes use this module's errors and constants.
     from wingman_leads.web.approvals import router as approvals
@@ -1066,12 +1071,19 @@ def _usage() -> APIRouter:
     return usage
 
 
+def _lead_actions() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.lead_actions_api import router as lead_actions
+
+    return lead_actions
+
+
 def _openapi() -> dict:
     document = get_openapi(
         title="Wingman messaging API",
         version="1",
         description=__doc__,
-        routes=[*router.routes, *_approvals().routes, *_leads().routes, *_usage().routes],
+        routes=[route for part in _routers() for route in part.routes],
     )
     document.setdefault("components", {})["securitySchemes"] = {
         "apiKey": {

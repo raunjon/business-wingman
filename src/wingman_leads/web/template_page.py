@@ -85,31 +85,24 @@ def _decide(
     request: Request, lead_id: int, send_id: int, action: str, given: dict[str, str]
 ) -> Response:
     deps = request.app.state.deps
-    k = deps.holder.current
-    now = deps.clock()
     with deps.session_factory() as session:
-        lead = template_sends.lock_lead(session, lead_id)
-        row = session.get(TemplateSend, send_id, populate_existing=True)
-        if lead is None or row is None or row.lead_id != lead_id:
-            raise HTTPException(404, "No such proposal")
-        if row.status == "pending" and template_sends.stale(row, k):
-            # path.yaml changed the stage's template since: this proposal is no longer its.
-            row.status = "superseded"
-            session.commit()
-        if row.status != "pending":
-            # Already sent, dismissed or replaced, maybe in another tab.
-            return RedirectResponse(f"/leads/{lead_id}", status_code=303)
-        if action == "dismiss":
-            template_sends.dismiss(row, now)
-            session.commit()
-            return RedirectResponse(f"/leads/{lead_id}", status_code=303)
         try:
-            template_sends.decide(session, deps.core, row, lead, k, given, by="desk", now=now)
+            acted = template_sends.act_on_proposal(
+                session,
+                deps.core,
+                deps.holder.current,
+                lead_id,
+                send_id,
+                action,
+                given,
+                by="desk",
+                now=deps.clock(),
+            )
         except (template_sends.CantSend, ChannelError):
             # The proposal keeps the values tried and why it failed; the Desk shows both.
-            session.commit()
             return RedirectResponse(f"/leads/{lead_id}#stage-proposal", status_code=303)
-        session.commit()
+        if acted is None:
+            raise HTTPException(404, "No such proposal")
     return RedirectResponse(f"/leads/{lead_id}", status_code=303)
 
 
