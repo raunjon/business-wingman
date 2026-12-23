@@ -142,8 +142,10 @@ class Message(Base):
     template: Mapped[str | None] = mapped_column(String(255))
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
     # The API key that passed this message in (BW-85), so a draft answering it is spend of that
-    # key; None for messages from the Cloud API, the simulator or the dashboard.
-    api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id"))
+    # key; None for messages from the Cloud API, the simulator or the dashboard. An `api_keys`
+    # id, but with no foreign key: adding one would make SQLite rebuild `messages`, which fails
+    # while other tables point at its rows. Keys are revoked, never deleted.
+    api_key_id: Mapped[int | None]
     source: Mapped[str] = mapped_column(String(32), default="live")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     # Outbound only (None for inbound). For `failed`, the channel's error code and its own text.

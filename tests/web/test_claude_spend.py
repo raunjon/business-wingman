@@ -386,3 +386,95 @@ def test_the_settings_page_shows_spend_per_key_per_day(world):
     assert "ThirtyPlus operator" in table
     assert f"${HAIKU_COST:.4f}" in table
     assert "1000 / 200" in table
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_a_regeneration_overtaken_by_another_change_still_records_its_spend(world):
+    run = DraftRun(purpose="confirmation", model=HAIKU, effort="low", input_tokens=1000)
+    with world.factory() as session:
+        row = draft_store.start(session, run, world.clock())
+        seen = row.revision
+        # Someone edits the draft while the regeneration calls Claude.
+        row.revision += 1
+        session.commit()
+        again = DraftRun(purpose="confirmation", model=HAIKU, effort="low", output_tokens=200)
+        with pytest.raises(draft_store.Stale):
+            draft_store.regenerated(session, row, again, "shorter", world.clock(), seen)
+
+    assert [(c.kind, c.ref_id, c.output_tokens) for c in spent(world)] == [
+        ("template_draft", row.id, 0),
+        ("template_draft", row.id, 200),
+    ]
+
+
+def usage_of(model: str, read: int, written: int) -> dict:
+    return {
+        "model": model,
+        "input_tokens": read,
+        "output_tokens": written,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+    }
+
+
+def test_each_response_of_a_setup_run_is_one_call(world):
+    key_id, _ = make_key(world, "operator")
+    run = setup_run(
+        input_tokens=3000,
+        output_tokens=300,
+        calls=[usage_of(HAIKU, 1000, 100), usage_of(HAIKU, 2000, 200)],
+    )
+
+    with world.factory() as session:
+        row = save_run(session, run, now=world.clock(), api_key_id=key_id)
+
+    calls = spent(world)
+    assert [(c.ref_id, c.api_key_id, c.input_tokens) for c in calls] == [
+        (row.id, key_id, 1000),
+        (row.id, key_id, 2000),
+    ]
+    assert sum(c.cost_usd for c in calls) == pytest.approx(row.cost_usd)
+
+
+def test_each_drafting_attempt_is_one_call_on_the_model_that_answered(world):
+    receive(world, "simulator")
+    retried = outcome(
+        input_tokens=1500,
+        output_tokens=300,
+        calls=[usage_of("claude-sonnet-5-5", 500, 100), usage_of(HAIKU, 1000, 200)],
+    )
+
+    [draft_id] = world.draft(retried)
+
+    calls = spent(world)
+    assert [(c.ref_id, c.model, c.input_tokens) for c in calls] == [
+        (draft_id, "claude-sonnet-5-5", 500),
+        (draft_id, HAIKU, 1000),
+    ]
+    _, secret = make_key(world, "reader")
+    body = world.client.get("/api/usage", headers={"Authorization": f"Bearer {secret}"}).json()
+    assert body["claude_calls"] == 2
+
+
+def test_the_drafters_and_the_setup_agents_usage_is_kept_per_response():
+    from wingman_leads.assistant.drafter import _add_usage as add_draft_usage
+    from wingman_leads.setup_agent.agent import _add_usage as add_run_usage
+
+    def answer(model, read, written):
+        usage = SimpleNamespace(
+            input_tokens=read,
+            output_tokens=written,
+            cache_read_input_tokens=None,
+            cache_creation_input_tokens=0,
+        )
+        return SimpleNamespace(model=model, usage=usage)
+
+    draft = DraftOutcome(result=None, error=None, model=HAIKU, prompt_version=PROMPT_VERSION)
+    run = setup_run(input_tokens=0, output_tokens=0)
+    for target, add in ((draft, add_draft_usage), (run, add_run_usage)):
+        add(target, answer(HAIKU, 10, 1))
+        add(target, answer(None, 20, 2))
+        assert target.calls == [usage_of(HAIKU, 10, 1), usage_of(HAIKU, 20, 2)]
+        assert (target.input_tokens, target.output_tokens) == (30, 3)

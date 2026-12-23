@@ -87,7 +87,10 @@ def start(
     )
     session.add(row)
     session.flush()
-    _agent_version(session, row, run, None, now, api_key_id)
+    spend.record_run(
+        session, run, kind="template_draft", at=now, api_key_id=api_key_id, ref_id=row.id
+    )
+    _agent_version(row, run, None, now)
     session.commit()
     return row
 
@@ -103,23 +106,23 @@ def regenerated(
 ) -> None:
     """Keep a new agent version; raises `Stale` if the draft changed since `revision`. Its
     spend counts against `api_key_id` (None: Wingman itself)."""
+    # The call is made and paid for whether or not its version can still be kept.
+    spend.record_run(
+        session, run, kind="template_draft", at=now, api_key_id=api_key_id, ref_id=row.id
+    )
+    session.commit()
     with _CHANGING:
         _check(session, row, revision)
         _editable(row)
-        _regenerated(session, row, run, note, now, api_key_id)
+        _regenerated(session, row, run, note, now)
 
 
 def _regenerated(
-    session: Session,
-    row: TemplateDraft,
-    run: DraftRun,
-    note: str | None,
-    now: datetime,
-    api_key_id: int | None = None,
+    session: Session, row: TemplateDraft, run: DraftRun, note: str | None, now: datetime
 ) -> None:
     row.note = note or None
     row.state = DRAFT
-    _agent_version(session, row, run, row.note, now, api_key_id)
+    _agent_version(row, run, row.note, now)
     session.commit()
 
 
@@ -208,15 +211,7 @@ def taken_by_others(existing: list[str], row: TemplateDraft) -> list[str]:
     return [n for n in existing if n != own]
 
 
-def _agent_version(
-    session: Session,
-    row: TemplateDraft,
-    run: DraftRun,
-    note: str | None,
-    now: datetime,
-    api_key_id: int | None = None,
-) -> None:
-    spend.record(session, run, kind="template_draft", at=now, api_key_id=api_key_id, ref_id=row.id)
+def _agent_version(row: TemplateDraft, run: DraftRun, note: str | None, now: datetime) -> None:
     if row.meta_id and row.draft and run.draft is not None:
         # Meta reviews a resubmitted template under the name and language it already has.
         name, language = identity(row)

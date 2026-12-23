@@ -87,6 +87,8 @@ class SetupRun:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Each Claude response's usage (`core.spend.response_usage`), for the spend ledger.
+    calls: list[dict] = field(default_factory=list)
 
     @property
     def cost_usd(self) -> float | None:
@@ -246,8 +248,12 @@ def _request(
 
 
 def _add_usage(run: Any, response: Any) -> None:
-    """Every call is billed, so every call's tokens are counted."""
+    """Every call is billed, so every call's tokens are counted, and kept per response so its
+    spend is recorded call by call (BW-85)."""
+    from wingman_leads.core.spend import response_usage  # core imports setup_agent
+
     usage = response.usage
+    run.calls.append(response_usage(response, run.model))
     run.input_tokens += usage.input_tokens or 0
     run.output_tokens += usage.output_tokens or 0
     run.cache_read_tokens += getattr(usage, "cache_read_input_tokens", None) or 0

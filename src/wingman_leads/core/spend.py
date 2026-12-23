@@ -14,6 +14,7 @@ not recorded: it cost nothing.
 
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
@@ -82,8 +83,41 @@ def record(
     return call
 
 
-def for_draft(session: Session, draft: Draft, at: datetime) -> ClaudeCall | None:
-    """Price the draft's call and record it against the key that passed in the message it
+def response_usage(response: Any, model: str) -> dict[str, Any]:
+    """One response's usage, for a run's `calls`: the model that answered (a fallback may have
+    taken over from `model`) and its four token counts."""
+    usage = response.usage
+    return {
+        "model": getattr(response, "model", None) or model,
+        "input_tokens": usage.input_tokens or 0,
+        "output_tokens": usage.output_tokens or 0,
+        "cache_read_tokens": getattr(usage, "cache_read_input_tokens", None) or 0,
+        "cache_write_tokens": getattr(usage, "cache_creation_input_tokens", None) or 0,
+    }
+
+
+def record_run(
+    session: Session,
+    run: Any,
+    *,
+    kind: str,
+    at: datetime,
+    api_key_id: int | None = None,
+    ref_id: int | None = None,
+) -> list[ClaudeCall]:
+    """One row per Claude response the run got (`run.calls`: a setup run's tool turns, a
+    draft's retries), so the call count is the real number of calls. A run that kept no
+    per-response usage is recorded from its totals, as one call. Not committed."""
+    parts = [SimpleNamespace(**c) for c in getattr(run, "calls", None) or []] or [run]
+    recorded = (
+        record(session, part, kind=kind, at=at, api_key_id=api_key_id, ref_id=ref_id)
+        for part in parts
+    )
+    return [call for call in recorded if call is not None]
+
+
+def for_draft(session: Session, draft: Draft, outcome: Any, at: datetime) -> list[ClaudeCall]:
+    """Price the draft's calls and record them against the key that passed in the message it
     answers. Flushes, for the draft's id."""
     draft.cost_usd = list_price(
         draft.model,
@@ -96,4 +130,6 @@ def for_draft(session: Session, draft: Draft, at: datetime) -> ClaudeCall | None
     key = session.scalar(
         select(Message.api_key_id).where(Message.id == draft.covers_up_to_message_id)
     )
-    return record(session, draft, kind="draft", at=at, api_key_id=key, ref_id=draft.id)
+    if outcome is None:  # a message that isn't text: no call
+        return []
+    return record_run(session, outcome, kind="draft", at=at, api_key_id=key, ref_id=draft.id)

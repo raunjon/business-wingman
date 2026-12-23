@@ -174,3 +174,39 @@ def test_old_drafts_and_setup_runs_are_priced_after_the_spend_upgrade(tmp_path):
     assert calls[0].cost_usd == pytest.approx(costs[1])
     assert calls[1].cost_usd is None
     assert calls[2].cost_usd == pytest.approx(4 * 1000 / 1_000_000)
+
+
+def test_the_spend_upgrade_keeps_rows_that_point_at_messages(tmp_path):
+    """0025 must not rebuild `messages` (SQLite refuses to drop it while a signal, conversion or
+    template send points at one of its rows, with foreign keys on)."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0024")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO leads (id, channel, external_id, source, created_at)"
+                " VALUES (1, 'simulator', 'a', 'live', '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO messages (id, lead_id, channel, direction, kind, body, sender,"
+                " source, created_at) VALUES"
+                " (1, 1, 'simulator', 'in', 'text', 'Hi', 'lead', 'live', '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO lead_signals (id, lead_id, type, strength, quote, message_id,"
+                " created_at) VALUES (1, 1, 'interested', 'clear', 'Hi', 1, '2026-12-20')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM lead_signals")).scalar() == 1
+        assert conn.execute(text("SELECT api_key_id FROM messages")).scalar() is None
+    engine.dispose()

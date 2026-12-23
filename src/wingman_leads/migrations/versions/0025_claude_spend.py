@@ -68,13 +68,10 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_claude_calls_api_key_id"), "claude_calls", ["api_key_id"])
     op.create_index(op.f("ix_claude_calls_day"), "claude_calls", ["day"])
-    with op.batch_alter_table("messages") as batch:
-        batch.add_column(sa.Column("api_key_id", sa.Integer(), nullable=True))
-        batch.create_foreign_key(
-            op.f("fk_messages_api_key_id_api_keys"), "api_keys", ["api_key_id"], ["id"]
-        )
-    with op.batch_alter_table("drafts") as batch:
-        batch.add_column(sa.Column("cost_usd", sa.Float(), nullable=True))
+    # A plain column, no foreign key: SQLite adds it in place, where a constraint would rebuild
+    # `messages` and fail while signals, conversions or template sends point at its rows.
+    op.add_column("messages", sa.Column("api_key_id", sa.Integer(), nullable=True))
+    op.add_column("drafts", sa.Column("cost_usd", sa.Float(), nullable=True))
     _backfill()
 
 
@@ -131,7 +128,6 @@ def downgrade() -> None:
     with op.batch_alter_table("drafts") as batch:
         batch.drop_column("cost_usd")
     with op.batch_alter_table("messages") as batch:
-        batch.drop_constraint(op.f("fk_messages_api_key_id_api_keys"), type_="foreignkey")
         batch.drop_column("api_key_id")
     op.drop_index(op.f("ix_claude_calls_day"), table_name="claude_calls")
     op.drop_index(op.f("ix_claude_calls_api_key_id"), table_name="claude_calls")

@@ -373,7 +373,7 @@ def _publish(
     draft = _new_draft(work, outcome, failures, k, now)
     session.add(draft)
     # Spent whatever happens to the draft next (BW-85).
-    spend.for_draft(session, draft, now)
+    spend.for_draft(session, draft, outcome, now)
 
     latest_inbound = session.scalar(
         select(func.max(Message.id)).where(Message.lead_id == lead.id, Message.direction == "in")

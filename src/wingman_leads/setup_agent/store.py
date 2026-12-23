@@ -36,7 +36,7 @@ def save_run(
     )
     session.add(row)
     session.flush()
-    spend.record(session, run, kind="setup", at=now, api_key_id=api_key_id, ref_id=row.id)
+    spend.record_run(session, run, kind="setup", at=now, api_key_id=api_key_id, ref_id=row.id)
     session.commit()
     return row
 
