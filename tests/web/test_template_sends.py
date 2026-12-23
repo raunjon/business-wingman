@@ -776,3 +776,37 @@ def test_a_proposal_for_a_template_the_stage_no_longer_has_is_not_sent(world):
     assert [r.status for r in rows(world)] == ["superseded"]
     assert template_sends.stale(rows(world)[0], changed)
     assert not template_sends.stale(rows(world)[0], k)
+
+
+@pytest.mark.parametrize("how", ["api", "desk"])
+def test_sending_a_stage_template_by_hand_retires_its_proposal(world, how):
+    """Sent through the API or by hand: the stage's waiting proposal for the same template is
+    done with, so the automatic pass can't send it again."""
+    lead_id = welcomed(world)
+    auto(world, "welcome")
+    if how == "api":
+        r = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
+    else:
+        r = world.client.post(
+            f"/leads/{lead_id}/templates",
+            data={"template": "event_welcome", **{f"v:{k}": v for k, v in WELCOME.items()}},
+        )
+    assert r.status_code in (200, 303), r.text
+    assert [r.status for r in rows(world) if r.source == "stage"] == ["superseded"]
+    world.worker_pass()
+    assert len(world.channel.templates) == 1
+
+
+def test_a_live_update_keeps_the_owner_s_edited_proposal_values(world):
+    """The stage section is redrawn by live updates; the page script puts the owner's edited
+    values into the new form when it is the same proposal (checked in a browser too)."""
+    import re
+
+    script = world.client.get("/static/desk.js").text
+    body = re.search(r"function keepEditedProposal\(detail\) \{(.*?)\n  \}\n", script, re.S)
+    assert body, "keepEditedProposal is missing"
+    code = body.group(1)
+    assert 'getElementById("stage-proposal")' in code
+    assert "input.value !== input.defaultValue" in code
+    assert 'incoming.getAttribute("action") !== mine.getAttribute("action")' in code
+    assert "keepEditedProposal(event.detail);" in script

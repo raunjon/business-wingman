@@ -311,6 +311,21 @@ def decide(
         row.status = "sent" if chosen == row.proposed else "sent_edited"
 
 
+def retire(session: Session, lead_id: int, template: str, now: datetime) -> None:
+    """The template was just sent to the lead by hand or through the API: a stage proposal
+    waiting to send it is done with (else the automatic pass could send it again)."""
+    for row in session.scalars(
+        select(TemplateSend).where(
+            TemplateSend.lead_id == lead_id,
+            TemplateSend.status == "pending",
+            TemplateSend.source == "stage",
+            TemplateSend.template == template,
+        )
+    ):
+        row.status = "superseded"
+        row.decided_at = now
+
+
 def dismiss(row: TemplateSend, now: datetime) -> None:
     row.status = "dismissed"
     row.decided_at = now

@@ -157,11 +157,36 @@
     detail.serverResponse = answer.innerHTML;
   }
 
-  // Before a live update lands: keep a box the owner is typing in, and remember whether they
-  // were reading the newest message.
+  // A stage's proposal (BW-81) the owner is editing: a live update redraws the stage section
+  // (a delivery tick, a new message), so their values go into the new form when it is the same
+  // proposal. A different proposal (or none) means theirs is gone: nothing to keep.
+  function keepEditedProposal(detail) {
+    var mine = document.getElementById("stage-proposal");
+    if (!mine) return;
+    var edited = Array.prototype.filter.call(
+      mine.querySelectorAll('input[name^="v:"]'),
+      function (input) { return input.value !== input.defaultValue; }
+    );
+    if (!edited.length) return;
+    var answer = document.createElement("template");
+    answer.innerHTML = detail.serverResponse;
+    var incoming = answer.content.getElementById("stage-proposal");
+    if (!incoming || incoming.getAttribute("action") !== mine.getAttribute("action")) return;
+    edited.forEach(function (input) {
+      var twin = incoming.querySelector('input[name="' + CSS.escape(input.name) + '"]');
+      if (twin) twin.setAttribute("value", input.value);
+    });
+    var values = incoming.querySelector("details.proposal-values");
+    if (values) values.setAttribute("open", "");
+    detail.serverResponse = answer.innerHTML;
+  }
+
+  // Before a live update lands: keep a box the owner is typing in (and a proposal they are
+  // editing), and remember whether they were reading the newest message.
   document.addEventListener("htmx:beforeSwap", function (event) {
     if (!event.detail.target || event.detail.target.id !== "live") return;
     keepTypedBox(event.detail);
+    keepEditedProposal(event.detail);
     if (document.getElementById("thread")) wasAtBottom = atBottom();
   });
 

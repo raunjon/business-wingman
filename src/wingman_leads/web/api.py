@@ -726,6 +726,7 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
             raise ApiError(502, "send_failed", str(error)) from None
         row.status = "sent"
         row.message_id = message_id
+        template_sends.retire(session, lead.id, template.name, now)
         session.commit()
         result = TemplateSent(
             lead_id=lead.id, send_id=row.id, message_id=message_id, duplicate=False

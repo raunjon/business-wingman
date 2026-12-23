@@ -45,9 +45,11 @@ def _send_by_hand(request: Request, lead_id: int, name: str, given: dict[str, st
             raise HTTPException(422, "No such approved template")
         values = template_sends.clean(template, given)
         try:
+            lead = template_sends.lock_lead(session, lead_id)
             message_id = template_sends.send(
                 session, deps.core, lead, template, values, sender="owner", now=deps.clock()
             )
+            template_sends.retire(session, lead.id, template.name, deps.clock())
             session.add(
                 TemplateSend(
                     lead_id=lead.id,
