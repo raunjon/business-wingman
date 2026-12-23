@@ -1,0 +1,38 @@
+# Wingman
+
+## Epic facts
+
+Read by the `running-an-epic` skill. Keep it current: add a line to **Extra checks** whenever a review finds a
+new kind of bug.
+
+- **Repo / base:** `raunjon/business-wingman`, PRs into `master` (there is no `develop`). Merge commits
+  (`gh pr merge <n> --merge --match-head-commit <sha>`).
+- **Jira:** site thirtyplus.atlassian.net, project BW, cloudId `c6a796dc-db97-4a03-ac19-dd59d3104970`;
+  transitions 21 To Do, 31 In Progress, 41 Testing, 51 Done. Designs and plans live in `docs/superpowers/`.
+- **Verify:** `uv run ruff format src tests scripts`; `uv run ruff check src tests scripts` (100-character
+  lines); `uv run pytest -q` (about 2–3 minutes).
+- **Review:** Codex, by commenting `@codex review` on the PR.
+- **Merge:** Claude merges when Codex's review of the head commit has no findings and CI is green, then moves on
+  to the next ticket.
+- **Standing rules:**
+  - Real outward actions (a template sent to a real number, even Meta's test number on staging) are the owner's;
+    never do them.
+  - Port 8000 is the owner's own running app: don't stop or reuse it. Browser checks use another port and a
+    scratch database, never `./data/wingman.db`.
+  - Migrations are hand-written alembic files in `src/wingman_leads/migrations/versions/`, numbered in order.
+- **Extra checks:**
+  - **SQLite locks:** SQLite ignores `SELECT ... FOR UPDATE`. Take the lead lock with
+    `template_sends.lock_lead` (a no-op write first), and check it with a test that uses two threads.
+  - **Outbound sends:** reserve the `template_sends` row (and its external id) and flush before calling the
+    channel. On an unknown outcome, keep the row; roll back only on a sure failure.
+  - **Every send path:** the Desk, `POST /api/...` and the worker's automatic sends must create and close the same
+    rows (template sends, proposals, drafts).
+  - **Async routes:** Desk routes that touch the database or a channel are plain `def`, or call
+    `run_in_threadpool`.
+  - **Live updates:** a new kind of record must change `core/live.py`'s `Cursor`, so `/live` redraws open pages.
+    `desk.js` must keep what the owner is typing (`keepTypedBox`, `keepEditedProposal`).
+  - **Offering and knowledge changes:** judge things against the lead's offering and the knowledge at the time
+    they happen. A change of offering (`core/lead_offerings.py`) settles what was pending first.
+  - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
+  - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
+    `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).
