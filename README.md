@@ -160,6 +160,12 @@ When a lead reaches an assistant stage with a template (EventCo's Welcome or Pay
 
 Like a category, each stage's template can be switched to automatic on the Settings page (Stage templates), which marks it ready once you've sent enough of its proposals unchanged. A stage that asks for money (its template carries the payment link) never sends by itself before the lead has seen its other required facts: the proposal waits, with a note saying what the lead hasn't seen yet. You can still send it yourself.
 
+#### Conversions
+
+A lead converts when `path.yaml`'s `confirmation_template` (EventCo's `ticket_confirmation`) is sent to it: by Wingman, or by your own system when it reports the message with `POST /api/messages/outbound` and its `template`. It counts once per lead and offering, for the offering the lead is on when the confirmation goes out: a second ticket for the same event changes nothing, and a lead you move to the next event converts again when its next confirmation is sent. For a confirmation sent some other way, **Mark converted** on the Desk's Stage section, or `POST /api/leads/conversions` (`lead_id`, or your `external_lead_id`), records it the same way; marking a lead that already converted for its offering changes nothing. The Stage section shows **Converted** with how and when. Each conversion sends a `lead.converted` event.
+
+The Overview's **Conversions** section counts, per offering, the leads it was about and how many converted, then all leads together, flagged as a small sample under 20 leads.
+
 ### Which offering a lead is about
 
 Every lead is about one offering, so its drafts are written for that event or product. Wingman picks it in this order:
@@ -341,6 +347,7 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
 | `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text`, `decided_by` (`desk`, `auto`, the name given through the approval API, or null when an event closed it) |
 | `lead.stage_changed` | The lead entered a stage of `path.yaml` | `stage`: `id`, `reason`, `entered_at`; `previous`: `id` (null for its first stage) |
+| `lead.converted` | The lead converted: the confirmation template was sent, or it was marked converted | `conversion`: `offering_id`, `how` (`sent`, `reported`, `desk` or `api`), `message_id`, `converted_at` |
 | `lead.interest_changed` | How interested the lead looks changes (warm, cool, cold) | `interest`: `level`, `reasons`, `rules_version`, `at`; `previous`: `level`, `reasons` (null the first time) |
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
 

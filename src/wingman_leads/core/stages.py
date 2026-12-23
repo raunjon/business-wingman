@@ -133,6 +133,10 @@ def advance(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[L
         from wingman_leads.core import template_sends
 
         template_sends.propose(session, lead, moves[-1].stage, k, now)
+    # The confirmation template converts the lead (BW-82): looked for with every message.
+    from wingman_leads.core import conversions
+
+    conversions.detect(session, lead, k, now)
     return moves
 
 

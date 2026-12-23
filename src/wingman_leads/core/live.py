@@ -19,6 +19,7 @@ from wingman_leads.db.base import UTCDateTime
 from wingman_leads.db.models import (
     Draft,
     Lead,
+    LeadConversion,
     LeadEvent,
     LeadOffering,
     LeadOutcome,
@@ -57,8 +58,9 @@ class Cursor:
     offerings: int = 0
     # Sum of every lead's interest revision (BW-76): grows when a level or its reasons change.
     interest: int = 0
-    # The newest stage move plus the newest lead event and outcome (BW-78, BW-80): grows when a
-    # payment, a cancellation or a signal moves a lead, or an event or outcome is recorded.
+    # The newest stage move plus the newest lead event, outcome and conversion (BW-78, BW-80,
+    # BW-82): grows when a payment, a cancellation or a signal moves a lead, or an event,
+    # outcome or conversion is recorded.
     path: int = 0
     # Sum of every template send's revision (BW-81): grows when a proposal is made, sent,
     # dismissed or superseded, or a send fails, which moves no message or stage.
@@ -96,10 +98,23 @@ def cursor(session: Session) -> Cursor:
             select(func.max(LeadStage.id)).scalar_subquery(),
             select(func.max(LeadEvent.id)).scalar_subquery(),
             select(func.max(LeadOutcome.id)).scalar_subquery(),
+            select(func.max(LeadConversion.id)).scalar_subquery(),
             select(func.sum(TemplateSend.revision)).scalar_subquery(),
         )
     ).one()
-    *numbers, handled, setup, drafts, offerings, interest, stage, event, outcome, sends = row
+    (
+        *numbers,
+        handled,
+        setup,
+        drafts,
+        offerings,
+        interest,
+        stage,
+        event,
+        outcome,
+        converted,
+        sends,
+    ) = row
     return Cursor(
         *(int(n or 0) for n in numbers),
         _micros(handled),
@@ -107,7 +122,7 @@ def cursor(session: Session) -> Cursor:
         int(drafts or 0),
         int(offerings or 0),
         int(interest or 0),
-        int(stage or 0) + int(event or 0) + int(outcome or 0),
+        int(stage or 0) + int(event or 0) + int(outcome or 0) + int(converted or 0),
         int(sends or 0),
     )
 

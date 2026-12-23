@@ -16,6 +16,7 @@ What becomes an event:
 - a change in how interested a lead looks (core/interest.py) → `lead.interest_changed`;
 - how a step a person does went (core/outcomes.py) → `lead.outcome_recorded`;
 - a lead entering a stage of the path (core/stages.py) → `lead.stage_changed`;
+- a lead converting (core/conversions.py) → `lead.converted`;
 - a delivery status that moves forward → `message.status_changed` (written by
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
 
@@ -38,6 +39,7 @@ from wingman_leads.db.models import (
     Draft,
     Event,
     Lead,
+    LeadConversion,
     LeadInterest,
     LeadOutcome,
     LeadSignal,
@@ -65,7 +67,9 @@ _RANK = {
     # An outcome before the stage it moves the lead to.
     LeadOutcome: 4,
     LeadStage: 5,
-    Draft: 6,
+    # A conversion after the stage the confirmation moved the lead to.
+    LeadConversion: 6,
+    Draft: 7,
 }
 
 
@@ -162,6 +166,8 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
         return _event("lead.stage_changed", lead, _stage(obj), obj.created_at)
     if isinstance(obj, LeadOutcome):
         return _event("lead.outcome_recorded", lead, _outcome(obj), obj.created_at)
+    if isinstance(obj, LeadConversion):
+        return _event("lead.converted", lead, _conversion(obj), obj.converted_at)
     status = obj.status
     if before == "new":
         if status == "pending":
@@ -218,6 +224,17 @@ def _outcome(row: LeadOutcome) -> dict[str, Any]:
             "source": row.source,
             "external_id": row.external_id,
             "recorded_at": _iso(row.created_at),
+        }
+    }
+
+
+def _conversion(row: LeadConversion) -> dict[str, Any]:
+    return {
+        "conversion": {
+            "offering_id": row.offering_id or None,
+            "how": row.how,
+            "message_id": row.message_id,
+            "converted_at": _iso(row.converted_at),
         }
     }
 

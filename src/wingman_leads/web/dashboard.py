@@ -24,7 +24,15 @@ from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.checks.run import FactMark, check_reply, mark_facts
-from wingman_leads.core import actions, lead_facts, lead_offerings, signals, stages, template_sends
+from wingman_leads.core import (
+    actions,
+    conversions,
+    lead_facts,
+    lead_offerings,
+    signals,
+    stages,
+    template_sends,
+)
 from wingman_leads.core.categories import OTHER_LABEL
 from wingman_leads.core.live import Cursor, cursor, delivered, mark_seen, messages_after
 from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClosed
@@ -259,6 +267,7 @@ def _reply_parts(
         "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
         "stage": _stage(session, view.lead, k),
         "can_send_template": _can_send_template(view.lead, k),
+        "conversion": _conversion(session, view.lead, k, now),
     }
 
 
@@ -475,6 +484,7 @@ def _live_chat(
     if path_changed:
         out["stage"] = _stage(session, lead, k)
         out["can_send_template"] = _can_send_template(lead, k)
+        out["conversion"] = _conversion(session, lead, k, now)
         out["events"] = _lead_events(session, lead.id, now, zone)
     return {
         "lead": out,
@@ -803,6 +813,20 @@ def _stage(session: Session, lead: Lead, k: Knowledge) -> dict | None:
         "record": stages.DESK_EVENTS,
         "facts": _facts(facts),
         "proposal": _proposal(session, lead, k),
+    }
+
+
+def _conversion(session: Session, lead: Lead, k: Knowledge, now: datetime) -> dict | None:
+    """Whether the lead converted for the offering it is on now (BW-82), with how and when."""
+    row = conversions.current(session, lead, k)
+    if row is None:
+        return None
+    zone = k.settings.zone
+    return {
+        "how": conversions.label(row),
+        "when": f"{day_label(row.converted_at, now, zone)}, "
+        f"{row.converted_at.astimezone(zone):%H:%M}",
+        "iso": row.converted_at.isoformat(),
     }
 
 

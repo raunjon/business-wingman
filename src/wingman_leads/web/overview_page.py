@@ -1,7 +1,8 @@
 """The Overview page: in ten seconds, what needs the owner and what has been happening.
 
 Counts of open chats (each opening the Leads page filtered to match), the most urgent
-high-priority chats, the newest chats and open chats by category. Refreshes itself every 30 s
+high-priority chats, the newest chats, open chats by category, and conversations → converted
+per offering (BW-82). Refreshes itself every 30 s
 while open. Loads in a fixed number of queries, however many leads. Needs a logged-in session.
 """
 
@@ -11,7 +12,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
-from wingman_leads.core import priority
+from wingman_leads.core import conversions, priority
 from wingman_leads.core.categories import tag
 from wingman_leads.core.priority import chat_priority, duration
 from wingman_leads.core.stats import PERIODS, Numbers, overview_numbers
@@ -81,6 +82,7 @@ def overview(request: Request) -> Response:
                 }
             )
         numbers = overview_numbers(session, now=now, zone=k.settings.zone)
+        funnels, all_leads = conversions.funnels(session, k)
     high_total = tiles[3]["count"]
     context = {
         "tiles": tiles,
@@ -91,6 +93,8 @@ def overview(request: Request) -> Response:
         "categories": categories,
         "periods": [("today", "Today"), ("week", "Last 7 days")],
         "numbers": _number_rows(numbers),
+        "funnels": funnels,
+        "all_leads": all_leads,
         "updated": now.astimezone(k.settings.zone).strftime("%H:%M"),
     }
     return request.app.state.templates.TemplateResponse(request, "overview.html", context)

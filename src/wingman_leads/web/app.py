@@ -50,6 +50,7 @@ from wingman_leads.web import (
     api,
     auth,
     brief_page,
+    conversion_page,
     dashboard,
     events,
     knowledge_page,
@@ -259,6 +260,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(leads_page.router)
     app.include_router(brief_page.router)
     app.include_router(template_page.router)
+    app.include_router(conversion_page.router)
     app.include_router(overview_page.router)
     app.include_router(settings_page.router)
     app.include_router(knowledge_page.router)
