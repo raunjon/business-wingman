@@ -1,0 +1,8 @@
+{# Converted (BW-82): shown once the lead converted for its offering, else Mark converted for a confirmation sent some other way. #}
+{% if lead.conversion %}
+<p class="small lead-converted"><strong>Converted</strong> <span class="muted">· {{ lead.conversion.how }} · <time datetime="{{ lead.conversion.iso }}">{{ lead.conversion.when }}</time></span></p>
+{% else %}
+<form method="post" action="/leads/{{ lead.lead_id }}/conversions" class="inline lead-mark-converted">
+  <button type="submit" class="button button-quiet button-small">Mark converted</button>
+</form>
+{% endif %}

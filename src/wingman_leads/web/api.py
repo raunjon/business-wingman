@@ -39,6 +39,7 @@ from pydantic import (
     StringConstraints,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -46,7 +47,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
-from wingman_leads.core import lead_offerings, outcomes, template_sends
+from wingman_leads.core import conversions, lead_offerings, outcomes, template_sends
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message, TemplateSend
@@ -735,6 +736,80 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
     return result
 
 
+class ConversionIn(BaseModel):
+    """A lead converted on a confirmation sent some other way (not through Wingman, and not
+    reported with `POST /api/messages/outbound`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lead_id: int | None = Field(
+        None, description="Wingman's lead id, as `GET /api/leads` gives it. Or:"
+    )
+    external_lead_id: ExternalId | None = Field(
+        None,
+        description="The lead's id in your system, for a lead that writes through it: the same "
+        "id used for its messages. Give this or `lead_id`, not both.",
+    )
+
+    @model_validator(mode="after")
+    def _one_lead(self) -> "ConversionIn":
+        if (self.lead_id is None) == (self.external_lead_id is None):
+            raise ValueError("give either lead_id or external_lead_id")
+        return self
+
+
+class ConversionStored(BaseModel):
+    lead_id: int = Field(description="Wingman's id for the lead.")
+    conversion_id: int = Field(description="Wingman's id for the conversion.")
+    offering_id: str | None = Field(
+        description="The offering it converted for: the lead's offering now (null without one)."
+    )
+    duplicate: bool = Field(
+        description="True when the lead had already converted for this offering (marked, or its "
+        "confirmation template was sent): nothing changed."
+    )
+
+
+@router.post(
+    "/leads/conversions",
+    response_model=ConversionStored,
+    responses={
+        **_ERRORS,
+        404: {"model": ErrorBody, "description": "`lead_not_found`."},
+    },
+    summary="Mark a lead converted",
+    description="For a confirmation sent some other way: marks the lead converted for its "
+    "offering, as Mark converted on the Desk does, and sends `lead.converted`. A lead converts "
+    "by itself when path.yaml's confirmation template is sent through Wingman or reported with "
+    "`POST /api/messages/outbound`. Once per lead and offering: marking it again changes nothing "
+    "and answers `duplicate: true`.",
+)
+def mark_converted(body: ConversionIn, request: Request) -> ConversionStored:
+    deps = request.app.state.deps
+    k = deps.holder.current
+    with deps.session_factory() as session:
+        lead_id = body.lead_id
+        if lead_id is None:
+            lead_id = session.scalar(
+                select(Lead.id).where(
+                    Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
+                )
+            )
+        lead = template_sends.lock_lead(session, lead_id) if lead_id is not None else None
+        if lead is None:
+            raise ApiError(404, "lead_not_found", "Wingman has no such lead.")
+        row, duplicate = conversions.mark(session, lead, k, "api", deps.clock())
+        session.commit()
+        result = ConversionStored(
+            lead_id=lead.id,
+            conversion_id=row.id,
+            offering_id=row.offering_id or None,
+            duplicate=duplicate,
+        )
+    log.info("API: lead marked converted (duplicate: %s)", duplicate)
+    return result
+
+
 def _stored_send(session: Session, external_id: str) -> TemplateSend | None:
     return session.scalar(select(TemplateSend).where(TemplateSend.external_id == external_id))
 
@@ -984,6 +1059,14 @@ _EVENT_TYPES = {
         "or no_answer), `reason`, `stage` (the lead's stage then), `source` (desk or api), "
         "`external_id` and `recorded_at`. Converted moves the lead on (a `lead.stage_changed` "
         "follows when path.yaml has a stage for it); not_interested closes it as lost."
+    ),
+    "lead.converted": (
+        "The lead converted: path.yaml's confirmation template was sent to it (by Wingman, or "
+        "reported by your system with `POST /api/messages/outbound`), or it was marked converted "
+        "on the Desk or with `POST /api/leads/conversions`. Once per lead and offering. "
+        "`data.conversion`: `offering_id` (or null when the lead has none), `how` (sent, "
+        "reported, desk or api), `message_id` (the confirmation's, for sent and reported) and "
+        "`converted_at`."
     ),
     "draft.decided": (
         "A draft left the waiting list: sent, sent_edited, auto_sent, replied_by_owner, "

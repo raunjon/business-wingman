@@ -69,5 +69,22 @@
       </tbody>
     </table>
   </section>
+  <section aria-labelledby="conversions-title" class="overview-section" id="conversions">
+    <h2 id="conversions-title">Conversions</h2>
+    {% if all_leads.conversations %}
+    <p class="muted small">Leads that converted: the confirmation template was sent, or you marked them converted. Counted for the offering they were on then.</p>
+    <table class="numbers">
+      <thead><tr><th scope="col">Offering</th><th scope="col">Converted</th></tr></thead>
+      <tbody>
+        {% for f in funnels %}
+        <tr><th scope="row">{{ f.label }}</th><td>{{ f.converted }} of {{ f.conversations }}{% if f.small %} <span class="muted small">(small sample)</span>{% endif %}</td></tr>
+        {% endfor %}
+        <tr><th scope="row">{{ all_leads.label }}</th><td><strong>{{ all_leads.converted }} of {{ all_leads.conversations }}</strong>{% if all_leads.small %} <span class="muted small">(small sample)</span>{% endif %}</td></tr>
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No conversations yet.</p>
+    {% endif %}
+  </section>
 </div>
 {% endblock %}

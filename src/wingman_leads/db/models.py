@@ -34,6 +34,9 @@ InterestLevel = Literal["warm", "cool", "cold"]
 Outcome = Literal["converted", "maybe", "not_interested", "no_answer"]
 # Where an outcome was recorded: on the Desk, or through the messaging API.
 OutcomeSource = Literal["desk", "api"]
+# How a conversion was found (BW-82): Wingman sent the confirmation template, the business's
+# system reported sending it, or someone marked the lead converted (on the Desk or the API).
+ConversionHow = Literal["sent", "reported", "desk", "api"]
 # A template Wingman sends (BW-81): proposed by a stage and waiting for the owner, sent (as
 # proposed, or with values the owner changed), dismissed, or superseded by a later proposal.
 # `unclear`: sent through the API, but WhatsApp's answer never came (it may have reached the
@@ -94,6 +97,9 @@ class Lead(Base):
     # When the lead was closed as lost: an outcome of not interested (BW-80). Cleared when a later
     # outcome is anything else.
     lost_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The newest of the lead's messages already looked at for the confirmation template (BW-82,
+    # core/conversions.py): each is judged once, against the offering the lead is on then.
+    conversion_checked_up_to: Mapped[int | None] = mapped_column()
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"
@@ -352,6 +358,25 @@ class LeadOutcome(Base):
     source: Mapped[OutcomeSource] = mapped_column(_choice(OutcomeSource, "outcome_source"))
     # The business's system's id for it (API), stored once; None from the Desk.
     external_id: Mapped[str | None] = mapped_column(String(255), unique=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class LeadConversion(Base):
+    """A lead converted (BW-82): path.yaml's confirmation template was sent to it, or someone
+    marked it converted. Once per lead and offering (`offering_id` is "" when the lead had none);
+    becomes the `lead.converted` event."""
+
+    __tablename__ = "lead_conversions"
+    __table_args__ = (UniqueConstraint("lead_id", "offering_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
+    offering_id: Mapped[str] = mapped_column(String(64), default="")
+    how: Mapped[ConversionHow] = mapped_column(_choice(ConversionHow, "conversion_how"))
+    # The confirmation message, for `sent` and `reported`.
+    message_id: Mapped[int | None] = mapped_column(ForeignKey("messages.id"))
+    # When it converted: the confirmation's time, or when it was marked.
+    converted_at: Mapped[datetime] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
