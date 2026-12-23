@@ -16,10 +16,10 @@ from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
-from wingman_leads.core import api_keys, template_sends
-from wingman_leads.core.automation import category_stats, set_mode
-from wingman_leads.core.drafting import current_choice, save_choice
-from wingman_leads.core.reply_wait import MAX_SECONDS, clear_wait, current_wait, save_wait
+from wingman_leads.core import api_keys, settings_changes, template_sends
+from wingman_leads.core.automation import category_stats
+from wingman_leads.core.drafting import current_choice
+from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
 from wingman_leads.db.models import DeliveryReport, Event, Message
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.settings import Settings
@@ -39,7 +39,15 @@ def change_mode(request: Request, category_id: str, mode: Annotated[str, Form()]
     deps = request.app.state.deps
     with deps.session_factory() as session:
         try:
-            set_mode(session, category_id, mode, k=deps.holder.current, now=deps.clock())
+            settings_changes.category_mode(
+                session,
+                category_id,
+                mode,
+                k=deps.holder.current,
+                now=deps.clock(),
+                who=settings_changes.Who(),
+                ready=category_ready(session, deps, category_id),
+            )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
     return RedirectResponse("/settings", status_code=303)
@@ -53,8 +61,14 @@ def change_stage_mode(
     deps = request.app.state.deps
     with deps.session_factory() as session:
         try:
-            template_sends.set_mode(
-                session, stage_id, mode, k=deps.holder.current, now=deps.clock()
+            settings_changes.stage_mode(
+                session,
+                stage_id,
+                mode,
+                k=deps.holder.current,
+                now=deps.clock(),
+                who=settings_changes.Who(),
+                ready=stage_ready(session, deps, stage_id),
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -70,7 +84,9 @@ def change_drafting(
     deps = request.app.state.deps
     with deps.session_factory() as session:
         try:
-            save_choice(session, model, effort, now=deps.clock())
+            settings_changes.drafting(
+                session, deps.settings, model, effort, now=deps.clock(), who=settings_changes.Who()
+            )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
     return RedirectResponse("/settings?saved=drafting", status_code=303)
@@ -81,7 +97,13 @@ def change_reply_wait(request: Request, seconds: Annotated[str, Form()] = "") ->
     deps = request.app.state.deps
     with deps.session_factory() as session:
         try:
-            save_wait(session, seconds, now=deps.clock())
+            settings_changes.reply_wait(
+                session,
+                seconds,
+                knowledge_seconds=deps.holder.current.settings.debounce_seconds,
+                now=deps.clock(),
+                who=settings_changes.Who(),
+            )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
     return RedirectResponse("/settings?saved=wait", status_code=303)
@@ -89,8 +111,15 @@ def change_reply_wait(request: Request, seconds: Annotated[str, Form()] = "") ->
 
 @router.post("/settings/reply-wait/clear")
 def clear_reply_wait(request: Request) -> Response:
-    with request.app.state.deps.session_factory() as session:
-        clear_wait(session)
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        settings_changes.reply_wait(
+            session,
+            None,
+            knowledge_seconds=deps.holder.current.settings.debounce_seconds,
+            now=deps.clock(),
+            who=settings_changes.Who(),
+        )
     return RedirectResponse("/settings", status_code=303)
 
 
@@ -135,6 +164,34 @@ async def check_whatsapp(request: Request) -> Response:
     except CheckError as failed:
         return _render(request, whatsapp_check=str(failed), status_code=502)
     return _render(request, whatsapp_check=number)
+
+
+def category_stats_for(session: Session, deps):
+    return category_stats(
+        session,
+        deps.holder.current,
+        min_decided=deps.settings.auto_ready_min_decided,
+        min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
+    )
+
+
+def stage_stats_for(session: Session, deps):
+    return template_sends.stage_stats(
+        session,
+        deps.holder.current,
+        min_decided=deps.settings.auto_ready_min_decided,
+        min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
+    )
+
+
+def category_ready(session: Session, deps, category_id: str) -> bool:
+    return any(
+        c.ready_for_auto for c in category_stats_for(session, deps) if c.category_id == category_id
+    )
+
+
+def stage_ready(session: Session, deps, stage_id: str) -> bool:
+    return any(s.ready_for_auto for s in stage_stats_for(session, deps) if s.stage_id == stage_id)
 
 
 @dataclass(frozen=True)
@@ -202,18 +259,8 @@ def _render(
     deps = request.app.state.deps
     knowledge = deps.holder.current
     with deps.session_factory() as session:
-        stats = category_stats(
-            session,
-            knowledge,
-            min_decided=deps.settings.auto_ready_min_decided,
-            min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
-        )
-        stage_actions = template_sends.stage_stats(
-            session,
-            knowledge,
-            min_decided=deps.settings.auto_ready_min_decided,
-            min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
-        )
+        stats = category_stats_for(session, deps)
+        stage_actions = stage_stats_for(session, deps)
         choice = current_choice(session, deps.settings)
         reply_wait = current_wait(session, knowledge.settings.debounce_seconds)
         whatsapp = whatsapp_status(session, deps.settings)

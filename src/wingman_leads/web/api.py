@@ -12,7 +12,8 @@ stage proposes are under `/api/leads/{ref}/brief` and `/api/leads/{ref}/template
 
 The knowledge files are read and saved, and its versions restored, under `/api/knowledge`
 (web/knowledge_api.py), with the editor's checks. The setup agent's runs and proposals, and
-template drafts, are under `/api/setup` (web/setup_api.py).
+template drafts, are under `/api/setup` (web/setup_api.py); how Wingman behaves (modes, drafting,
+the reply wait) under `/api/settings` (web/settings_api.py).
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
 is passed in with `POST /api/leads/events`, and how a call went with `POST /api/leads/outcomes`.
 The OpenAPI document is at `/api/openapi.json`.
@@ -1051,7 +1052,16 @@ async def _http_error(request: Request, exc: StarletteHTTPException) -> Response
 
 def _routers() -> list[APIRouter]:
     """Every router of the API: installed on the app and documented, from this one list."""
-    return [router, _approvals(), _leads(), _usage(), _lead_actions(), _knowledge(), _setup()]
+    return [
+        router,
+        _approvals(),
+        _leads(),
+        _usage(),
+        _lead_actions(),
+        _knowledge(),
+        _setup(),
+        _settings(),
+    ]
 
 
 def _approvals() -> APIRouter:
@@ -1094,6 +1104,13 @@ def _setup() -> APIRouter:
     from wingman_leads.web.setup_api import router as setup
 
     return setup
+
+
+def _settings() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.settings_api import router as settings
+
+    return settings
 
 
 def _openapi() -> dict:
@@ -1184,6 +1201,13 @@ _EVENT_TYPES = {
         "`disabled`), `reason`, `category` and `recategorised`. An approved template is in "
         "templates.yaml by then. `lead` is null."
     ),
+    "settings.changed": (
+        "How Wingman behaves changed, on the Settings page or through `/api/settings`. "
+        "`data.setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`), "
+        "`data.target` (the category or stage; null otherwise), `data.before`, `data.after`, "
+        "`data.by` (the key's name, or `dashboard`) and `data.forced` (switched to automatic "
+        "before it was ready). `lead` is null."
+    ),
     "knowledge.changed": (
         "A new version of the knowledge went live: saved in the editor or through "
         "`PUT /api/knowledge/files/{name}`, reloaded, restored, or the folder changed while "
@@ -1204,7 +1228,7 @@ _EVENT_SCHEMA = {
         "lead": {
             "type": ["object", "null"],
             "description": "The lead it is about; null for `knowledge.changed`, "
-            "`setup.proposal_ready` and `template.status_changed`.",
+            "`setup.proposal_ready`, `template.status_changed` and `settings.changed`.",
             "properties": {
                 "id": {"type": "integer", "description": "Wingman's lead id."},
                 "channel": {"type": "string", "examples": ["relay", "whatsapp_cloud"]},

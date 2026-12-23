@@ -190,6 +190,12 @@ def test_openapi_document(world):
         "/api/setup/template-drafts/{draft_id}/approve",
         "/api/setup/template-drafts/{draft_id}/discard",
         "/api/setup/template-drafts/{draft_id}/submit",
+        "/api/settings",
+        "/api/settings/categories/{category_id}/mode",
+        "/api/settings/stages/{stage_id}/mode",
+        "/api/settings/drafting",
+        "/api/settings/reply-wait",
+        "/api/settings/history",
     }
     assert doc["components"]["securitySchemes"]["apiKey"]["scheme"] == "bearer"
     # Only the API: the dashboard's routes are not part of it.
@@ -703,6 +709,7 @@ def test_openapi_describes_the_event_webhooks(world):
         "knowledge.changed",
         "setup.proposal_ready",
         "template.status_changed",
+        "settings.changed",
     }
     headers = {p["name"] for p in document["webhooks"]["message.sent"]["post"]["parameters"]}
     assert "X-Wingman-Signature-256" in headers

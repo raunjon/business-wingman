@@ -237,6 +237,29 @@ class CategorySetting(Base):
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class SettingsChange(Base):
+    """One change to how Wingman behaves (BW-90): a category's or stage's mode, the drafting
+    model and effort, or the reply wait, with who made it. Written in the change's own commit,
+    with its `settings.changed` event."""
+
+    __tablename__ = "settings_changes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # category_mode, stage_mode, drafting or reply_wait
+    setting: Mapped[str] = mapped_column(String(20))
+    # The category's or stage's id; None for drafting and the reply wait.
+    target: Mapped[str | None] = mapped_column(String(64))
+    before: Mapped[dict[str, Any]] = mapped_column(JSON)
+    after: Mapped[dict[str, Any]] = mapped_column(JSON)
+    # The key's name, or "dashboard".
+    by: Mapped[str] = mapped_column(String(60))
+    # A plain column, like messages.api_key_id: a revoked key's changes stay.
+    api_key_id: Mapped[int | None] = mapped_column(index=True)
+    # Switched to automatic before it was ready.
+    forced: Mapped[bool] = mapped_column(default=False)
+
+
 class DraftingSetting(Base):
     """The model and effort the owner chose on the Settings page. At most one row (id 1); with
     none, the environment's starting values apply."""
