@@ -118,6 +118,73 @@
   {% endif %}
 </section>
 
+<section class="card panel" aria-labelledby="api-keys-heading" id="api-keys">
+  <h2 id="api-keys-heading">API keys</h2>
+  <p class="muted small">
+    Each system that uses Wingman's API gets its own key, sent as
+    <code>Authorization: Bearer &lt;key&gt;</code>. Revoking a key refuses it at once.
+  </p>
+  {% if api_key_error %}<p class="error" role="alert">{{ api_key_error }}</p>{% endif %}
+  {% if new_key %}
+  <div class="success" role="status" id="new-api-key">
+    <p>Key <strong>{{ new_key[0] }}</strong> made. Copy it now: Wingman keeps only a hash, so it can't show it again.</p>
+    <p><code class="api-secret">{{ new_key[1] }}</code>
+      <button type="button" class="button button-quiet button-small" data-copy="#new-api-key .api-secret">Copy</button></p>
+  </div>
+  {% endif %}
+  {% if api_keys %}
+  <div class="table-scroll">
+    <table class="categories">
+      <thead>
+        <tr><th scope="col">Key</th><th scope="col">Made</th><th scope="col">Last used</th><th scope="col"></th></tr>
+      </thead>
+      <tbody>
+        {% for k in api_keys %}
+        <tr id="api-key-{{ k.id }}">
+          <th scope="row">{{ k.name }} <span class="muted small block"><code>{{ k.hint }}</code></span></th>
+          <td>{{ k.created_at.strftime("%d %b %Y") }}</td>
+          <td>{% if k.last_used_at %}{{ k.last_used_at.strftime("%d %b %H:%M UTC") }}{% else %}never{% endif %}</td>
+          <td>
+            {% if k.revoked_at %}
+            <span class="muted">Revoked {{ k.revoked_at.strftime("%d %b %Y") }}</span>
+            {% else %}
+            <form method="post" action="/settings/api-keys/{{ k.id }}/revoke">
+              <button type="submit" class="button button-quiet">Revoke</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No keys yet: the API refuses every call.</p>
+  {% endif %}
+  <form method="post" action="/settings/api-keys" class="stack">
+    <label for="api-key-name">Name of the system that will use it</label>
+    <input id="api-key-name" name="name" maxlength="60" placeholder="ThirtyPlus operator" required>
+    <button type="submit" class="button">Make a key</button>
+  </form>
+  <h3>Usage, last {{ usage_days }} days</h3>
+  {% if api_usage %}
+  <div class="table-scroll">
+    <table class="categories" id="api-usage">
+      <thead>
+        <tr><th scope="col">Day (UTC)</th><th scope="col">Key</th><th scope="col">Calls</th><th scope="col">Errors</th></tr>
+      </thead>
+      <tbody>
+        {% for u in api_usage %}
+        <tr><td>{{ u.day.strftime("%d %b") }}</td><td>{{ u.key_name }}</td><td>{{ u.calls }}</td><td>{{ u.errors }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted small">No calls yet.</p>
+  {% endif %}
+</section>
+
 <section class="card panel" aria-labelledby="knowledge-heading">
   <h2 id="knowledge-heading">Knowledge</h2>
   <p>Live version <code>{{ knowledge_version }}</code> · <a href="/knowledge">View the knowledge base</a></p>

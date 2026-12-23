@@ -9,8 +9,10 @@ What happened to a lead in that system (a payment, a cancellation, one of the pa
 is passed in with `POST /api/leads/events`, and how a call went with `POST /api/leads/outcomes`.
 The OpenAPI document is at `/api/openapi.json`.
 
-Every `/api/` route needs `Authorization: Bearer <WINGMAN_API_KEY>`, checked in constant time
-before the request body is read. With no key set the API isn't mounted at all (404). The key
+Every `/api/` route needs `Authorization: Bearer <key>`, with a key made on the Settings page
+(or `WINGMAN_API_KEY`, kept as the key "from .env"), checked before the request body is read. A
+revoked key is refused at once. Every call made with a key is recorded against it: the route's
+pattern, the status and how long it took (`core/api_keys.py`); `GET /api/usage` sums them. A key
 never opens the dashboard, and a dashboard login never opens the API.
 
 Errors are JSON: `{"error": {"code": ..., "message": ...}}`, with `problems` for an invalid
@@ -19,7 +21,7 @@ body. Nothing here logs message text, lead ids, the body or the key.
 
 import json
 import logging
-import secrets
+import time
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -44,10 +46,11 @@ from pydantic import (
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
-from wingman_leads.core import conversions, lead_offerings, outcomes, template_sends
+from wingman_leads.core import api_keys, conversions, lead_offerings, outcomes, template_sends
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message, TemplateSend
@@ -822,23 +825,55 @@ def _stored_event(session: Session, external_id: str) -> LeadEvent | None:
     return session.scalar(select(LeadEvent).where(LeadEvent.external_id == external_id))
 
 
-def install(app: FastAPI, api_key: str) -> None:
-    """Mount the API on `app`, guarded by `api_key`."""
-    expected = api_key.encode()
+def install(app: FastAPI) -> None:
+    """Mount the API on `app`. Calls need a live API key (`core/api_keys.py`); with none made
+    yet, every call answers 401."""
+    deps = app.state.deps
+    secret = deps.settings.wingman_api_key
+    with deps.session_factory() as session:
+        api_keys.sync_env_key(
+            session, secret.get_secret_value() if secret is not None else None, deps.clock()
+        )
+    engine = deps.session_factory.kw["bind"]
 
     @app.middleware("http")
     async def require_api_key(request: Request, call_next) -> Response:
-        if _is_api(request) and not _key_matches(request, expected):
+        if not _is_api(request):
+            return await call_next(request)
+        given = _bearer(request)
+        caller = None
+        if given:
+            # A database read: off the event loop.
+            caller = await run_in_threadpool(_find_key, deps.session_factory, given)
+        if caller is None:
             return _error(
                 ApiError(
                     401,
                     "unauthorized",
-                    "Missing or wrong API key. Send it as 'Authorization: Bearer <key>', with "
-                    "the key set as WINGMAN_API_KEY.",
+                    "Missing, wrong or revoked API key. Send it as 'Authorization: Bearer <key>', "
+                    "with a key made on Wingman's Settings page.",
                     headers={"WWW-Authenticate": "Bearer"},
                 )
             )
-        return await call_next(request)
+        # For the routes: who is calling, to record what the call causes (spend, changes).
+        request.state.api_key = caller
+        started = time.perf_counter()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            await run_in_threadpool(
+                _record,
+                engine,
+                caller,
+                method=request.method,
+                route=getattr(request.scope.get("route"), "path", None),
+                status=status,
+                duration_ms=round((time.perf_counter() - started) * 1000),
+                at=deps.clock(),
+            )
 
     document = _openapi()
 
@@ -849,9 +884,24 @@ def install(app: FastAPI, api_key: str) -> None:
     app.include_router(router)
     app.include_router(_approvals())
     app.include_router(_leads())
+    app.include_router(_usage())
     app.add_exception_handler(ApiError, lambda request, exc: _error(exc))
     app.add_exception_handler(RequestValidationError, _invalid)
     app.add_exception_handler(StarletteHTTPException, _http_error)
+
+
+def _find_key(factory, secret: str) -> api_keys.Caller | None:
+    with factory() as session:
+        return api_keys.find(session, secret)
+
+
+def _record(engine, caller: api_keys.Caller, **call) -> None:
+    """Record the call; a failure to record is logged (its type only) and never changes the
+    answer the caller gets."""
+    try:
+        api_keys.record_call(engine, caller.id, **call)
+    except Exception as error:
+        log.error("API: recording a call failed (%s)", type(error).__name__)
 
 
 def _store(
@@ -937,9 +987,10 @@ def _is_api(request: Request) -> bool:
     return path == PREFIX or path.startswith(f"{PREFIX}/")
 
 
-def _key_matches(request: Request, expected: bytes) -> bool:
+def _bearer(request: Request) -> str:
+    """The key sent as `Authorization: Bearer <key>`, or ""."""
     scheme, _, given = request.headers.get("Authorization", "").partition(" ")
-    return scheme.lower() == "bearer" and secrets.compare_digest(given.strip().encode(), expected)
+    return given.strip() if scheme.lower() == "bearer" else ""
 
 
 def _error(error: ApiError, problems: list[dict[str, str]] | None = None) -> JSONResponse:
@@ -1001,15 +1052,26 @@ def _leads() -> APIRouter:
     return leads
 
 
+def _usage() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.usage_api import router as usage
+
+    return usage
+
+
 def _openapi() -> dict:
     document = get_openapi(
         title="Wingman messaging API",
         version="1",
         description=__doc__,
-        routes=[*router.routes, *_approvals().routes, *_leads().routes],
+        routes=[*router.routes, *_approvals().routes, *_leads().routes, *_usage().routes],
     )
     document.setdefault("components", {})["securitySchemes"] = {
-        "apiKey": {"type": "http", "scheme": "bearer", "description": "WINGMAN_API_KEY"}
+        "apiKey": {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "An API key made on the Settings page (or WINGMAN_API_KEY).",
+        }
     }
     document["security"] = [{"apiKey": []}]
     document["webhooks"] = _webhooks()

@@ -243,13 +243,12 @@ Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsa
 
 If your business already runs its own system in front of its WhatsApp number (it receives Meta's webhook, sends through a provider, runs flows), Wingman can be the conversation layer behind it: your system passes leads' messages in, Wingman drafts, and you approve in Wingman's Desk.
 
-1. **Turn the API on.** Set a long random key in `.env` and restart Wingman:
+1. **Make an API key.** On the Settings page, under *API keys*, give the key the name of the system that will use it (for example "ThirtyPlus operator") and copy the secret it shows: it starts with `wm_live_` and is shown only this once (Wingman keeps only a hash of it). Every `/api/` call sends it as `Authorization: Bearer <key>`; a missing, wrong or revoked key gets `401`. Give each system its own key, so you can see what each one does and revoke one without touching the others; revoking takes effect at once, with no restart. A key never opens the dashboard.
 
-   ```
-   WINGMAN_API_KEY=...   # openssl rand -hex 32
-   ```
+   `WINGMAN_API_KEY` in `.env` (at least 32 characters) still works: it is listed as the key "from .env". It is the fallback for setups from before keys; prefer keys made in the dashboard. Changing or removing it in `.env` revokes the old value at the next start.
 
-   Every `/api/` call sends it as `Authorization: Bearer <key>`. Without a key the API is off and its routes answer 404. The key never opens the dashboard.
+   **Usage.** Every call made with a key is recorded against it: the method, the route's pattern (such as `/api/messages/{ref}/status`, never the raw path, so no phone number or id is kept), the status and how long it took, never anything from the body. The Settings page shows calls and errors per key per day for the last 30 days, and `GET /api/usage?from=2026-12-01&to=2026-12-23&key=3` gives the same (UTC days, both included; the last 30 days by default). Usage is kept for 90 days.
+
 2. **Pass in each message a lead sends** (repeats are safe: the same `external_message_id` is stored once and answers `"duplicate": true`):
 
    ```bash
@@ -272,7 +271,7 @@ If your business already runs its own system in front of its WhatsApp number (it
           "sent_at": "2026-12-21T10:02:00+05:30"}'
    ```
 
-The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing or wrong key, `409` when a message id is already used for another lead, and `422` for an invalid body.
+The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing, wrong or revoked key, `409` when a message id is already used for another lead, and `422` for an invalid body.
 
 4. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Set both, then restart:
 
@@ -458,7 +457,7 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `DRAFTER` | `claude` | `claude`, or `fake` to run without an API key. |
 | `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
-| `WINGMAN_API_KEY` | | Turns on the messaging API for your own system (at least 32 characters). Unset, the API is off. |
+| `WINGMAN_API_KEY` | | An API key for your own system (at least 32 characters), kept as the key "from .env". Prefer keys made on the Settings page; see [Use Wingman from your own system](#use-wingman-from-your-own-system). |
 | `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. |
 | `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. |
 | `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
