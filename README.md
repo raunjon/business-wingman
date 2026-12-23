@@ -4,7 +4,7 @@
 
 Wingman is an open-source, self-hosted lead assistant for businesses that sell over WhatsApp. It drafts replies from your own knowledge files, cites the entry behind every fact, and checks every price, date and link before anything goes out. A person approves each reply until that kind of question has earned automatic sending.
 
-> Status: phases 1 to 4 of 6 are done: real WhatsApp, the setup agent and the conversion path. Next is evals, metrics and learning ([Coming next](#coming-next)). Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
+> Status: phases 1 to 4 of 7 are done: real WhatsApp, the setup agent and the conversion path. Next is an API for everything the dashboard does ([Coming next](#coming-next)). Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
 
 | Simulator: you play the lead | Lead page: the conversation, the draft and your choices |
 |---|---|
@@ -488,8 +488,9 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 2. ~~**WhatsApp Cloud API and your own systems:** receiving, sending and delivery status; an API to pass messages in, events posted to your system, and approvals from it.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
 3. ~~**Setup agent:** reading your WhatsApp templates, proposing your conversion path, reviewing and applying it on the Setup page, drafting the templates you are missing and submitting them to WhatsApp.~~ Done (see [Setup agent](#setup-agent-a-proposed-path-from-your-templates)).
 4. ~~**Conversion path:** interest levels, moving leads along the path, facts every lead must see, a call list and briefs for hand-offs, sending the path's templates, and conversion tracking.~~ Done (see [Conversion path](#conversion-path) and [Insights](#insights-what-wingman-notices-about-each-lead)).
-5. **Evals, metrics and learning** from what converted.
-6. **MCP server**, so you can ask Claude "who's warm today?"
+5. **APIs for outside systems:** everything the dashboard does, through the API (one lead's details and its offering, call briefs, template proposals, knowledge, the setup agent and template drafts, settings and numbers), with an API key per system and a record of each key's calls and Claude spend.
+6. **Evals, metrics and learning** from what converted.
+7. **MCP server**, so you can ask Claude "who's warm today?", built on the same API.
 
 Wingman uses the official WhatsApp Cloud API. It is not affiliated with or endorsed by WhatsApp or Meta.
 
