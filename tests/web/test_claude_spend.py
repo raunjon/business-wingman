@@ -453,6 +453,8 @@ def test_each_drafting_attempt_is_one_call_on_the_model_that_answered(world):
         (draft_id, "claude-sonnet-5-5", 500),
         (draft_id, HAIKU, 1000),
     ]
+    # The draft's cost is the sum of its attempts, each at its own model's price.
+    assert world.draft_row(draft_id).cost_usd == pytest.approx(sum(c.cost_usd for c in calls))
     _, secret = make_key(world, "reader")
     body = world.client.get("/api/usage", headers={"Authorization": f"Bearer {secret}"}).json()
     assert body["claude_calls"] == 2
@@ -478,3 +480,12 @@ def test_the_drafters_and_the_setup_agents_usage_is_kept_per_response():
         add(target, answer(None, 20, 2))
         assert target.calls == [usage_of(HAIKU, 10, 1), usage_of(HAIKU, 20, 2)]
         assert (target.input_tokens, target.output_tokens) == (30, 3)
+
+
+def test_a_draft_with_an_attempt_on_an_unlisted_model_has_no_cost(world):
+    receive(world, "simulator")
+    retried = outcome(calls=[usage_of("claude-mystery-1", 500, 100), usage_of(HAIKU, 500, 100)])
+
+    [draft_id] = world.draft(retried)
+
+    assert world.draft_row(draft_id).cost_usd is None

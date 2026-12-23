@@ -118,18 +118,26 @@ def record_run(
 
 def for_draft(session: Session, draft: Draft, outcome: Any, at: datetime) -> list[ClaudeCall]:
     """Price the draft's calls and record them against the key that passed in the message it
-    answers. Flushes, for the draft's id."""
-    draft.cost_usd = list_price(
-        draft.model,
-        draft.input_tokens,
-        draft.output_tokens,
-        draft.cache_read_tokens,
-        draft.cache_write_tokens,
-    )
+    answers. The draft's cost is the sum of its calls, each at its own model's price (retries
+    can be answered by another model); None if any call's model isn't listed. Flushes, for the
+    draft's id."""
     session.flush()
+    if outcome is None:  # a message that isn't text: no call
+        draft.cost_usd = None
+        return []
     key = session.scalar(
         select(Message.api_key_id).where(Message.id == draft.covers_up_to_message_id)
     )
-    if outcome is None:  # a message that isn't text: no call
-        return []
-    return record_run(session, outcome, kind="draft", at=at, api_key_id=key, ref_id=draft.id)
+    calls = record_run(session, outcome, kind="draft", at=at, api_key_id=key, ref_id=draft.id)
+    if calls:
+        costs = [c.cost_usd for c in calls]
+        draft.cost_usd = None if None in costs else sum(costs)
+    else:
+        draft.cost_usd = list_price(
+            draft.model,
+            draft.input_tokens,
+            draft.output_tokens,
+            draft.cache_read_tokens,
+            draft.cache_write_tokens,
+        )
+    return calls
