@@ -72,7 +72,7 @@ def for_lead(session: Session, lead: Lead, offering: Offering | None, k: Knowled
     missing = [f for f in _needed(stage, offering) if f not in seen]
     blocked_on = []
     if stage is not None and asks_for_money(stage, k):
-        carried = template_facts(k, stage.template)
+        carried = sent_facts(k, stage.template)
         blocked_on = [f for f in missing if f not in carried]
     return Facts(offering, seen, stage, missing, blocked_on)
 
@@ -129,6 +129,15 @@ def template_facts(k: Knowledge, name: str | None) -> set[str]:
         for v in t.variables
         if v.source in REQUIRED_FACTS
     }
+
+
+def sent_facts(k: Knowledge, name: str | None) -> set[str]:
+    """The offering facts the template as it is sent carries: its first approved language (the
+    one Wingman sends), not a pending translation or another language. None approved: none."""
+    sent = next((t for t in k.templates if t.name == name and t.status == "approved"), None)
+    if sent is None:
+        return set()
+    return {v.source for v in sent.variables if v.source in REQUIRED_FACTS}
 
 
 def asks_for_money(stage: Stage, k: Knowledge) -> bool:

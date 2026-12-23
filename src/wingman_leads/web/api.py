@@ -681,11 +681,38 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
         link = lead_offerings.current(session, lead.id, k)
         values = template_sends.fill(template, lead, link.offering if link else None, k)
         values |= template_sends.clean(template, {**values, **body.values})
+        # The id is reserved before anything is sent: another request with it (for another
+        # lead, whose lock doesn't stop this one) waits for it and sends nothing.
+        row = TemplateSend(
+            lead_id=lead.id,
+            template=template.name,
+            language=template.language,
+            source="api",
+            status="unclear",
+            proposed=values,
+            values=values,
+            external_id=body.external_send_id,
+            created_at=now,
+            decided_at=now,
+            decided_by="api",
+        )
+        session.add(row)
+        try:
+            session.flush()
+        except IntegrityError:
+            session.rollback()
+            raise ApiError(
+                409,
+                "send_id_conflict",
+                "This external_send_id is being used by another send. Send it again to see "
+                "how that one went.",
+            ) from None
         try:
             message_id = template_sends.send(
                 session, deps.core, lead, template, values, sender="api", now=now
             )
         except template_sends.CantSend as error:
+            session.rollback()
             raise ApiError(422, "missing_value", str(error)) from None
         except ChannelError as error:
             session.rollback()
@@ -709,21 +736,8 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
                 )
                 session.commit()
             raise ApiError(502, "send_failed", str(error)) from None
-        row = TemplateSend(
-            lead_id=lead.id,
-            template=template.name,
-            language=template.language,
-            source="api",
-            status="sent",
-            proposed=values,
-            values=values,
-            message_id=message_id,
-            external_id=body.external_send_id,
-            created_at=now,
-            decided_at=now,
-            decided_by="api",
-        )
-        session.add(row)
+        row.status = "sent"
+        row.message_id = message_id
         session.commit()
         result = TemplateSent(
             lead_id=lead.id, send_id=row.id, message_id=message_id, duplicate=False

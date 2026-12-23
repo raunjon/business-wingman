@@ -40,7 +40,7 @@
     </div>
   </form>
   {% endif %}
-  {% if stage.can_send %}<p><a class="small" href="/leads/{{ lead.lead_id }}/templates">Send a template…</a></p>{% endif %}
+  {% if lead.can_send_template %}<p><a class="small" href="/leads/{{ lead.lead_id }}/templates">Send a template…</a></p>{% endif %}
   <details class="stage-record">
     <summary class="small">Record a payment or cancellation</summary>
     <div class="stage-record-actions">
@@ -53,4 +53,7 @@
     </div>
   </details>
 </section>
+{% elif lead.can_send_template %}
+{# No path: the owner can still send a template, e.g. after the 24-hour window closed. #}
+<p class="lead-send-template"><a class="small" href="/leads/{{ lead.lead_id }}/templates">Send a template…</a></p>
 {% endif %}

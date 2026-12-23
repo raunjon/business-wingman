@@ -258,6 +258,7 @@ def _reply_parts(
         "info": _info(view, chat, k, now, k.settings.zone),
         "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
         "stage": _stage(session, view.lead, k),
+        "can_send_template": _can_send_template(view.lead, k),
     }
 
 
@@ -471,6 +472,7 @@ def _live_chat(
     path_changed = path_changed or moved or bool(new) or offering_changed
     if path_changed:
         out["stage"] = _stage(session, lead, k)
+        out["can_send_template"] = _can_send_template(lead, k)
         out["events"] = _lead_events(session, lead.id, now, zone)
     return {
         "lead": out,
@@ -799,10 +801,13 @@ def _stage(session: Session, lead: Lead, k: Knowledge) -> dict | None:
         "record": stages.DESK_EVENTS,
         "facts": _facts(facts),
         "proposal": _proposal(session, lead, k),
-        # Wingman sends templates only to leads on its own number; a relay lead's system does.
-        "can_send": lead.channel not in template_sends.NOT_SENDING
-        and bool(template_sends.approved(k)),
     }
+
+
+def _can_send_template(lead: Lead, k: Knowledge) -> bool:
+    """Whether the Desk offers "Send a template…", with or without a path (BW-81). Wingman
+    sends templates only to leads on its own number; a relay lead's system does."""
+    return lead.channel not in template_sends.NOT_SENDING and bool(template_sends.approved(k))
 
 
 def _proposal(session: Session, lead: Lead, k: Knowledge) -> dict | None:

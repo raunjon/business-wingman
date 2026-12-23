@@ -189,7 +189,7 @@ def blocked_on(session: Session, lead: Lead, stage: Stage, k: Knowledge) -> list
         return []
     offering = link.offering
     seen = lead_facts.seen_facts(session, lead.id, offering, k)
-    carried = lead_facts.template_facts(k, stage.template)
+    carried = lead_facts.sent_facts(k, stage.template)
     return [
         f
         for f in lead_facts.ORDER

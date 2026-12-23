@@ -598,3 +598,78 @@ def test_an_api_send_that_surely_failed_can_be_tried_again(world):
     again = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
     assert again.json()["duplicate"] is False
     assert len(world.channel.templates) == 1
+
+
+def test_a_send_id_taken_meanwhile_sends_nothing(world, monkeypatch):
+    """Two requests with one id for two leads: the second to reserve it sends nothing."""
+    from wingman_leads.web import api
+
+    asha = welcomed(world)
+    ravi = welcomed(world, name="Ravi")
+    with world.factory() as session:
+        session.add(
+            TemplateSend(
+                lead_id=asha,
+                template="event_welcome",
+                language="en",
+                source="api",
+                status="unclear",
+                external_id="s1",
+                created_at=world.clock(),
+            )
+        )
+        session.commit()
+    # The other request hadn't committed when this one looked.
+    monkeypatch.setattr(api, "_stored_send", lambda session, external_id: None)
+
+    r = api_send(world, lead_id=ravi, external_send_id="s1", template="event_welcome")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "send_id_conflict"
+    assert world.channel.templates == []
+
+
+def test_carried_facts_come_from_the_language_sent():
+    """An approved English payment template without the date, and a pending French one with
+    it: the date isn't carried, so the payment request still waits for it."""
+    from types import SimpleNamespace
+
+    from wingman_leads.core import lead_facts
+    from wingman_leads.knowledge.models import Template, TemplateVariable
+
+    def template(language, status, sources):
+        return Template(
+            name="pay",
+            language=language,
+            status=status,
+            category="utility",
+            body=" ".join(f"{{{{{i}}}}}" for i in range(1, len(sources) + 1)),
+            variables=[
+                TemplateVariable(part="body", key=str(i), source=s)
+                for i, s in enumerate(sources, start=1)
+            ],
+        )
+
+    k = SimpleNamespace(
+        templates=[
+            template("fr", "pending", ["offering.payment_link", "offering.date"]),
+            template("en", "approved", ["offering.payment_link"]),
+        ]
+    )
+    assert lead_facts.sent_facts(k, "pay") == {"offering.payment_link"}
+    assert lead_facts.sent_facts(SimpleNamespace(templates=k.templates[:1]), "pay") == set()
+
+
+def test_the_desk_offers_a_template_without_a_path(tmp_path):
+    import shutil
+
+    from world import EVENTCO as FOLDER
+
+    copy = tmp_path / "eventco"
+    shutil.copytree(FOLDER, copy)
+    (copy / "path.yaml").unlink()
+    w = World(tmp_path, holder=KnowledgeHolder(copy))
+    w.login()
+    try:
+        lead_id = w.inbound("Hi! Is the Saturday one still on?", name="Asha")
+        assert f'href="/leads/{lead_id}/templates"' in desk(w, lead_id)
+    finally:
+        w.engine.dispose()
