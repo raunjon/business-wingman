@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from world import World, result
 
 from wingman_leads.assistant.schema import Signal
+from wingman_leads.core.opening import Written
 from wingman_leads.db.models import Event, Lead, LeadBrief, LeadEvent, LeadOutcome, Message
 
 KEY = "wk_test_0123456789abcdef0123456789abcdef"
@@ -184,7 +185,7 @@ def test_no_write_lock_is_held_while_the_model_writes(world):
             session.add(LeadBrief(lead_id=lead_id, notes="Typed meanwhile"))
             session.commit()
         other_writes.append(True)
-        return "Hi Asha!"
+        return Written("Hi Asha!")
 
     opener(world).write = write
     world.client.post(f"/leads/{lead_id}/brief/opening")
@@ -197,7 +198,7 @@ def test_no_write_lock_is_held_while_the_model_writes(world):
 
 def test_no_line_when_the_model_writes_none(world):
     lead_id = at_call(world)
-    opener(world).write = lambda *args: None
+    opener(world).write = lambda *args: Written(None)
 
     world.client.post(f"/leads/{lead_id}/brief/opening")
 

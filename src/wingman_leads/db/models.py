@@ -58,6 +58,8 @@ TemplateSendStatus = Literal[
 TemplateSendSource = Literal["stage", "desk", "api"]
 # Where an API key came from (BW-84): created on the Settings page, or WINGMAN_API_KEY in .env.
 ApiKeySource = Literal["dashboard", "env"]
+# What a Claude call was for (BW-85). Signals and offering suggestions ride on the draft's call.
+ClaudeCallKind = Literal["draft", "opening", "setup", "template_draft"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
@@ -139,6 +141,11 @@ class Message(Base):
     # A template the business's own system sent (`body` is its rendered text); None otherwise.
     template: Mapped[str | None] = mapped_column(String(255))
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
+    # The API key that passed this message in (BW-85), so a draft answering it is spend of that
+    # key; None for messages from the Cloud API, the simulator or the dashboard. An `api_keys`
+    # id, but with no foreign key: adding one would make SQLite rebuild `messages`, which fails
+    # while other tables point at its rows. Keys are revoked, never deleted.
+    api_key_id: Mapped[int | None]
     source: Mapped[str] = mapped_column(String(32), default="live")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     # Outbound only (None for inbound). For `failed`, the channel's error code and its own text.
@@ -204,6 +211,8 @@ class Draft(Base):
     output_tokens: Mapped[int] = mapped_column(default=0)
     cache_read_tokens: Mapped[int] = mapped_column(default=0)
     cache_write_tokens: Mapped[int] = mapped_column(default=0)
+    # What the drafting call cost at list price (BW-85); None for a model Wingman doesn't list.
+    cost_usd: Mapped[float | None] = mapped_column(Float)
     # The newest inbound message this draft answers.
     covers_up_to_message_id: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -608,4 +617,28 @@ class ApiCall(Base):
     duration_ms: Mapped[int]
     at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     # The UTC day of `at`, so per-day totals group the same way on SQLite and Postgres.
+    day: Mapped[date] = mapped_column(Date, index=True)
+
+
+class ClaudeCall(Base):
+    """One call Wingman made to Claude, and what it cost (BW-85), against the API key that caused
+    it: the key that passed in the message a draft answers, or the key that asked for it. None:
+    Wingman itself (the dashboard, the Cloud API, the CLI)."""
+
+    __tablename__ = "claude_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id"), index=True)
+    kind: Mapped[str] = mapped_column(_choice(ClaudeCallKind, "claude_call_kind"))
+    # The draft, lead (opening line), setup proposal or template draft it was for.
+    ref_id: Mapped[int | None]
+    model: Mapped[str] = mapped_column(String(100))
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    cache_read_tokens: Mapped[int] = mapped_column(default=0)
+    cache_write_tokens: Mapped[int] = mapped_column(default=0)
+    # At list price; None for a model Wingman doesn't list.
+    cost_usd: Mapped[float | None] = mapped_column(Float)
+    at: Mapped[datetime] = mapped_column(UTCDateTime)
+    # The UTC day of `at`, grouped on like `ApiCall.day`.
     day: Mapped[date] = mapped_column(Date, index=True)

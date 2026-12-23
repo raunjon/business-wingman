@@ -97,6 +97,8 @@ class DraftRun:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Each Claude response's usage (`core.spend.response_usage`), for the spend ledger.
+    calls: list[dict] = field(default_factory=list)
 
     @property
     def cost_usd(self) -> float | None:

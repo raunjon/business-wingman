@@ -37,5 +37,8 @@ new kind of bug.
   - **Offering and knowledge changes:** judge things against the lead's offering and the knowledge at the time
     they happen. A change of offering (`core/lead_offerings.py`) settles what was pending first.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
+    Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
+    fails while other tables point at its rows: add a plain column instead, and test the upgrade
+    on a database with rows that reference the table.
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).

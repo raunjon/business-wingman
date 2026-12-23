@@ -249,6 +249,8 @@ If your business already runs its own system in front of its WhatsApp number (it
 
    **Usage.** Every call made with a key is recorded against it: the method, the route's pattern (such as `/api/messages/{ref}/status`, never the raw path, so no phone number or id is kept), the status and how long it took, never anything from the body. The Settings page shows calls and errors per key per day for the last 30 days, and `GET /api/usage?from=2026-12-01&to=2026-12-23&key=3` gives the same (UTC days, both included; the last 30 days by default). Usage is kept for 90 days.
 
+   **Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself.
+
 2. **Pass in each message a lead sends** (repeats are safe: the same `external_message_id` is stored once and answers `"duplicate": true`):
 
    ```bash

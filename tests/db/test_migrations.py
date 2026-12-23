@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -106,3 +107,163 @@ def test_existing_chats_start_read_after_the_unread_upgrade(tmp_path):
         seen = dict(conn.execute(text("SELECT id, owner_seen_up_to_message_id FROM leads")).all())
     engine.dispose()
     assert seen == {1: 2, 2: None}
+
+
+def test_old_drafts_and_setup_runs_are_priced_after_the_spend_upgrade(tmp_path):
+    """0025 (BW-85) prices old drafts from their tokens and model, leaves unknown models without
+    a cost, and records old drafts and setup runs as Wingman's own spend."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0024")
+    engine = create_engine(url)
+    draft = (
+        "INSERT INTO drafts (id, lead_id, status, categories, reply, citations, needs_human,"
+        " needs_human_reason, check_failures, model, prompt_version, knowledge_version,"
+        " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,"
+        " covers_up_to_message_id, created_at) VALUES"
+        " (:id, 1, 'sent', '[]', 'Hi', '[]', 0, '', '[]', :model, 'p1', 'k1',"
+        " :read, :written, 0, 0, 1, '2026-12-20 10:00:00.000000')"
+    )
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO leads (id, channel, external_id, source, created_at)"
+                " VALUES (1, 'simulator', 'a', 'live', '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO messages (id, lead_id, channel, direction, kind, body, sender,"
+                " source, created_at) VALUES"
+                " (1, 1, 'simulator', 'in', 'text', 'Hi', 'lead', 'live', '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(draft), {"id": 1, "model": "claude-haiku-5-5", "read": 1000, "written": 200}
+        )
+        conn.execute(text(draft), {"id": 2, "model": "claude-mystery-1", "read": 50, "written": 5})
+        conn.execute(text(draft), {"id": 3, "model": "none", "read": 0, "written": 0})
+        conn.execute(
+            text(
+                "INSERT INTO setup_proposals (id, created_at, model, effort, prompt_version,"
+                " summary, files, diffs, reasons, gaps, problems, attempts, input_tokens,"
+                " output_tokens, cache_read_tokens, cache_write_tokens) VALUES"
+                " (1, '2026-12-21 09:00:00.000000', 'claude-opus-5-5', 'low', 's1', '', '{}',"
+                " '{}', '[]', '[]', '[]', 1, 1000, 0, 0, 0)"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as conn:
+        costs = dict(conn.execute(text("SELECT id, cost_usd FROM drafts")).all())
+        calls = conn.execute(
+            text(
+                "SELECT kind, ref_id, api_key_id, cost_usd, day FROM claude_calls"
+                " ORDER BY kind, ref_id"
+            )
+        ).all()
+    engine.dispose()
+    assert costs[1] == pytest.approx((1000 * 0.10 + 200 * 0.50) / 1_000_000)
+    assert costs[2] is None and costs[3] is None
+    assert [(c.kind, c.ref_id, c.api_key_id, str(c.day)) for c in calls] == [
+        ("draft", 1, None, "2026-12-20"),
+        ("draft", 2, None, "2026-12-20"),
+        ("setup", 1, None, "2026-12-21"),
+    ]
+    assert calls[0].cost_usd == pytest.approx(costs[1])
+    assert calls[1].cost_usd is None
+    assert calls[2].cost_usd == pytest.approx(4 * 1000 / 1_000_000)
+
+
+def test_the_spend_upgrade_keeps_rows_that_point_at_messages(tmp_path):
+    """0025 must not rebuild `messages` (SQLite refuses to drop it while a signal, conversion or
+    template send points at one of its rows, with foreign keys on)."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0024")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO leads (id, channel, external_id, source, created_at)"
+                " VALUES (1, 'simulator', 'a', 'live', '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO messages (id, lead_id, channel, direction, kind, body, sender,"
+                " source, created_at) VALUES"
+                " (1, 1, 'simulator', 'in', 'text', 'Hi', 'lead', 'live', '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO lead_signals (id, lead_id, type, strength, quote, message_id,"
+                " created_at) VALUES (1, 1, 'interested', 'clear', 'Hi', 1, '2026-12-20')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM lead_signals")).scalar() == 1
+        assert conn.execute(text("SELECT api_key_id FROM messages")).scalar() is None
+    engine.dispose()
+
+
+def test_the_spend_downgrade_keeps_rows_that_point_at_drafts_and_messages(tmp_path):
+    """Undoing 0025 must not rebuild `drafts` or `messages` either: an outbound message points
+    at its draft, and a signal at its message."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO leads (id, channel, external_id, source, created_at)"
+                " VALUES (1, 'simulator', 'a', 'live', '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO messages (id, lead_id, channel, direction, kind, body, sender,"
+                " source, created_at) VALUES"
+                " (1, 1, 'simulator', 'in', 'text', 'Hi', 'lead', 'live', '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO drafts (id, lead_id, status, categories, reply, citations,"
+                " needs_human, needs_human_reason, check_failures, model, prompt_version,"
+                " knowledge_version, input_tokens, output_tokens, cache_read_tokens,"
+                " cache_write_tokens, covers_up_to_message_id, created_at) VALUES"
+                " (1, 1, 'sent', '[]', 'Hello', '[]', 0, '', '[]', 'fake', 'p1', 'k1',"
+                " 0, 0, 0, 0, 1, '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO messages (id, lead_id, channel, direction, kind, body, sender,"
+                " draft_id, source, created_at) VALUES"
+                " (2, 1, 'simulator', 'out', 'text', 'Hello', 'assistant', 1, 'live',"
+                " '2026-12-20')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO lead_signals (id, lead_id, type, strength, quote, message_id,"
+                " created_at) VALUES (1, 1, 'interested', 'clear', 'Hi', 1, '2026-12-20')"
+            )
+        )
+
+    command.downgrade(config, "0024")
+
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM drafts")).scalar() == 1
+        assert conn.execute(text("SELECT count(*) FROM messages")).scalar() == 2
+        assert conn.execute(text("SELECT count(*) FROM lead_signals")).scalar() == 1
+        columns = {c["name"] for c in inspect(conn).get_columns("messages")}
+    engine.dispose()
+    assert "api_key_id" not in columns

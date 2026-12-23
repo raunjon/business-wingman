@@ -351,7 +351,8 @@ def test_usage_sums_calls_and_errors_per_key_per_day(world):
     body = response.json()
     assert body["from"] == "2026-11-17" and body["to"] == "2026-12-16"
     # The reader's own call is recorded after its answer, so it isn't in it.
-    assert body["usage"] == [
+    picked = [{k: u[k] for k in ("date", "key", "calls", "errors")} for u in body["usage"]]
+    assert picked == [
         {"date": "2026-12-16", "key": {"id": first.id, "name": "one"}, "calls": 2, "errors": 1},
         {"date": "2026-12-16", "key": {"id": second.id, "name": "two"}, "calls": 1, "errors": 0},
         {"date": "2026-12-15", "key": {"id": first.id, "name": "one"}, "calls": 1, "errors": 1},

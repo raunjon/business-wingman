@@ -203,6 +203,7 @@ router = APIRouter(prefix=PREFIX)
 )
 def inbound(message: InboundMessage, request: Request) -> Stored:
     deps = request.app.state.deps
+    caller = request.state.api_key
     if message.kind == "text":
         kind, body = "text", message.body
     else:
@@ -213,13 +214,15 @@ def inbound(message: InboundMessage, request: Request) -> Stored:
             "in",
             message.external_lead_id,
             message.external_message_id,
-            lambda: _receive(deps, session, message, kind, body),
+            lambda: _receive(deps, session, message, kind, body, caller.id),
         )
     log.info("API: inbound message for lead %d (duplicate: %s)", result.lead_id, result.duplicate)
     return Stored(**vars(result))
 
 
-def _receive(deps, session: Session, message: InboundMessage, kind: str, body: str | None):
+def _receive(
+    deps, session: Session, message: InboundMessage, kind: str, body: str | None, key_id: int
+):
     result = deps.core.receive_inbound(
         session,
         channel=CHANNEL,
@@ -231,6 +234,8 @@ def _receive(deps, session: Session, message: InboundMessage, kind: str, body: s
         display_name=message.display_name or None,
     )
     if not result.duplicate:
+        # The draft answering it is spend of the key that passed it in (BW-85).
+        session.get(Message, result.message_id).api_key_id = key_id
         lead_offerings.from_ad(
             session, result.lead_id, message.ad_id, deps.holder.current, deps.clock()
         )

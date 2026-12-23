@@ -14,6 +14,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wingman_leads.core import spend
 from wingman_leads.db.models import TemplateDraft
 from wingman_leads.setup_agent.drafter import DraftRun
 from wingman_leads.setup_agent.drafts import Draft, check_draft
@@ -70,7 +71,9 @@ def current(session: Session) -> list[TemplateDraft]:
     )
 
 
-def start(session: Session, run: DraftRun, now: datetime) -> TemplateDraft:
+def start(
+    session: Session, run: DraftRun, now: datetime, api_key_id: int | None = None
+) -> TemplateDraft:
     row = TemplateDraft(
         created_at=now,
         updated_at=now,
@@ -83,6 +86,10 @@ def start(session: Session, run: DraftRun, now: datetime) -> TemplateDraft:
         revision=1,
     )
     session.add(row)
+    session.flush()
+    spend.record_run(
+        session, run, kind="template_draft", at=now, api_key_id=api_key_id, ref_id=row.id
+    )
     _agent_version(row, run, None, now)
     session.commit()
     return row
@@ -95,8 +102,15 @@ def regenerated(
     note: str | None,
     now: datetime,
     revision: int | None = None,
+    api_key_id: int | None = None,
 ) -> None:
-    """Keep a new agent version; raises `Stale` if the draft changed since `revision`."""
+    """Keep a new agent version; raises `Stale` if the draft changed since `revision`. Its
+    spend counts against `api_key_id` (None: Wingman itself)."""
+    # The call is made and paid for whether or not its version can still be kept.
+    spend.record_run(
+        session, run, kind="template_draft", at=now, api_key_id=api_key_id, ref_id=row.id
+    )
+    session.commit()
     with _CHANGING:
         _check(session, row, revision)
         _editable(row)

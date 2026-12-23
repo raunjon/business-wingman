@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.models import DraftingChoice, supported_model
+from wingman_leads.core import spend
 from wingman_leads.db.models import LeadBrief, Message
 from wingman_leads.knowledge.models import Knowledge, Offering
 
@@ -31,11 +32,24 @@ class Turn:
     text: str
 
 
+@dataclass
+class Written:
+    """What one call to write the line gave: the line (None when it can't be written) and the
+    call's usage, for its spend (BW-85)."""
+
+    line: str | None
+    model: str = "fake"
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+
+
 class OpeningWriter(Protocol):
     def write(
         self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
-    ) -> str | None:
-        """One or two sentences to open the call with, or None when it can't be written."""
+    ) -> Written:
+        """One or two sentences to open the call with, and what writing them used."""
 
 
 @dataclass(frozen=True)
@@ -63,8 +77,10 @@ def suggest(
     k: Knowledge,
     writer: OpeningWriter,
     now: datetime,
+    api_key_id: int | None = None,
 ) -> Opening:
-    """The cached line when it is still for the newest message; otherwise a new one, stored.
+    """The cached line when it is still for the newest message; otherwise a new one, stored,
+    with the call's spend against `api_key_id` (None: Wingman itself).
 
     Commits what the session holds before asking the model, so no write lock is held during the
     call (SQLite locks the whole database for a write); the caller commits the line."""
@@ -74,7 +90,9 @@ def suggest(
         return cached
     turns = _turns(session, lead_id)
     session.commit()
-    line = writer.write(k, name, offering, turns)
+    written = writer.write(k, name, offering, turns)
+    spend.record(session, written, kind="opening", at=now, api_key_id=api_key_id, ref_id=lead_id)
+    line = written.line
     if line:
         brief = brief_row(session, lead_id)
         brief.opening_line = line.strip()[:MAX_LINE]
@@ -125,7 +143,7 @@ class ClaudeOpener:
 
     def write(
         self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
-    ) -> str | None:
+    ) -> Written:
         choice: DraftingChoice = self._choose()
         lines = [f"Lead's name: {name or 'unknown'}"]
         if offering is not None:
@@ -147,11 +165,22 @@ class ClaudeOpener:
             response = self._client.beta.messages.create(**request)
         except Exception as error:
             log.warning("opening line failed (%s)", type(error).__name__)
-            return None
+            return Written(None, choice.model)
+        usage = getattr(response, "usage", None)
+        written = Written(
+            None,
+            # The model that answered: a fallback may have taken over from the one asked for.
+            getattr(response, "model", None) or choice.model,
+            getattr(usage, "input_tokens", 0) or 0,
+            getattr(usage, "output_tokens", 0) or 0,
+            getattr(usage, "cache_read_input_tokens", 0) or 0,
+            getattr(usage, "cache_creation_input_tokens", 0) or 0,
+        )
         if response.stop_reason == "refusal":
-            return None
+            return written
         text = next((b.text for b in response.content if b.type == "text"), "").strip()
-        return text.strip('"“” ') or None
+        written.line = text.strip('"“” ') or None
+        return written
 
 
 class FakeOpener:
@@ -162,7 +191,7 @@ class FakeOpener:
 
     def write(
         self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
-    ) -> str | None:
+    ) -> Written:
         self.calls.append(turns)
         about = f" about {offering.name}" if offering else ""
-        return f"Hi {name or 'there'}, it's {k.settings.name} calling{about}."
+        return Written(f"Hi {name or 'there'}, it's {k.settings.name} calling{about}.")

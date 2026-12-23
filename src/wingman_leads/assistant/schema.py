@@ -93,3 +93,6 @@ class DraftOutcome(BaseModel):
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Each response's usage, one per attempt (`core.spend.response_usage`), for the spend
+    # ledger (BW-85).
+    calls: list[dict] = []

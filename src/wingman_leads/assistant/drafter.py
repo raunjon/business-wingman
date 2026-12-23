@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from wingman_leads.assistant.models import DraftingChoice, supported_model
 from wingman_leads.assistant.prompt import PROMPT_VERSION, build_system_prompt, build_user_turn
 from wingman_leads.assistant.schema import DraftOutcome, DraftResult, HistoryItem
+from wingman_leads.core.spend import response_usage
 from wingman_leads.knowledge.models import Knowledge
 
 log = logging.getLogger(__name__)
@@ -156,6 +157,8 @@ def _parse(response: Any) -> DraftResult | None:
 def _add_usage(outcome: DraftOutcome, response: Any) -> None:
     """Every attempt is billed, so every attempt's tokens are counted."""
     usage = response.usage
+    # Each response on its own too, so its spend is one call (BW-85).
+    outcome.calls.append(response_usage(response, outcome.model))
     outcome.input_tokens += usage.input_tokens or 0
     outcome.output_tokens += usage.output_tokens or 0
     outcome.cache_read_tokens += getattr(usage, "cache_read_input_tokens", None) or 0
@@ -176,11 +179,12 @@ _HOLDING = DraftResult(
 class FakeDrafter:
     """For tests and ``DRAFTER=fake``: no API key, no network.
 
-    Returns the queued items in order (a ``str`` becomes an outcome with that error), then a
-    holding draft that needs a person. Each call's ``history`` is kept in ``calls``.
+    Returns the queued items in order (a ``str`` becomes an outcome with that error, a
+    ``DraftOutcome`` is returned as it is, e.g. with a model and tokens), then a holding draft
+    that needs a person. Each call's ``history`` is kept in ``calls``.
     """
 
-    def __init__(self, results: list[DraftResult | str]) -> None:
+    def __init__(self, results: list[DraftResult | DraftOutcome | str]) -> None:
         self._queue = list(results)
         self.calls: list[list[HistoryItem]] = []
         # The offering each call was told (BW-74), and the facts the lead still needed (BW-79).
@@ -199,6 +203,8 @@ class FakeDrafter:
         self.offerings.append(offering_id)
         self.missing.append(missing)
         item = self._queue.pop(0) if self._queue else _HOLDING
+        if isinstance(item, DraftOutcome):
+            return item
         if isinstance(item, str):
             return DraftOutcome(
                 result=None, error=item, model="fake", prompt_version=PROMPT_VERSION
