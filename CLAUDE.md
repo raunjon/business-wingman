@@ -48,3 +48,6 @@ new kind of bug.
     acting on it, and share a lock where the check and the action must not be split.
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).
+  - **API parity:** a new dashboard route that changes something gets an API route, mapped in
+    `tests/web/test_api_parity.py` (or a reason there why it can't); a new API path prefix gets
+    an area in `web/api_docs.py` `AREAS`.
