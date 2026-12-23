@@ -361,7 +361,10 @@ def _readiness(stats) -> Readiness:
 
 
 def _check_ready(body: ModeBody, stats) -> None:
-    if body.mode == "auto" and not body.force and not stats.ready_for_auto:
+    """Readiness gates the switch from approval only: asking for automatic again (a retry) is
+    no change, and readiness is never true once a mode is automatic."""
+    switching = body.mode == "auto" and stats.mode != "auto"
+    if switching and not body.force and not stats.ready_for_auto:
         raise ApiError(
             409,
             "not_ready",

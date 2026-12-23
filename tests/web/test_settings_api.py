@@ -240,3 +240,16 @@ def test_the_routes_need_a_key(world):
     assert world.client.get("/api/settings").status_code == 401
     r = world.client.put("/api/settings/drafting", json={"model": "x", "effort": "low"})
     assert r.status_code == 401
+
+
+@pytest.mark.parametrize("path", ["categories/price", "stages/welcome"])
+def test_asking_for_automatic_again_is_not_refused(world, path):
+    """Readiness is only for the switch: a retry after a lost answer must succeed unchanged."""
+    ready(world)
+    url = f"/api/settings/{path}/mode"
+    ok(call(world, "PUT", url, json={"mode": "auto", "force": True}))
+
+    got = ok(call(world, "PUT", url, json={"mode": "auto"}))
+
+    assert got["mode"] == "auto"
+    assert len(changes(world)) == 1 and len(events(world)) == 1
