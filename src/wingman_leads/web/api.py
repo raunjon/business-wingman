@@ -11,7 +11,8 @@ stage proposes are under `/api/leads/{ref}/brief` and `/api/leads/{ref}/template
 (web/lead_actions_api.py).
 
 The knowledge files are read and saved, and its versions restored, under `/api/knowledge`
-(web/knowledge_api.py), with the editor's checks.
+(web/knowledge_api.py), with the editor's checks. The setup agent's runs and proposals, and
+template drafts, are under `/api/setup` (web/setup_api.py).
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
 is passed in with `POST /api/leads/events`, and how a call went with `POST /api/leads/outcomes`.
 The OpenAPI document is at `/api/openapi.json`.
@@ -1050,7 +1051,7 @@ async def _http_error(request: Request, exc: StarletteHTTPException) -> Response
 
 def _routers() -> list[APIRouter]:
     """Every router of the API: installed on the app and documented, from this one list."""
-    return [router, _approvals(), _leads(), _usage(), _lead_actions(), _knowledge()]
+    return [router, _approvals(), _leads(), _usage(), _lead_actions(), _knowledge(), _setup()]
 
 
 def _approvals() -> APIRouter:
@@ -1086,6 +1087,13 @@ def _knowledge() -> APIRouter:
     from wingman_leads.web.knowledge_api import router as knowledge
 
     return knowledge
+
+
+def _setup() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.setup_api import router as setup
+
+    return setup
 
 
 def _openapi() -> dict:
@@ -1164,6 +1172,18 @@ _EVENT_TYPES = {
         "handled_outside, superseded or expired. `data.draft`, with `decided_by`: `desk`, "
         "`auto`, the name given through the approval API, or null when an event closed it."
     ),
+    "setup.proposal_ready": (
+        "A setup run finished, started on the Setup page or with `POST /api/setup/runs`. "
+        "`data.run_id`, `data.proposal_id` (read it at `GET /api/setup/proposals/{id}`; null "
+        "when the run failed before proposing), `data.error` (why there is no proposal) and "
+        "`data.cost_usd`. `lead` is null."
+    ),
+    "template.status_changed": (
+        "Meta reviewed a submitted template draft, or changed its category. `data.draft_id`, "
+        "`name`, `language`, `meta_id`, `status` (`pending`, `approved`, `rejected`, `paused`, "
+        "`disabled`), `reason`, `category` and `recategorised`. An approved template is in "
+        "templates.yaml by then. `lead` is null."
+    ),
     "knowledge.changed": (
         "A new version of the knowledge went live: saved in the editor or through "
         "`PUT /api/knowledge/files/{name}`, reloaded, restored, or the folder changed while "
@@ -1183,7 +1203,8 @@ _EVENT_SCHEMA = {
         "created_at": {"type": "string", "format": "date-time"},
         "lead": {
             "type": ["object", "null"],
-            "description": "The lead it is about; null for `knowledge.changed`.",
+            "description": "The lead it is about; null for `knowledge.changed`, "
+            "`setup.proposal_ready` and `template.status_changed`.",
             "properties": {
                 "id": {"type": "integer", "description": "Wingman's lead id."},
                 "channel": {"type": "string", "examples": ["relay", "whatsapp_cloud"]},

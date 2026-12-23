@@ -4,7 +4,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from wingman_leads.core import spend
+from wingman_leads.core import events, spend
 from wingman_leads.db.models import SetupProposal
 from wingman_leads.setup_agent.agent import SetupRun
 
@@ -12,9 +12,15 @@ _GAP_WORDS = {"missing": "missing", "not_approved": "not approved on WhatsApp"}
 
 
 def save_run(
-    session: Session, run: SetupRun, *, now: datetime, api_key_id: int | None = None
+    session: Session,
+    run: SetupRun,
+    *,
+    now: datetime,
+    api_key_id: int | None = None,
+    run_id: str | None = None,
 ) -> SetupProposal:
-    """Keep the run's proposal, and its spend against `api_key_id` (None: Wingman itself)."""
+    """Keep the run's proposal, and its spend against `api_key_id` (None: Wingman itself), and
+    send `setup.proposal_ready` with it (`run_id`: the run that made it, from the page or API)."""
     row = SetupProposal(
         created_at=now,
         model=run.model,
@@ -37,6 +43,12 @@ def save_run(
     session.add(row)
     session.flush()
     spend.record_run(session, run, kind="setup", at=now, api_key_id=api_key_id, ref_id=row.id)
+    events.emit_global(
+        session,
+        "setup.proposal_ready",
+        {"run_id": run_id, "proposal_id": row.id, "error": row.error, "cost_usd": row.cost_usd},
+        now,
+    )
     session.commit()
     return row
 
