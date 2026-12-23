@@ -17,9 +17,11 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
+from wingman_leads.channels.whatsapp_cloud import CheckError
 from wingman_leads.core import settings_changes
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
+from wingman_leads.web import webhooks
 from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
 from wingman_leads.web.settings_page import (
     category_stats_for,
@@ -317,6 +319,43 @@ def set_reply_wait(request: Request, body: ReplyWaitBody) -> ReplyWaitOut:
             who=_who(request),
         )
     return get_settings(request).reply_wait
+
+
+class NumberOut(BaseModel):
+    display_phone_number: str | None
+    verified_name: str | None
+    quality_rating: str | None
+
+
+@router.post(
+    "/whatsapp/check",
+    response_model=NumberOut,
+    responses={
+        **_AUTH,
+        409: {"model": ErrorBody, "description": "`not_connected`: WhatsApp isn't set up."},
+        502: {
+            "model": ErrorBody,
+            "description": "`check_failed` (with `reason`): Meta didn't confirm the number.",
+        },
+    },
+    summary="Check the WhatsApp connection with Meta",
+    description="Asks Meta about the configured number, as the Settings page's Check "
+    "connection does: proves the token, the number id and the Graph version work together. "
+    "Sends nothing.",
+)
+def check_whatsapp(request: Request) -> NumberOut:
+    channel = request.app.state.deps.core.channels.get(webhooks.CHANNEL)
+    if channel is None:
+        raise ApiError(409, "not_connected", "WhatsApp isn't connected; there is nothing to check.")
+    try:
+        number = channel.check_number()
+    except CheckError as failed:
+        raise ApiError(502, "check_failed", str(failed), extra={"reason": failed.reason}) from None
+    return NumberOut(
+        display_phone_number=number.display_phone_number,
+        verified_name=number.verified_name,
+        quality_rating=number.quality_rating,
+    )
 
 
 @router.get(

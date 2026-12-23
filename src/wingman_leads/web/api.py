@@ -1138,7 +1138,10 @@ def _openapi() -> dict:
     }
     document["security"] = [{"apiKey": []}]
     document["webhooks"] = _webhooks()
-    return document
+    # Imported here: api_docs is only needed to build the document.
+    from wingman_leads.web import api_docs
+
+    return api_docs.finish(document)
 
 
 # The events Wingman posts to EVENTS_URL (see core/events.py), described for the receiver.

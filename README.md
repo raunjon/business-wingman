@@ -251,15 +251,35 @@ Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsa
 
 If your business already runs its own system in front of its WhatsApp number (it receives Meta's webhook, sends through a provider, runs flows), Wingman can be the conversation layer behind it: your system passes leads' messages in, Wingman drafts, and you approve in Wingman's Desk.
 
-1. **Make an API key.** On the Settings page, under *API keys*, give the key the name of the system that will use it (for example "ThirtyPlus operator") and copy the secret it shows: it starts with `wm_live_` and is shown only this once (Wingman keeps only a hash of it). Every `/api/` call sends it as `Authorization: Bearer <key>`; a missing, wrong or revoked key gets `401`. Give each system its own key, so you can see what each one does and revoke one without touching the others; revoking takes effect at once, with no restart. A key never opens the dashboard.
+Everything the dashboard can do, your system can do through the API, except signing in, making and revoking keys, and the simulator (a test, `tests/web/test_api_parity.py`, keeps it that way). The API is grouped by area:
 
-   `WINGMAN_API_KEY` in `.env` (at least 32 characters) still works: it is listed as the key "from .env". It is the fallback for setups from before keys; prefer keys made in the dashboard. Changing or removing it in `.env` revokes the old value at the next start.
+| Area | What it covers |
+|---|---|
+| [Keys and usage](#keys-and-usage) | Your API key, and each key's calls and Claude spend (`/api/usage`) |
+| [Messages](#messages) | Messages a lead sent or your system sent, replies Wingman hands to your system, and delivery reports (`/api/messages`) |
+| [Approvals](#approvals-decide-drafts-in-your-own-system) | Drafts waiting for a person (`/api/drafts`) |
+| [Leads](#leads) | The lead list, one lead, replying or marking it handled, its offering, events, outcomes, conversions, call brief and template proposals (`/api/leads`) |
+| [Knowledge](#knowledge) | The knowledge files, their versions, reloading and the template list (`/api/knowledge`) |
+| [Setup](#setup) | The setup agent's runs and proposals, and template drafts for Meta (`/api/setup`) |
+| [Settings](#settings) | Automatic sending, drafting, the reply wait and the WhatsApp check (`/api/settings`) |
+| [Metrics](#metrics) | The Overview's numbers and the events still waiting or dead (`/api/metrics`, `/api/events`) |
+| [Events](#events-what-happens-in-wingman-posted-to-your-system) | What Wingman posts to your system when something happens |
 
-   **Usage.** Every call made with a key is recorded against it: the method, the route's pattern (such as `/api/messages/{ref}/status`, never the raw path, so no phone number or id is kept), the status and how long it took, never anything from the body. The Settings page shows calls and errors per key per day for the last 30 days, and `GET /api/usage?from=2026-12-01&to=2026-12-23&key=3` gives the same (UTC days, both included; the last 30 days by default). Usage is kept for 90 days.
+The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing, wrong or revoked key, `409` when a message id is already used for another lead, and `422` for an invalid body. The document groups the routes by these areas and has an example of every request and response.
 
-   **Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself.
+### Keys and usage
 
-2. **Pass in each message a lead sends** (repeats are safe: the same `external_message_id` is stored once and answers `"duplicate": true`):
+On the Settings page, under *API keys*, give the key the name of the system that will use it (for example "ThirtyPlus operator") and copy the secret it shows: it starts with `wm_live_` and is shown only this once (Wingman keeps only a hash of it). Every `/api/` call sends it as `Authorization: Bearer <key>`; a missing, wrong or revoked key gets `401`. Give each system its own key, so you can see what each one does and revoke one without touching the others; revoking takes effect at once, with no restart. A key never opens the dashboard.
+
+`WINGMAN_API_KEY` in `.env` (at least 32 characters) still works: it is listed as the key "from .env". It is the fallback for setups from before keys; prefer keys made in the dashboard. Changing or removing it in `.env` revokes the old value at the next start.
+
+**Usage.** Every call made with a key is recorded against it: the method, the route's pattern (such as `/api/messages/{ref}/status`, never the raw path, so no phone number or id is kept), the status and how long it took, never anything from the body. The Settings page shows calls and errors per key per day for the last 30 days, and `GET /api/usage?from=2026-12-01&to=2026-12-23&key=3` gives the same (UTC days, both included; the last 30 days by default). Usage is kept for 90 days.
+
+**Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself.
+
+### Messages
+
+1. **Pass in each message a lead sends** (repeats are safe: the same `external_message_id` is stored once and answers `"duplicate": true`):
 
    ```bash
    curl -X POST https://wingman.example.com/api/messages/inbound \
@@ -271,7 +291,7 @@ If your business already runs its own system in front of its WhatsApp number (it
    ```
 
    Anything that isn't text (a photo, a voice note) goes as `"kind": "other", "label": "image"`; a person answers it. If the lead came from a click-to-WhatsApp ad, pass Meta's `referral.source_id` as `"ad_id"`: a lead from an ad listed in `path.yaml` `ads` is about that ad's offering (see [Which offering a lead is about](#which-offering-a-lead-is-about)).
-3. **Tell Wingman about messages your system sent itself** (a template, a flow, a person replying in your own chat), so it never drafts an answer to something already answered. A waiting draft is closed as "replied", as if you had replied yourself:
+2. **Tell Wingman about messages your system sent itself** (a template, a flow, a person replying in your own chat), so it never drafts an answer to something already answered. A waiting draft is closed as "replied", as if you had replied yourself:
 
    ```bash
    curl -X POST https://wingman.example.com/api/messages/outbound \
@@ -280,10 +300,7 @@ If your business already runs its own system in front of its WhatsApp number (it
           "text": "Hi Asha! Tickets are ₹1500.", "template": "mixer_offer",
           "sent_at": "2026-12-21T10:02:00+05:30"}'
    ```
-
-The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing, wrong or revoked key, `409` when a message id is already used for another lead, and `422` for an invalid body.
-
-4. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Set both, then restart:
+3. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Set both, then restart:
 
    ```
    RELAY_SEND_URL=https://your-system.example.com/wingman/send
@@ -316,7 +333,7 @@ The full description is the OpenAPI document at `/api/openapi.json` (it needs th
        return hmac.compare_digest("sha256=" + expected.hexdigest(), signature)
    ```
 
-5. **Report how far each reply got.** As your provider tells you, post `sent`, `delivered`, `read` or `failed` to Wingman, by your id (`?by=external_id`) or Wingman's message id:
+4. **Report how far each reply got.** As your provider tells you, post `sent`, `delivered`, `read` or `failed` to Wingman, by your id (`?by=external_id`) or Wingman's message id:
 
    ```bash
    curl -X POST "https://wingman.example.com/api/messages/wamid.HBgO.../status?by=external_id" \
@@ -325,6 +342,29 @@ The full description is the OpenAPI document at `/api/openapi.json` (it needs th
    ```
 
    Statuses only move forward, and the lead page shows the ticks. A failure puts the lead back in your waiting list and sends one alert; pass Meta's error code when you have it, so the owner sees what it means. Without `RELAY_SEND_URL`, a reply to a lead your system passed in is refused with a note to answer from your own system.
+
+
+### Approvals: decide drafts in your own system
+
+Your staff can approve drafts in your own UI instead of Wingman's Desk; both stay usable, and the same rules and records apply to each. With the same API key:
+
+- `GET /api/drafts?status=pending&lead_id=&since=&limit=&cursor=` lists drafts newest first (`status` defaults to `pending`; `all` for every status). It is for catching up; the `draft.needs_approval` and `draft.decided` events push changes as they happen.
+- `GET /api/drafts/{id}` has the reply, citations, failed checks, categories, why it needs a person, its status, `decided_by` and `decided_at`, and the lead's last 20 messages.
+- `POST /api/drafts/{id}/send` sends it, as written or with an edited `text` (then `sent_edited`); `POST /api/drafts/{id}/reply` sends the person's own `text` instead (`replied_by_owner`); `POST /api/drafts/{id}/handled-outside` sends nothing. Each needs `decided_by`, the person's name (up to 100 characters):
+
+  ```bash
+  curl -X POST https://wingman.example.com/api/drafts/42/send \
+    -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+    -d '{"decided_by": "Priya", "text": "Hi Asha, the mixer is ₹1500."}'
+  ```
+
+Each action acts only while that draft is still pending, so a screen that has fallen behind can't answer a lead that has moved on. Otherwise it answers `409 draft_not_pending` with the draft's current `status`, `decided_by` and `decided_at`, so a retry after a lost answer can tell its own decision from someone else's. When the lead's last message is over 24 hours old, the answer is `409 window_closed` and the draft is saved as `expired`. A channel that fails to send answers `502 send_failed` and the draft stays pending. A reply with no draft goes through `POST /api/messages/outbound`, as before.
+
+### Leads
+
+The lead list, in the order to deal with them, one lead as the Desk shows it, the brief before a call and the template proposals are described with [the lead list](#the-lead-list-whom-to-deal-with-first). Which offering a lead is about is set with `POST /api/leads/{id}/offering` (see [Which offering a lead is about](#which-offering-a-lead-is-about)); a call's outcome with `POST /api/leads/outcomes` and a conversion with `POST /api/leads/conversions` (see [Conversion path](#conversion-path)).
+
+As the Desk's reply box does, `POST /api/leads/{id}/reply` with `{"decided_by": "crm", "text": "..."}` sends a person's own reply to a lead whether or not a draft is waiting (a waiting draft becomes `replied_by_owner`; `409 window_closed` after 24 hours), and `POST /api/leads/{id}/handled-outside` with `{"decided_by": "crm"}` marks it dealt with another way, sending nothing. To answer one given draft, use [the approval routes](#approvals-decide-drafts-in-your-own-system), which also check it is still waiting.
 
 ### Lead events: what happens in your system, told to Wingman
 
@@ -342,58 +382,6 @@ curl -X POST https://wingman.example.com/api/leads/events \
 - `data` is optional: a small JSON object (up to 2 KB) such as an amount or a ticket code.
 
 The answer is `200` with `{"lead_id", "event_id", "duplicate"}`, or `404 lead_not_found` when Wingman never had a message from that lead (safe to ignore). An id already used for another lead or another event answers `409 event_id_conflict`. The event shows in the chat's info panel as "Payment received", "Ticket issued" and so on, with when it happened, and a stage that starts on it moves the lead on (see [Moving leads along the path](#moving-leads-along-the-path)).
-
-### Events: what happens in Wingman, posted to your system
-
-Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 characters) and Wingman posts each of these as it happens, whatever channel the lead is on:
-
-| Event | When | `data` |
-|---|---|---|
-| `lead.created` | A lead Wingman hadn't seen before | empty |
-| `message.received` | A lead's message is stored | `message` |
-| `message.sent` | A reply is stored: sent by Wingman (`sender` `assistant`), the owner (`owner`) or reported by your system (`api`) | `message`, with `draft_id` |
-| `message.status_changed` | A reply's delivery status moves forward | `message`, `status`, `error_code`, `error`, `at` |
-| `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
-| `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text`, `decided_by` (`desk`, `auto`, the name given through the approval API, or null when an event closed it) |
-| `lead.stage_changed` | The lead entered a stage of `path.yaml` | `stage`: `id`, `reason`, `entered_at`; `previous`: `id` (null for its first stage) |
-| `lead.outcome_recorded` | How a step you do yourself (a call) went, recorded on the Desk or with `POST /api/leads/outcomes` | `outcome`: `outcome` (`converted`, `maybe`, `not_interested`, `no_answer`), `reason`, `stage` (the lead's stage then), `source` (`desk` or `api`), `external_id`, `recorded_at` |
-| `lead.converted` | The lead converted: the confirmation template was sent, or it was marked converted | `conversion`: `offering_id`, `how` (`sent`, `reported`, `desk` or `api`), `message_id`, `converted_at` |
-| `lead.interest_changed` | How interested the lead looks changes (warm, cool, cold) | `interest`: `level`, `reasons`, `rules_version`, `at`; `previous`: `level`, `reasons` (null the first time) |
-| `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
-| `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, or new offerings at `offerings_url`. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the fetched offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`) |
-| `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`), `target`, `before`, `after`, `by` (the key's name, or `dashboard`), `forced` |
-| `setup.proposal_ready` | A setup run finished (from the Setup page or `POST /api/setup/runs`). `lead` is null | `run_id`, `proposal_id` (null when it failed before proposing), `error`, `cost_usd` |
-| `template.status_changed` | Meta reviewed a submitted template draft, or changed its category; an approved one is in templates.yaml by then. `lead` is null | `draft_id`, `name`, `language`, `meta_id`, `status`, `reason`, `category`, `recategorised` |
-
-Each is one JSON POST:
-
-```json
-{
-  "id": "6f1c0b9e-...",
-  "type": "message.received",
-  "created_at": "2026-12-21T10:00:00+00:00",
-  "lead": {"id": 7, "channel": "relay", "external_id": "lead-42", "display_name": "Asha", "source": null},
-  "data": {"message": {"id": 31, "external_id": "msg-9", "direction": "in", "sender": "lead", "text": "Is Saturday free?", "...": "..."}}
-}
-```
-
-with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. To check from your side, `GET /api/events?status=dead` (or `pending`; `limit`, and `cursor` from `next_cursor`) lists them with their attempts and the last error (a status code or an error type), and `POST /api/events/{id}/retry` sends a dead one again, with a fresh 24 hours: it goes before the lead's later waiting events, so those still arrive after it (events of the lead already delivered while it was dead stay delivered). A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
-
-### Approvals: decide drafts in your own system
-
-Your staff can approve drafts in your own UI instead of Wingman's Desk; both stay usable, and the same rules and records apply to each. With the same API key:
-
-- `GET /api/drafts?status=pending&lead_id=&since=&limit=&cursor=` lists drafts newest first (`status` defaults to `pending`; `all` for every status). It is for catching up; the `draft.needs_approval` and `draft.decided` events push changes as they happen.
-- `GET /api/drafts/{id}` has the reply, citations, failed checks, categories, why it needs a person, its status, `decided_by` and `decided_at`, and the lead's last 20 messages.
-- `POST /api/drafts/{id}/send` sends it, as written or with an edited `text` (then `sent_edited`); `POST /api/drafts/{id}/reply` sends the person's own `text` instead (`replied_by_owner`); `POST /api/drafts/{id}/handled-outside` sends nothing. Each needs `decided_by`, the person's name (up to 100 characters):
-
-  ```bash
-  curl -X POST https://wingman.example.com/api/drafts/42/send \
-    -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
-    -d '{"decided_by": "Priya", "text": "Hi Asha, the mixer is ₹1500."}'
-  ```
-
-Each action acts only while that draft is still pending, so a screen that has fallen behind can't answer a lead that has moved on. Otherwise it answers `409 draft_not_pending` with the draft's current `status`, `decided_by` and `decided_at`, so a retry after a lost answer can tell its own decision from someone else's. When the lead's last message is over 24 hours old, the answer is `409 window_closed` and the draft is saved as `expired`. A channel that fails to send answers `502 send_failed` and the draft stays pending. A reply with no draft goes through `POST /api/messages/outbound`, as before.
 
 ### Insights: what Wingman notices about each lead
 
@@ -461,6 +449,58 @@ To check signals against the real model (costs a few cents; needs Claude credent
 uv run python scripts/eval_signals.py
 ```
 
+### Knowledge
+
+Read and change the knowledge files with the same checks as the dashboard's editor, list and restore versions, reload after editing on disk, and fetch the template list from Meta: see [Your own business](#your-own-business).
+
+### Setup
+
+Start a setup run, review its proposal item by item, and draft, check and submit missing templates: see [Setup agent](#setup-agent-a-proposed-path-from-your-templates).
+
+### Settings
+
+Each category's and stage's mode with its readiness, the drafting model and effort, the reply wait, WhatsApp's connection (`POST /api/settings/whatsapp/check` asks Meta about the number, sending nothing) and the history of changes: see [Sending the path's templates](#sending-the-paths-templates).
+
+### Metrics
+
+The Overview's numbers and conversions, and the outgoing events still waiting or dead, with a retry: see [Conversions](#conversions) and [Events](#events-what-happens-in-wingman-posted-to-your-system).
+
+### Events: what happens in Wingman, posted to your system
+
+Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 characters) and Wingman posts each of these as it happens, whatever channel the lead is on:
+
+| Event | When | `data` |
+|---|---|---|
+| `lead.created` | A lead Wingman hadn't seen before | empty |
+| `message.received` | A lead's message is stored | `message` |
+| `message.sent` | A reply is stored: sent by Wingman (`sender` `assistant`), the owner (`owner`) or reported by your system (`api`) | `message`, with `draft_id` |
+| `message.status_changed` | A reply's delivery status moves forward | `message`, `status`, `error_code`, `error`, `at` |
+| `draft.needs_approval` | A draft waits for a person | `draft`: `reply`, `categories`, `needs_human`, `reason`, `check_failures` |
+| `draft.decided` | A draft leaves the waiting list | `draft`: `status` (`sent`, `sent_edited`, `auto_sent`, `replied_by_owner`, `handled_outside`, `superseded`, `expired`), `final_text`, `decided_by` (`desk`, `auto`, the name given through the approval API, or null when an event closed it) |
+| `lead.stage_changed` | The lead entered a stage of `path.yaml` | `stage`: `id`, `reason`, `entered_at`; `previous`: `id` (null for its first stage) |
+| `lead.outcome_recorded` | How a step you do yourself (a call) went, recorded on the Desk or with `POST /api/leads/outcomes` | `outcome`: `outcome` (`converted`, `maybe`, `not_interested`, `no_answer`), `reason`, `stage` (the lead's stage then), `source` (`desk` or `api`), `external_id`, `recorded_at` |
+| `lead.converted` | The lead converted: the confirmation template was sent, or it was marked converted | `conversion`: `offering_id`, `how` (`sent`, `reported`, `desk` or `api`), `message_id`, `converted_at` |
+| `lead.interest_changed` | How interested the lead looks changes (warm, cool, cold) | `interest`: `level`, `reasons`, `rules_version`, `at`; `previous`: `level`, `reasons` (null the first time) |
+| `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
+| `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, or new offerings at `offerings_url`. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the fetched offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`) |
+| `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`), `target`, `before`, `after`, `by` (the key's name, or `dashboard`), `forced` |
+| `setup.proposal_ready` | A setup run finished (from the Setup page or `POST /api/setup/runs`). `lead` is null | `run_id`, `proposal_id` (null when it failed before proposing), `error`, `cost_usd` |
+| `template.status_changed` | Meta reviewed a submitted template draft, or changed its category; an approved one is in templates.yaml by then. `lead` is null | `draft_id`, `name`, `language`, `meta_id`, `status`, `reason`, `category`, `recategorised` |
+
+Each is one JSON POST:
+
+```json
+{
+  "id": "6f1c0b9e-...",
+  "type": "message.received",
+  "created_at": "2026-12-21T10:00:00+00:00",
+  "lead": {"id": 7, "channel": "relay", "external_id": "lead-42", "display_name": "Asha", "source": null},
+  "data": {"message": {"id": 31, "external_id": "msg-9", "direction": "in", "sender": "lead", "text": "Is Saturday free?", "...": "..."}}
+}
+```
+
+with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. To check from your side, `GET /api/events?status=dead` (or `pending`; `limit`, and `cursor` from `next_cursor`) lists them with their attempts and the last error (a status code or an error type), and `POST /api/events/{id}/retry` sends a dead one again, with a fresh 24 hours: it goes before the lead's later waiting events, so those still arrive after it (events of the lead already delivered while it was dead stay delivered). A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
+
 ## Configuration
 
 All settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
@@ -507,7 +547,7 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 2. ~~**WhatsApp Cloud API and your own systems:** receiving, sending and delivery status; an API to pass messages in, events posted to your system, and approvals from it.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
 3. ~~**Setup agent:** reading your WhatsApp templates, proposing your conversion path, reviewing and applying it on the Setup page, drafting the templates you are missing and submitting them to WhatsApp.~~ Done (see [Setup agent](#setup-agent-a-proposed-path-from-your-templates)).
 4. ~~**Conversion path:** interest levels, moving leads along the path, facts every lead must see, a call list and briefs for hand-offs, sending the path's templates, and conversion tracking.~~ Done (see [Conversion path](#conversion-path) and [Insights](#insights-what-wingman-notices-about-each-lead)).
-5. **APIs for outside systems:** everything the dashboard does, through the API (one lead's details and its offering, call briefs, template proposals, knowledge, the setup agent and template drafts, settings and numbers), with an API key per system and a record of each key's calls and Claude spend.
+5. ~~**APIs for outside systems:** everything the dashboard does, through the API (one lead's details and its offering, call briefs, template proposals, knowledge, the setup agent and template drafts, settings and numbers), with an API key per system and a record of each key's calls and Claude spend.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
 6. **Evals, metrics and learning** from what converted.
 7. **MCP server**, so you can ask Claude "who's warm today?", built on the same API.
 

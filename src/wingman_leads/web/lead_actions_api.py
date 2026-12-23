@@ -11,7 +11,7 @@ the same. Auth and error shape are the messaging API's (`web/api.py`); `{ref}` f
 """
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
@@ -19,11 +19,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
-from wingman_leads.core import lead_facts, lead_offerings, opening, template_sends
+from wingman_leads.core import actions, lead_facts, lead_offerings, opening, template_sends
+from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.db.models import Lead, LeadBrief, TemplateSend
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web import brief_page
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
 from wingman_leads.web.approvals import DecidedBy
 from wingman_leads.web.leads_api import _BY, _CHANNEL, _LOOKUP, Interest, LeadStageOut, _lookup
 
@@ -172,6 +173,114 @@ def suggest_opening(
         )
         session.commit()
         return _brief(session, lead, k, deps.clock())
+
+
+# ---------------------------------------------------------------- replying with no draft
+
+
+class LeadReplyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decided_by: DecidedBy
+    text: str = Field(max_length=MAX_TEXT, description="The person's own reply.")
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("the reply can't be blank")
+        return value
+
+
+class LeadHandledBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decided_by: DecidedBy
+
+
+class LeadClosed(BaseModel):
+    lead_id: int
+    action: Literal["reply", "handled-outside"]
+
+
+@router.post(
+    "/leads/{ref}/reply",
+    response_model=LeadClosed,
+    responses={
+        **_AUTH,
+        **_LOOKUP,
+        409: {
+            "model": ErrorBody,
+            "description": "`window_closed`: the lead's last message is over 24 hours old.",
+        },
+        502: {
+            "model": ErrorBody,
+            "description": "`send_failed`, or `send_unclear` when it may have gone out.",
+        },
+    },
+    summary="Reply to a lead in a person's own words",
+    description="As the Desk's reply box: sent as the owner, whether or not a draft is "
+    "waiting. A waiting draft becomes `replied_by_owner`; one not yet written is cancelled. "
+    "To answer a given draft, `POST /api/drafts/{draft_id}/reply` also checks it is still "
+    "waiting.",
+)
+def reply_to_lead(
+    request: Request,
+    ref: str,
+    body: LeadReplyBody,
+    by: _BY = "wingman_id",
+    channel: _CHANNEL = None,
+) -> LeadClosed:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        lead = _lookup(session, ref, by, channel)
+        try:
+            actions.reply_myself(
+                session,
+                lead.id,
+                body.text.strip(),
+                core=deps.core,
+                now=deps.clock(),
+                decided_by=body.decided_by,
+            )
+        except WindowClosed:
+            raise ApiError(
+                409,
+                "window_closed",
+                "The lead's last message is more than 24 hours old, so WhatsApp allows no free "
+                "text.",
+            ) from None
+        except ChannelError as error:
+            raise ApiError(
+                502,
+                "send_unclear" if error.reason in UNKNOWN_OUTCOMES else "send_failed",
+                str(error),
+                extra={"reason": error.reason},
+            ) from None
+        return LeadClosed(lead_id=lead.id, action="reply")
+
+
+@router.post(
+    "/leads/{ref}/handled-outside",
+    response_model=LeadClosed,
+    responses={**_AUTH, **_LOOKUP},
+    summary="Mark a lead handled outside the chat",
+    description="As the Desk's button: nothing is sent; a waiting draft becomes "
+    '`handled_outside`, one not yet written is cancelled, and a late "not delivered" won\'t '
+    "reopen the lead.",
+)
+def lead_handled_outside(
+    request: Request,
+    ref: str,
+    body: LeadHandledBody,
+    by: _BY = "wingman_id",
+    channel: _CHANNEL = None,
+) -> LeadClosed:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        lead = _lookup(session, ref, by, channel)
+        actions.handled_outside(session, lead.id, now=deps.clock(), decided_by=body.decided_by)
+        return LeadClosed(lead_id=lead.id, action="handled-outside")
 
 
 def _brief(session: Session, lead: Lead, k: Knowledge, now: datetime) -> Brief:
