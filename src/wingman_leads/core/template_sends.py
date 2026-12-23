@@ -326,10 +326,60 @@ def retire(session: Session, lead_id: int, template: str, now: datetime) -> None
         row.decided_at = now
 
 
-def dismiss(row: TemplateSend, now: datetime) -> None:
+def dismiss(row: TemplateSend, now: datetime, by: str = "desk") -> None:
     row.status = "dismissed"
     row.decided_at = now
-    row.decided_by = "desk"
+    row.decided_by = by
+
+
+def act_on_proposal(
+    session: Session,
+    core,
+    k: Knowledge,
+    lead_id: int,
+    send_id: int,
+    action: str,
+    values: dict[str, str] | None,
+    *,
+    by: str,
+    now: datetime,
+    changes: dict[str, str] | None = None,
+) -> tuple[TemplateSend, bool] | None:
+    """Send or dismiss a stage's proposal, the one way the Desk and the API both do it (BW-87):
+    with the lead locked, so two at once act once. `values` is the whole set (the Desk's form);
+    `changes` only those changed, over the values as they would go out now (`fresh`).
+
+    Returns None for a proposal that isn't this lead's, else the row and whether this call
+    acted: False when it was already decided (or the stage's template changed since, which
+    supersedes it). A failed send keeps the proposal waiting with the values tried and why,
+    commits that, and raises `CantSend` or `ChannelError`. Commits."""
+    lead = lock_lead(session, lead_id)
+    row = session.get(TemplateSend, send_id, populate_existing=True)
+    if lead is None or row is None or row.lead_id != lead_id or row.source != "stage":
+        session.rollback()
+        return None
+    if row.status == "pending" and stale(row, k):
+        # path.yaml changed the stage's template since: this proposal is no longer its.
+        row.status = "superseded"
+    if row.status != "pending":
+        # Already sent, dismissed or replaced, maybe in another tab or by another system.
+        session.commit()
+        return row, False
+    if action == "dismiss":
+        dismiss(row, now, by)
+        session.commit()
+        return row, True
+    if changes is not None:
+        template = pick(k, row.template)
+        current = fresh(session, row, lead, template, k) if template else dict(row.values)
+        values = {**current, **changes}
+    try:
+        decide(session, core, row, lead, k, values, by=by, now=now)
+    except (CantSend, ChannelError):
+        session.commit()
+        raise
+    session.commit()
+    return row, True
 
 
 def pending(session: Session, lead_id: int) -> TemplateSend | None:
