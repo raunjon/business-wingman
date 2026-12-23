@@ -70,11 +70,11 @@ def drafts(world: World) -> list[Draft]:
 # ---------------------------------------------------------------- the key
 
 
-def test_no_key_configured_means_no_api(tmp_path):
+def test_with_no_key_made_every_call_is_refused(tmp_path):
     world = World(tmp_path)
     try:
-        assert post(world, INBOUND, message_in()).status_code == 404
-        assert world.client.get("/api/openapi.json", headers=AUTH).status_code == 404
+        assert post(world, INBOUND, message_in()).status_code == 401
+        assert world.client.get("/api/openapi.json", headers=AUTH).status_code == 401
         assert count(world, Lead) == 0
     finally:
         world.engine.dispose()
@@ -159,6 +159,7 @@ def test_openapi_document(world):
         "/api/drafts/{draft_id}/send",
         "/api/drafts/{draft_id}/reply",
         "/api/drafts/{draft_id}/handled-outside",
+        "/api/usage",
     }
     assert doc["components"]["securitySchemes"]["apiKey"]["scheme"] == "bearer"
     # Only the API: the dashboard's routes are not part of it.

@@ -32,7 +32,15 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
-from wingman_leads.core import interest, lead_facts, lead_offerings, signals, stages, template_sends
+from wingman_leads.core import (
+    api_keys,
+    interest,
+    lead_facts,
+    lead_offerings,
+    signals,
+    stages,
+    template_sends,
+)
 from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
@@ -109,6 +117,12 @@ class WorkerThread(threading.Thread):
     def run_once(self, now: datetime) -> list[int]:
         """One pass over the leads due at `now`. Never raises."""
         deps = self._deps
+        try:
+            # API usage past its retention (BW-84); a failure here never stops drafting.
+            with deps.session_factory() as session:
+                api_keys.prune(session, now)
+        except Exception as error:
+            log.error("pruning API usage failed: %s", type(error).__name__)
         try:
             with deps.session_factory() as session:
                 return process_due(

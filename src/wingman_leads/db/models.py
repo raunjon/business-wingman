@@ -1,10 +1,20 @@
 """What Wingman remembers: leads, their messages, drafted replies, per-category modes and the
 drafting model chosen on the Settings page."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal, get_args
 
-from sqlalchemy import JSON, Enum, Float, ForeignKey, String, Text, UniqueConstraint, event
+from sqlalchemy import (
+    JSON,
+    Date,
+    Enum,
+    Float,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    event,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from wingman_leads.assistant.models import Effort
@@ -46,6 +56,8 @@ TemplateSendStatus = Literal[
 ]
 # Who asked for it: a stage the lead reached, the owner on the Desk, or the messaging API.
 TemplateSendSource = Literal["stage", "desk", "api"]
+# Where an API key came from (BW-84): created on the Settings page, or WINGMAN_API_KEY in .env.
+ApiKeySource = Literal["dashboard", "env"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
@@ -562,3 +574,38 @@ class TemplateDraft(Base):
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # The knowledge version that added it to templates.yaml once approved.
     added_version: Mapped[str | None] = mapped_column(String(64))
+
+
+class ApiKey(Base):
+    """A key another system calls the API with (BW-84). Only a hash of the secret is kept; the
+    secret itself is shown once, when the key is made. A revoked key is refused at once."""
+
+    __tablename__ = "api_keys"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+    source: Mapped[str] = mapped_column(_choice(ApiKeySource, "api_key_source"))
+    # SHA-256 of the secret, hex. The secret is random and long, so a fast hash is enough.
+    secret_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    # What the owner sees to tell keys apart: the secret's start ("wm_live_ab12…"), never more.
+    hint: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class ApiCall(Base):
+    """One `/api/` call made with a key (BW-84): the route's pattern (never the raw path, which
+    can hold a phone number), the answer's status and how long it took. Nothing from the body."""
+
+    __tablename__ = "api_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    api_key_id: Mapped[int] = mapped_column(ForeignKey("api_keys.id"), index=True)
+    method: Mapped[str] = mapped_column(String(10))
+    route: Mapped[str] = mapped_column(String(200))
+    status: Mapped[int]
+    duration_ms: Mapped[int]
+    at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    # The UTC day of `at`, so per-day totals group the same way on SQLite and Postgres.
+    day: Mapped[date] = mapped_column(Date, index=True)

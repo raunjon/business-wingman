@@ -2,8 +2,8 @@
 
 Pages are server-rendered with Jinja; htmx (vendored in ``static/``) adds partial
 updates where a page needs them. Every route except ``/healthz``, ``/login``,
-``/static``, Meta's ``/webhooks/whatsapp`` and the messaging API (``/api/``, which needs
-``WINGMAN_API_KEY`` instead) needs a logged-in session.
+``/static``, Meta's ``/webhooks/whatsapp`` and the API (``/api/``, which needs an API key
+instead) needs a logged-in session.
 """
 
 import hashlib
@@ -269,9 +269,8 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     # Meta's webhook: public (Meta has no session), and only there when WhatsApp is set up.
     if deps.settings.whatsapp_configured:
         app.include_router(webhooks.router)
-    # The messaging API for a business's own system: only with a key, and never behind a login.
-    if deps.settings.wingman_api_key is not None:
-        api.install(app, deps.settings.wingman_api_key.get_secret_value())
+    # The API for a business's own system: API keys, never a login (BW-84).
+    api.install(app)
     # Switched off, the simulator's routes don't exist at all (404), not just hidden.
     if deps.settings.simulator_enabled:
         app.include_router(simulator.router)

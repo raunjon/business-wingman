@@ -1,11 +1,11 @@
 """The settings page: the drafting model, the WhatsApp connection, per-category stats and modes,
-and live knowledge reload.
+live knowledge reload, and API keys with their usage (BW-84).
 
 Needs a logged-in session, like every dashboard page.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
-from wingman_leads.core import template_sends
+from wingman_leads.core import api_keys, template_sends
 from wingman_leads.core.automation import category_stats, set_mode
 from wingman_leads.core.drafting import current_choice, save_choice
 from wingman_leads.core.reply_wait import MAX_SECONDS, clear_wait, current_wait, save_wait
@@ -101,6 +101,28 @@ def reload_knowledge(request: Request) -> Response:
     return _render(request, reload=result, status_code=200 if result.ok else 422)
 
 
+@router.post("/settings/api-keys")
+def create_api_key(request: Request, name: Annotated[str, Form()] = "") -> Response:
+    """Make a key and show its secret, this once: the page is rendered here, not redirected to,
+    so the secret is never in a URL or the session."""
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        try:
+            key, secret = api_keys.create(session, name, now=deps.clock())
+        except ValueError as exc:
+            return _render(request, api_key_error=str(exc), status_code=400)
+    return _render(request, new_key=(key.name, secret))
+
+
+@router.post("/settings/api-keys/{key_id}/revoke")
+def revoke_api_key(request: Request, key_id: int) -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        if api_keys.revoke(session, key_id, now=deps.clock()) is None:
+            return _render(request, api_key_error="There is no such key.", status_code=404)
+    return RedirectResponse("/settings#api-keys", status_code=303)
+
+
 @router.post("/settings/whatsapp/check")
 async def check_whatsapp(request: Request) -> Response:
     channel = request.app.state.deps.core.channels.get(webhooks.CHANNEL)
@@ -173,6 +195,8 @@ def _render(
     error: str | None = None,
     reload: ReloadResult | None = None,
     whatsapp_check: NumberCheck | str | None = None,
+    new_key: tuple[str, str] | None = None,
+    api_key_error: str | None = None,
     status_code: int = 200,
 ) -> Response:
     deps = request.app.state.deps
@@ -194,6 +218,9 @@ def _render(
         reply_wait = current_wait(session, knowledge.settings.debounce_seconds)
         whatsapp = whatsapp_status(session, deps.settings)
         events = events_status(session, deps.settings)
+        today = deps.clock().date()
+        keys = api_keys.all_keys(session)
+        usage = api_keys.usage(session, today - timedelta(days=api_keys.USAGE_DAYS - 1), today)
     return request.app.state.templates.TemplateResponse(
         request,
         "settings.html",
@@ -220,6 +247,11 @@ def _render(
             # A `NumberCheck` when Meta answered, the sentence saying why when it didn't.
             "whatsapp_number": whatsapp_check if isinstance(whatsapp_check, NumberCheck) else None,
             "whatsapp_check_error": whatsapp_check if isinstance(whatsapp_check, str) else None,
+            "api_keys": keys,
+            "api_usage": usage,
+            "usage_days": api_keys.USAGE_DAYS,
+            "new_key": new_key,
+            "api_key_error": api_key_error,
         },
         status_code=status_code,
     )
