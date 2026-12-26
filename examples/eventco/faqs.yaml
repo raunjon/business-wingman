@@ -37,10 +37,13 @@
   answer: >-
     Tell us you're interested and a team member will call you for a short chat to
     answer your questions and confirm your booking. After the call they'll send
-    the event's payment link, and you're booked once payment is through.
+    the event's payment link, and you're booked once payment is through. Your
+    ticket then comes here on WhatsApp automatically, usually within a few
+    minutes of your payment.
 
 - id: parking
   question: Is there parking at the venue?
   answer: >-
     There is limited street parking nearby. Most guests take a cab or an
     auto-rickshaw.
+

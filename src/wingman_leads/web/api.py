@@ -453,7 +453,8 @@ class EventStored(BaseModel):
     summary="Tell Wingman something happened to a lead",
     description="Records the event on the lead and shows it in the chat's info panel. A stage "
     "of path.yaml that starts on it moves the lead on (applied in `occurred_at` order; a "
-    "repeated `external_event_id` moves nothing).",
+    "repeated `external_event_id` moves nothing). A `payment_received` or `cancelled` "
+    "supersedes a draft waiting for the lead, which is drafted again knowing it.",
 )
 def lead_event(body: LeadEventIn, request: Request) -> EventStored:
     deps = request.app.state.deps
@@ -569,7 +570,8 @@ class OutcomeStored(BaseModel):
     },
     summary="Record how a call went",
     description="Records the outcome on the lead, as Converted / Maybe / Not interested / No "
-    "answer on the Desk's brief does, and sends `lead.outcome_recorded`.",
+    "answer on the Desk's brief does, and sends `lead.outcome_recorded`. A draft waiting for "
+    "the lead is superseded and drafted again knowing it.",
 )
 def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
     deps = request.app.state.deps

@@ -146,6 +146,12 @@ A fact counts when a delivered message carries it: the date, time or price writt
 
 The drafter is told which of the next stage's `required_facts` the lead hasn't received yet (only those the offering has), and works them into its reply where they fit. The Desk's Stage section shows what the lead has seen and what is still to tell before the next stage. When the next stage asks for money (its template carries `offering.payment_link`), it says the stage waits until the lead has seen the rest, and Wingman holds such a template back until then (see [Sending the path's templates](#sending-the-paths-templates)).
 
+#### What the drafter knows about the lead
+
+With each draft, the drafter is told what has happened to the lead, so it can answer "I paid, where is my ticket?" or "nobody called me" from what actually happened: the lead's stage and when it entered it, its latest events (`payment_received`, `cancelled` and your own, up to five) with their times, the last call's outcome with its reason, and whether it converted for its offering. Times are in the knowledge's time zone and relative to now ("12 minutes ago"). Nothing new is stored: it is read from the stage, events, outcomes and conversions at drafting time, and left out for a lead nothing has happened to yet.
+
+The drafter uses it only to answer the lead, in plain words, never quoting stage, event or outcome names. When the lead and the status disagree (the lead says they paid, no `payment_received` has arrived and more than half an hour has passed), it hands the lead to a person. A payment, a cancellation or a call outcome arriving for a lead supersedes a draft waiting for you (or one being written), and the lead's unanswered messages are drafted again with it, as for a change of offering.
+
 #### The brief before a call, and how it went
 
 A lead at a step you do yourself (a `human` stage, such as EventCo's Call) gets a brief: open it from a row on the Leads page's **To call** view, or **Open the brief** in the Desk's Stage section. It is one page, made for a phone: a Call button when the lead's id is a phone number, the stage and offering, how interested the lead looks and why, what it has seen and what is still to tell, its objections and questions in its own words, its own messages, and what was sent to it. Everything quoted there is the lead's own text.
@@ -381,6 +387,8 @@ curl -X POST https://wingman.example.com/api/leads/events \
 - `event` is `payment_received`, `cancelled`, or one of your own events listed under `events` in `path.yaml` (see [Conversion path](#conversion-path)). Anything else answers `422 unknown_event`; after you take an event out of `path.yaml` and Reload, it is refused.
 - `data` is optional: a small JSON object (up to 2 KB) such as an amount or a ticket code.
 
+A `payment_received` or `cancelled` supersedes a draft waiting for that lead, and its unanswered messages are drafted again knowing it (see [What the drafter knows about the lead](#what-the-drafter-knows-about-the-lead)); so does an outcome from `POST /api/leads/outcomes`.
+
 The answer is `200` with `{"lead_id", "event_id", "duplicate"}`, or `404 lead_not_found` when Wingman never had a message from that lead (safe to ignore). An id already used for another lead or another event answers `409 event_id_conflict`. The event shows in the chat's info panel as "Payment received", "Ticket issued" and so on, with when it happened, and a stage that starts on it moves the lead on (see [Moving leads along the path](#moving-leads-along-the-path)).
 
 ### Insights: what Wingman notices about each lead
@@ -447,6 +455,12 @@ To check signals against the real model (costs a few cents; needs Claude credent
 
 ```bash
 uv run python scripts/eval_signals.py
+```
+
+And how drafts use the lead's status (a lead who just paid asks for the ticket, one who says they paid with no payment after an hour, one whose call went unanswered):
+
+```bash
+uv run python scripts/eval_status.py
 ```
 
 ### Knowledge

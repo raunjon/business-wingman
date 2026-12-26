@@ -66,6 +66,9 @@ def busy_lead(world) -> int:
     )
     world.client.post(f"/leads/{lead_id}/outcome", data={"outcome": "maybe", "reason": "Later"})
     world.client.post(f"/leads/{lead_id}/conversions")
+    # The outcome superseded the waiting draft (BW-93): drafted again, it waits once more.
+    world.queue_drafts(result(needs_human=True, needs_human_reason="payment"))
+    world.worker_pass()
     return lead_id
 
 
