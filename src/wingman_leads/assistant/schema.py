@@ -82,6 +82,44 @@ class HistoryItem(BaseModel):
     at: datetime
 
 
+class StatusEvent(BaseModel):
+    """Something the business's system (or the Desk) recorded for the lead: a payment, a
+    cancellation, or one of the path's own events, by its event name."""
+
+    name: str
+    at: datetime
+
+
+class StatusOutcome(BaseModel):
+    """How the latest call went, in the Desk's words (No answer), with the owner's reason."""
+
+    outcome: str
+    reason: str
+    at: datetime
+
+
+class LeadStatus(BaseModel):
+    """Where the lead is, as the drafter sees it (BW-93): read from the stage, lead events,
+    outcomes and conversions at drafting time (core/lead_status.py). Nothing here is stored."""
+
+    # The stage's name from path.yaml, and when the lead entered it.
+    stage: str | None = None
+    stage_since: datetime | None = None
+    # The latest events, oldest first.
+    events: list[StatusEvent] = []
+    outcome: StatusOutcome | None = None
+    # When the lead converted for the offering it is on now.
+    converted_at: datetime | None = None
+
+    def empty(self) -> bool:
+        return (
+            self.stage is None
+            and not self.events
+            and self.outcome is None
+            and self.converted_at is None
+        )
+
+
 class DraftOutcome(BaseModel):
     """What one drafting attempt produced: a result, or an error saying why there is none."""
 

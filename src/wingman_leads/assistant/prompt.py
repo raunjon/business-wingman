@@ -2,19 +2,20 @@
 
 The system prompt is built only from the knowledge files, so it is byte-identical for every
 lead while the knowledge version stays the same, and can be cached. Everything that changes
-per request (the time, the offering, the conversation) goes in the user turn.
+per request (the time, the offering, the lead's status, the conversation) goes in the user
+turn.
 
 Change ``PROMPT_VERSION`` whenever the wording or layout below changes: it is stored on every
 draft, so results can be compared between prompt versions.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from wingman_leads.assistant.schema import HistoryItem
+from wingman_leads.assistant.schema import HistoryItem, LeadStatus
 from wingman_leads.knowledge.models import Knowledge, Offering, SignalDef
 
-PROMPT_VERSION = "draft-v5"
+PROMPT_VERSION = "draft-v6"
 
 
 def build_system_prompt(k: Knowledge) -> str:
@@ -50,10 +51,11 @@ def build_user_turn(
     tz: str,
     offering_id: str | None = None,
     missing: list[str] | None = None,
+    status: LeadStatus | None = None,
 ) -> str:
     """The per-request part: local time first, then the offering (if known) and the facts
-    about it the lead hasn't received yet (BW-79), then the conversation oldest first, ending
-    with the instruction to draft."""
+    about it the lead hasn't received yet (BW-79), then what has happened to the lead (BW-93),
+    then the conversation oldest first, ending with the instruction to draft."""
     zone = ZoneInfo(tz)
     local = now.replace(tzinfo=zone) if now.tzinfo is None else now.astimezone(zone)
     lines = [f"Current local time: {_when(local)}"]
@@ -67,6 +69,8 @@ def build_user_turn(
                 + " yet. Work them into the reply where they fit naturally, from the "
                 "offering's entry; don't list them all at once."
             )
+    if status is not None and not status.empty():
+        lines += _status(status, local, zone)
     if not any(item.direction == "out" for item in history):
         lines.append("This is the first reply to this lead.")
     lines += ["", "Conversation so far:"]
@@ -142,8 +146,54 @@ def _rules(k: Knowledge) -> str:
             "example ev1 for [offering:ev1]), or null when the messages don't make it clear. "
             "If the conversation names the offering the lead is asking about, keep it unless "
             "the lead clearly asks about another.",
+            "12. When the request says what has happened to this lead (its stage, events such "
+            "as a payment or a cancellation, the last call and whether they converted), use it "
+            "only to answer the lead: tell them where things stand in plain words, and never "
+            "quote the status lines, stage names, event names or outcome names as written. If "
+            "the lead says something happened that the status doesn't show (for example the "
+            "lead says they paid but no payment has arrived) and more than 30 minutes have "
+            "passed since, or the status contradicts the lead in any other way, set "
+            "needs_human to true and say a team member will check. If what they describe "
+            "happened only minutes ago, it may still be on its way: say so.",
         ]
     )
+
+
+def _status(status: LeadStatus, now: datetime, zone: ZoneInfo) -> list[str]:
+    """What has happened to the lead, each time in the business's zone and relative to now."""
+
+    def when(moment: datetime) -> str:
+        local = moment.replace(tzinfo=zone) if moment.tzinfo is None else moment.astimezone(zone)
+        return f"{_when(local)} ({_ago(now - local)})"
+
+    lines = ["", "What has happened to this lead (for answering them; never quote it):"]
+    if status.stage is not None:
+        since = f", since {when(status.stage_since)}" if status.stage_since else ""
+        lines.append(f"- Stage: {status.stage}{since}")
+    for event in status.events:
+        name = event.name.replace("_", " ")
+        lines.append(f"- {name[:1].upper()}{name[1:]}: {when(event.at)}")
+    if status.outcome is not None:
+        reason = f' ("{status.outcome.reason}")' if status.outcome.reason else ""
+        lines.append(f"- Last call: {status.outcome.outcome}{reason}, {when(status.outcome.at)}")
+    if status.converted_at is not None:
+        lines.append(f"- Converted: {when(status.converted_at)}")
+    return lines
+
+
+def _ago(delta: timedelta) -> str:
+    """``12 minutes ago``, ``in 5 minutes`` or ``just now``."""
+    seconds = int(delta.total_seconds())
+    ahead = seconds < 0
+    seconds = abs(seconds)
+    if seconds < 60:
+        return "just now"
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            n = seconds // size
+            amount = f"{n} {unit}{'' if n == 1 else 's'}"
+            return f"in {amount}" if ahead else f"{amount} ago"
+    return "just now"
 
 
 def _signal(signal: SignalDef) -> str:

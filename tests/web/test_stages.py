@@ -404,6 +404,9 @@ def test_an_open_desk_redraws_the_stage_when_a_payment_arrives(world):
 
     lead_id = relay_lead(world)
     world.worker_pass()
+    # Handled already, so the payment has no waiting draft to supersede (BW-93) and only the
+    # stage changes.
+    world.client.post(f"/leads/{lead_id}/handled")
     page = world.client.get(f"/leads/{lead_id}").text
     assert "<strong>Welcome</strong>" in unescape(page)
 

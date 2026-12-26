@@ -60,7 +60,14 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
-from wingman_leads.core import api_keys, conversions, lead_offerings, outcomes, template_sends
+from wingman_leads.core import (
+    api_keys,
+    conversions,
+    lead_offerings,
+    outcomes,
+    redraft,
+    template_sends,
+)
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message, TemplateSend
@@ -465,7 +472,10 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
                 Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
             )
         )
-        if lead_id is None:
+        # Locked (SQLite too), as publishing a draft does: a waiting draft may be superseded
+        # and drafted again (BW-93).
+        lead = template_sends.lock_lead(session, lead_id) if lead_id is not None else None
+        if lead is None:
             raise ApiError(
                 404,
                 "lead_not_found",
@@ -484,6 +494,10 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
             )
             session.add(row)
             try:
+                if body.event in redraft.EVENTS:
+                    # In the same commit as the event, so a retry never misses it.
+                    session.flush()
+                    redraft.waiting(session, lead, deps.clock())
                 session.commit()
                 stored = row
             except IntegrityError:
