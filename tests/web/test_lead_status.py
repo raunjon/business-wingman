@@ -303,3 +303,35 @@ def test_a_confirmation_since_the_last_pass_is_told_as_a_conversion(world):
     with world.factory() as session:
         status = lead_status.for_lead(session, session.get(Lead, lead_id), world.holder.current)
     assert status.converted_at is not None
+
+
+def test_a_payment_stored_just_before_the_mark_is_read_moves_the_stage(world, monkeypatch):
+    """The lead is read again after the mark: one loaded before it would still say its stage
+    isn't due, and the drafter would be told the payment beside the old stage."""
+    message(world)
+    world.draft(result())  # the lead is at Welcome, with a draft waiting
+    outcome(world, "no_answer", 1)  # drafted again; the stage isn't due
+    real = lead_status.mark
+    paid = []
+
+    def pay_first(session, lead_id):
+        if not paid:
+            paid.append(1)
+            session.add(
+                LeadEvent(
+                    lead_id=lead_id,
+                    external_id="ev-race",
+                    event="payment_received",
+                    occurred_at=world.clock(),
+                )
+            )
+            session.flush()  # marks the lead stage_due in the table, not on the loaded lead
+        return real(session, lead_id)
+
+    monkeypatch.setattr(lead_status, "mark", pay_first)
+    world.queue_drafts(result())
+    world.worker_pass()
+
+    status = world.drafter.statuses[-1]
+    assert [e.name for e in status.events] == ["payment_received"]
+    assert status.stage == "Ticket"

@@ -47,7 +47,8 @@ new kind of bug.
     due heads) can act on a row an API call changed since. Recheck each row just before
     acting on it, and share a lock where the check and the action must not be split.
   - **Snapshots and marks:** a mark read to tell later whether something changed is read
-    *before* the data it guards, so a change in between shows as a changed mark. What the
+    *before* the data it guards (a row loaded earlier is read again after it), so a change in
+    between shows as a changed mark. What the
     drafter is told includes what the pass hasn't applied yet (a lead marked `stage_due`, a
     confirmation not yet detected).
   - **Superseding drafts:** code that supersedes a lead's pending drafts keeps a held "reply

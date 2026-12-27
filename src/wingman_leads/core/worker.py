@@ -319,9 +319,11 @@ def _read(
     if _fresh_lead(session, lead_id).draft_due_at != due_at:
         session.commit()
         return None
-    # The mark before the status: a payment or outcome committed between the two then shows
-    # as a changed mark when the draft is published, never as a status that lacks it.
+    # The mark before the status, and the lead (its stage, stage_due) read again after it: a
+    # payment or outcome committed in between then shows as a changed mark when the draft is
+    # published, never as a status that lacks it.
     status_mark = lead_status.mark(session, lead_id)
+    lead = _fresh_lead(session, lead_id)
     link = lead_offerings.current(session, lead_id, k)
     facts = lead_facts.for_lead(session, lead, link.offering if link else None, k)
     status = lead_status.for_lead(session, lead, k)
