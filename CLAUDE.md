@@ -50,6 +50,9 @@ new kind of bug.
     *before* the data it guards, so a change in between shows as a changed mark. What the
     drafter is told includes what the pass hasn't applied yet (a lead marked `stage_due`, a
     confirmation not yet detected).
+  - **Superseding drafts:** code that supersedes a lead's pending drafts keeps a held "reply
+    not delivered" draft (`delivery.NOT_DELIVERED`) and the warning a superseded draft carried;
+    otherwise a reply that never arrived drops out of the waiting list (`core/redraft.py`).
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).
   - **API parity:** a new dashboard route that changes something gets an API route, mapped in
