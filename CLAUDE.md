@@ -46,6 +46,10 @@ new kind of bug.
   - **Background passes:** a worker or sender that picks its rows up front (a batch of
     due heads) can act on a row an API call changed since. Recheck each row just before
     acting on it, and share a lock where the check and the action must not be split.
+  - **Snapshots and marks:** a mark read to tell later whether something changed is read
+    *before* the data it guards, so a change in between shows as a changed mark. What the
+    drafter is told includes what the pass hasn't applied yet (a lead marked `stage_due`, a
+    confirmation not yet detected).
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).
   - **API parity:** a new dashboard route that changes something gets an API route, mapped in

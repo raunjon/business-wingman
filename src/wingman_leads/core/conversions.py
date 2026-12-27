@@ -92,6 +92,25 @@ def current(session: Session, lead: Lead, k: Knowledge) -> LeadConversion | None
     )
 
 
+def due(session: Session, lead: Lead, k: Knowledge) -> datetime | None:
+    """When a confirmation sent since `detect` last looked would convert the lead, worked out
+    without converting it; None if there is none. For the drafter (BW-93), which drafts before
+    the pass looks."""
+    if k.path is None:
+        return None
+    return session.scalar(
+        select(Message.created_at)
+        .where(
+            Message.lead_id == lead.id,
+            Message.id > (lead.conversion_checked_up_to or 0),
+            Message.direction == "out",
+            Message.template == k.path.confirmation_template,
+        )
+        .order_by(Message.id)
+        .limit(1)
+    )
+
+
 def label(row: LeadConversion) -> str:
     return LABELS.get(row.how, row.how)
 

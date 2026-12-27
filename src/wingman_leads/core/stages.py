@@ -105,14 +105,7 @@ def advance(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[L
     path = k.path
     if path is None:
         return []
-    steps = replay(path, triggers(session, lead.id))
-    current = index(path, lead.stage)
-    if lead.stage is not None and current is None:
-        # The path no longer has the lead's stage: only what happened since can move it.
-        steps = [s for s in steps if lead.stage_entered_at and s.at > lead.stage_entered_at]
-        steps = steps[-1:]
-    elif current is not None:
-        steps = [s for s in steps if index(path, s.stage.id) > current]
+    steps = _new_steps(session, lead, path)
     moves = []
     for step in steps:
         row = LeadStage(
@@ -138,6 +131,29 @@ def advance(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[L
 
     conversions.detect(session, lead, k, now)
     return moves
+
+
+def due_step(session: Session, lead: Lead, k: Knowledge) -> Step | None:
+    """The stage a lead marked due will move to when the worker next moves it, worked out
+    without moving it; None if it stays where it is. For the drafter (BW-93), which drafts
+    before the pass moves leads on and must not be told a new payment beside the old stage."""
+    if not lead.stage_due or k.path is None:
+        return None
+    steps = _new_steps(session, lead, k.path)
+    return steps[-1] if steps else None
+
+
+def _new_steps(session: Session, lead: Lead, path: ConversionPath) -> list[Step]:
+    """The stages the lead enters from where it is now, oldest first."""
+    steps = replay(path, triggers(session, lead.id))
+    current = index(path, lead.stage)
+    if lead.stage is not None and current is None:
+        # The path no longer has the lead's stage: only what happened since can move it.
+        steps = [s for s in steps if lead.stage_entered_at and s.at > lead.stage_entered_at]
+        return steps[-1:]
+    if current is not None:
+        return [s for s in steps if index(path, s.stage.id) > current]
+    return steps
 
 
 def replay(path: ConversionPath, happened: Iterable[Trigger]) -> list[Step]:

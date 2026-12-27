@@ -1,6 +1,8 @@
 """What has happened to a lead, for the drafter (BW-93): its stage, its latest lead events, the
 latest call outcome and its conversion. Read at drafting time from what Wingman already stores
 (lead_stages via the lead, lead_events, lead_outcomes, lead_conversions); nothing new is kept.
+The worker drafts before its pass moves leads on, so a stage or conversion still due (a payment
+or a confirmation since the last pass) is told as it will be, without being stored here.
 
 `mark` is how the worker tells whether a payment, a cancellation or an outcome arrived while a
 draft was being written: such a draft is superseded and the lead drafted again (core/redraft.py
@@ -24,6 +26,10 @@ _HIDDEN_EVENTS = ("outcome_positive",)
 def for_lead(session: Session, lead: Lead, k: Knowledge) -> LeadStatus:
     """The lead's status now. `LeadStatus.empty()` when nothing has happened to it yet."""
     stage = stages.stage_view(k.path, lead)
+    # A payment since the last pass has moved nothing yet: told the stage it will move to.
+    step = stages.due_step(session, lead, k)
+    if step is not None:
+        stage = {"name": step.stage.name, "entered_at": step.at}
     events = session.scalars(
         select(LeadEvent)
         .where(LeadEvent.lead_id == lead.id, LeadEvent.event.not_in(_HIDDEN_EVENTS))
@@ -48,7 +54,7 @@ def for_lead(session: Session, lead: Lead, k: Knowledge) -> LeadStatus:
         )
         if outcome
         else None,
-        converted_at=conversion.converted_at if conversion else None,
+        converted_at=conversion.converted_at if conversion else conversions.due(session, lead, k),
     )
 
 

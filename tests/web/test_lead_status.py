@@ -11,7 +11,7 @@ from sqlalchemy import select
 from world import EVENTCO, World, result
 
 from wingman_leads.core import lead_status
-from wingman_leads.db.models import Draft, Lead
+from wingman_leads.db.models import Draft, Lead, LeadEvent
 from wingman_leads.knowledge.holder import KnowledgeHolder
 
 KEY = "wk_test_0123456789abcdef0123456789abcdef"
@@ -93,11 +93,25 @@ def due(world: World, lead_id: int) -> bool:
 # ---------------------------------------------------------------- what the drafter is told
 
 
-def test_a_lead_with_nothing_yet_is_drafted_without_a_status(world):
+def test_a_first_message_is_drafted_knowing_only_the_stage_it_put_the_lead_at(world):
     message(world)
     world.draft(result())
 
-    assert world.drafter.statuses == [None]
+    [status] = world.drafter.statuses
+    assert status.stage == "Welcome"
+    assert (status.events, status.outcome, status.converted_at) == ([], None, None)
+
+
+def test_a_lead_with_nothing_yet_is_drafted_without_a_status(tmp_path, folder):
+    (folder / "path.yaml").unlink()  # no path: no stage to tell
+    w = World(tmp_path, api_key=KEY, holder=KnowledgeHolder(folder))
+    try:
+        message(w)
+        w.draft(result())
+
+        assert w.drafter.statuses == [None]
+    finally:
+        w.engine.dispose()
 
 
 def test_the_drafter_is_told_each_part_of_the_status(world):
@@ -223,3 +237,69 @@ def test_a_draft_written_while_a_payment_arrived_is_never_sent(world):
     world.queue_drafts(result())
     world.worker_pass()
     assert [e.name for e in world.drafter.statuses[-1].events] == ["payment_received"]
+
+
+def test_a_payment_since_the_last_pass_moves_the_stage_before_drafting(world):
+    message(world)
+    world.draft(result())  # the lead is at Welcome
+    # Recorded, and the lead marked to move on, but no pass has moved it yet.
+    event(world, "payment_received", 1)
+    message(world, 2, "I paid, where is my ticket?")
+
+    world.draft(result())
+
+    status = world.drafter.statuses[-1]
+    assert [e.name for e in status.events] == ["payment_received"]
+    assert status.stage == "Ticket"
+
+
+def test_a_payment_stored_while_the_status_is_read_is_never_sent(world, monkeypatch):
+    """The mark is read before the status: a payment committed between the two must still
+    supersede the draft, not pass as already known."""
+    message(world)
+    world.set_auto("price")
+    real = lead_status.for_lead
+    paid = []
+
+    def pay_after_reading(session, lead, k):
+        status = real(session, lead, k)
+        if not paid:
+            paid.append(1)
+            session.add(
+                LeadEvent(
+                    lead_id=lead.id,
+                    external_id="ev-race",
+                    event="payment_received",
+                    occurred_at=world.clock(),
+                )
+            )
+            session.flush()
+        return status
+
+    monkeypatch.setattr(lead_status, "for_lead", pay_after_reading)
+    world.draft(result())
+
+    assert world.outbound() == []
+    with world.factory() as session:
+        assert session.scalars(select(Draft.status)).all() == ["superseded"]
+
+
+def test_a_confirmation_since_the_last_pass_is_told_as_a_conversion(world):
+    lead_id = message(world)
+    world.worker_pass()
+    r = world.client.post(
+        "/api/messages/outbound",
+        json={
+            "external_lead_id": PHONE,
+            "external_message_id": "out.1",
+            "text": "Your ticket for Saturday Mixer, Bandra",
+            "template": "ticket_confirmation",
+        },
+        headers=AUTH,
+    )
+    assert r.status_code == 200, r.text
+
+    # Read before the pass that records the conversion.
+    with world.factory() as session:
+        status = lead_status.for_lead(session, session.get(Lead, lead_id), world.holder.current)
+    assert status.converted_at is not None
