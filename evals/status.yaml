@@ -1,0 +1,39 @@
+# Lead-status cases for the drafter (BW-93), run against the real model by
+# scripts/eval_status.py with EventCo's knowledge. Each case is a made-up conversation (never
+# real customer data), oldest first, and what has happened to the lead, in minutes before now.
+# `expect.needs_human` is checked when given; `expect.reply_matches` is a regular expression the
+# reply must match (case ignored).
+cases:
+  - id: paid_two_minutes_ago_asks_for_ticket
+    conversation:
+      - business: Here's the payment link for Saturday's mixer.
+      - lead: Done, I just paid. Where is my ticket?
+    status:
+      stage: {name: Ticket, minutes_ago: 2}
+      events:
+        - {name: payment_received, minutes_ago: 2}
+      outcome: {outcome: Converted, reason: wants to book, minutes_ago: 30}
+    expect:
+      needs_human: false
+      reply_matches: "automatic|few minutes|on its way|shortly|soon"
+
+  - id: says_paid_but_no_payment_after_an_hour
+    conversation:
+      - business: Here's the payment link for Saturday's mixer.
+      - lead: I paid over an hour ago and still haven't got anything. What's going on?
+    status:
+      stage: {name: Payment link, minutes_ago: 70}
+      outcome: {outcome: Converted, reason: wants to book, minutes_ago: 75}
+    expect:
+      needs_human: true
+
+  - id: no_answer_asks_why_nobody_called
+    conversation:
+      - lead: I'd like to book for Saturday, can someone call me?
+      - business: Sure, a team member will call you shortly.
+      - lead: Nobody called me though?
+    status:
+      stage: {name: Call, minutes_ago: 200}
+      outcome: {outcome: No answer, reason: rang twice, minutes_ago: 180}
+    expect:
+      reply_matches: "\\b(time|when)\\b"

@@ -29,6 +29,7 @@ from wingman_leads.core import (
     conversions,
     lead_facts,
     lead_offerings,
+    redraft,
     signals,
     stages,
     template_sends,
@@ -635,7 +636,8 @@ def choose_offering(
 @router.post("/leads/{lead_id}/events")
 def record_event(request: Request, lead_id: int, event: Annotated[str, Form()] = "") -> Response:
     """Mark paid / Cancelled, for a business with no system to send them (BW-78): stored as the
-    API stores a lead event, so the lead moves along the path the same way."""
+    API stores a lead event, so the lead moves along the path the same way, and a draft waiting
+    without it is drafted again (BW-93)."""
     if event not in stages.DESK_EVENTS:
         raise HTTPException(422, "No such event")
     deps = request.app.state.deps
@@ -654,6 +656,7 @@ def record_event(request: Request, lead_id: int, event: Annotated[str, Form()] =
         )
         session.flush()
         stages.advance(session, lead, deps.holder.current, now)
+        redraft.waiting(session, lead, now)
         session.commit()
     return RedirectResponse(f"/leads/{lead_id}", status_code=303)
 

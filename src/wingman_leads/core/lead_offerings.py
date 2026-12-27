@@ -12,11 +12,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wingman_leads.core import redraft
 from wingman_leads.core.views import OfferingChoice
-from wingman_leads.db.models import Draft, Lead, LeadOffering, Message
+from wingman_leads.db.models import Lead, LeadOffering
 from wingman_leads.knowledge.models import Knowledge, Offering
 
 # Rows that settle a lead's offering: once one exists, the model's guess no longer counts.
@@ -130,23 +131,7 @@ def choose(session: Session, lead_id: int, offering_id: str, k: Knowledge, now: 
     session.flush()
     if before is not None and before.offering_id == offering_id:
         return
-    for draft in session.scalars(
-        select(Draft).where(Draft.lead_id == lead_id, Draft.status == "pending")
-    ):
-        draft.status = "superseded"
-        draft.decided_at = now
-    unanswered = session.scalar(
-        select(Message.id)
-        .where(
-            Message.lead_id == lead_id,
-            Message.direction == "in",
-            Message.id > func.coalesce(lead.resolved_up_to_message_id, 0),
-        )
-        .limit(1)
-    )
-    if unanswered is not None and (lead.draft_due_at is None or lead.draft_due_at > now):
-        lead.draft_due_at = now
-    session.flush()
+    redraft.waiting(session, lead, now)
 
 
 def _resolve(lead_id: int, rows: list[LeadOffering], k: Knowledge) -> Link | None:

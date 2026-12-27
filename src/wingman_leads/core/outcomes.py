@@ -6,6 +6,9 @@
 - not interested: the lead is closed as lost. It leaves the call list.
 - maybe, no answer: the lead stays where it is.
 
+Any outcome supersedes a draft waiting for the owner, which was written without it, and drafts
+the lead's unanswered messages again (BW-93, core/redraft.py).
+
 A later outcome other than not interested reopens a lost lead.
 """
 
@@ -14,7 +17,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from wingman_leads.core import stages
+from wingman_leads.core import redraft, stages
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Outcome, OutcomeSource
 from wingman_leads.knowledge.models import Knowledge
 
@@ -39,8 +42,8 @@ def record(
     now: datetime,
     external_id: str | None = None,
 ) -> LeadOutcome:
-    """Store the outcome and act on it: move a converted lead on, close a not interested one.
-    The caller locks the lead and commits."""
+    """Store the outcome and act on it: move a converted lead on, close a not interested one,
+    and draft again a reply waiting without it. The caller locks the lead and commits."""
     row = LeadOutcome(
         lead_id=lead.id,
         outcome=outcome,
@@ -65,4 +68,5 @@ def record(
     lead.lost_at = now if outcome == "not_interested" else None
     session.flush()
     stages.advance(session, lead, k, now)
+    redraft.waiting(session, lead, now)
     return row

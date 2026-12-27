@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from wingman_leads.assistant.models import DraftingChoice, supported_model
 from wingman_leads.assistant.prompt import PROMPT_VERSION, build_system_prompt, build_user_turn
-from wingman_leads.assistant.schema import DraftOutcome, DraftResult, HistoryItem
+from wingman_leads.assistant.schema import DraftOutcome, DraftResult, HistoryItem, LeadStatus
 from wingman_leads.core.spend import response_usage
 from wingman_leads.knowledge.models import Knowledge
 
@@ -38,6 +38,7 @@ class Drafter(Protocol):
         now: datetime,
         offering_id: str | None = None,
         missing: list[str] | None = None,
+        status: LeadStatus | None = None,
     ) -> DraftOutcome: ...
 
 
@@ -60,9 +61,10 @@ class ClaudeDrafter:
         now: datetime,
         offering_id: str | None = None,
         missing: list[str] | None = None,
+        status: LeadStatus | None = None,
     ) -> DraftOutcome:
         choice = self._choose()
-        request = _request(choice, k, history, now, offering_id, missing)
+        request = _request(choice, k, history, now, offering_id, missing, status)
         outcome = DraftOutcome(
             result=None, error=None, model=choice.model, prompt_version=PROMPT_VERSION
         )
@@ -113,12 +115,13 @@ def _request(
     now: datetime,
     offering_id: str | None,
     missing: list[str] | None = None,
+    status: LeadStatus | None = None,
 ) -> dict[str, Any]:
     request: dict[str, Any] = {
         "model": choice.model,
         "max_tokens": MAX_TOKENS,
         # The knowledge is the same for every lead, so it is cached; the per-request
-        # part (time, offering, conversation) comes after it in the user turn.
+        # part (time, offering, status, conversation) comes after it in the user turn.
         "system": [
             {
                 "type": "text",
@@ -129,7 +132,9 @@ def _request(
         "messages": [
             {
                 "role": "user",
-                "content": build_user_turn(history, now, k.settings.timezone, offering_id, missing),
+                "content": build_user_turn(
+                    history, now, k.settings.timezone, offering_id, missing, status
+                ),
             }
         ],
         "output_config": {
@@ -190,6 +195,8 @@ class FakeDrafter:
         # The offering each call was told (BW-74), and the facts the lead still needed (BW-79).
         self.offerings: list[str | None] = []
         self.missing: list[list[str] | None] = []
+        # What the lead's status said (BW-93): None when the worker had nothing to tell.
+        self.statuses: list[LeadStatus | None] = []
 
     def draft(
         self,
@@ -198,10 +205,12 @@ class FakeDrafter:
         now: datetime,
         offering_id: str | None = None,
         missing: list[str] | None = None,
+        status: LeadStatus | None = None,
     ) -> DraftOutcome:
         self.calls.append(history)
         self.offerings.append(offering_id)
         self.missing.append(missing)
+        self.statuses.append(status)
         item = self._queue.pop(0) if self._queue else _HOLDING
         if isinstance(item, DraftOutcome):
             return item

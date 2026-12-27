@@ -60,7 +60,14 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
-from wingman_leads.core import api_keys, conversions, lead_offerings, outcomes, template_sends
+from wingman_leads.core import (
+    api_keys,
+    conversions,
+    lead_offerings,
+    outcomes,
+    redraft,
+    template_sends,
+)
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message, TemplateSend
@@ -446,7 +453,8 @@ class EventStored(BaseModel):
     summary="Tell Wingman something happened to a lead",
     description="Records the event on the lead and shows it in the chat's info panel. A stage "
     "of path.yaml that starts on it moves the lead on (applied in `occurred_at` order; a "
-    "repeated `external_event_id` moves nothing).",
+    "repeated `external_event_id` moves nothing). A `payment_received` or `cancelled` "
+    "supersedes a draft waiting for the lead, which is drafted again knowing it.",
 )
 def lead_event(body: LeadEventIn, request: Request) -> EventStored:
     deps = request.app.state.deps
@@ -465,7 +473,10 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
                 Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
             )
         )
-        if lead_id is None:
+        # Locked (SQLite too), as publishing a draft does: a waiting draft may be superseded
+        # and drafted again (BW-93).
+        lead = template_sends.lock_lead(session, lead_id) if lead_id is not None else None
+        if lead is None:
             raise ApiError(
                 404,
                 "lead_not_found",
@@ -484,6 +495,10 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
             )
             session.add(row)
             try:
+                if body.event in redraft.EVENTS:
+                    # In the same commit as the event, so a retry never misses it.
+                    session.flush()
+                    redraft.waiting(session, lead, deps.clock())
                 session.commit()
                 stored = row
             except IntegrityError:
@@ -555,7 +570,8 @@ class OutcomeStored(BaseModel):
     },
     summary="Record how a call went",
     description="Records the outcome on the lead, as Converted / Maybe / Not interested / No "
-    "answer on the Desk's brief does, and sends `lead.outcome_recorded`.",
+    "answer on the Desk's brief does, and sends `lead.outcome_recorded`. A draft waiting for "
+    "the lead is superseded and drafted again knowing it.",
 )
 def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
     deps = request.app.state.deps

@@ -231,7 +231,9 @@ def test_converted_moves_the_lead_on(world):
         assert event.event == "outcome_positive"
         assert event.external_id.startswith("outcome:")
         types = list(session.scalars(select(Event.type).order_by(Event.id)))
-    assert types[-2:] == ["lead.outcome_recorded", "lead.stage_changed"]
+    # The draft waiting from before the call is superseded and drafted again (BW-93).
+    lead_events = [t for t in types if t.startswith("lead.")]
+    assert lead_events[-2:] == ["lead.outcome_recorded", "lead.stage_changed"]
     page = unescape(world.client.get(f"/leads/{lead_id}/brief?saved=outcome").text)
     assert "Outcome recorded." in page
     assert "Converted</strong>: Booked 2 spots" in page

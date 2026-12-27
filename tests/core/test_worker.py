@@ -11,9 +11,9 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftResult
 from wingman_leads.channels.base import ChannelError
 from wingman_leads.channels.simulator import SimulatorChannel
-from wingman_leads.core import worker
+from wingman_leads.core import redraft, worker
 from wingman_leads.core.actions import handled_outside, reply_myself
-from wingman_leads.core.delivery import needs_answer_again
+from wingman_leads.core.delivery import NOT_DELIVERED, needs_answer_again
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, process_due
 from wingman_leads.db.base import Base, make_engine, make_session_factory
@@ -763,6 +763,57 @@ def test_a_new_draft_replaces_a_held_failure_draft(session, k, core, notifier, n
     assert held.status == "superseded"
     # The owner still learns the earlier answer never arrived.
     assert pending[0].send_error.startswith("Your reply didn't reach the lead.")
+
+
+def test_a_redraft_keeps_a_held_failure_draft_with_nothing_to_answer(session, k, core, now):
+    """A payment or outcome (BW-93) after a failed reply that answered everything: the hold
+    stays, so the lead stays waiting for the owner."""
+    first = inbound(core, session, now)
+    message_id = core.send_text(
+        session, lead_id=first.lead_id, text="₹1500.", sender="owner", now=now
+    )
+    lead = session.get(Lead, first.lead_id)
+    # The reply answered everything, so nothing is left to draft.
+    lead.resolved_up_to_message_id, lead.draft_due_at = first.message_id, None
+    session.commit()
+    held = needs_answer_again(
+        session,
+        session.get(Message, message_id),
+        "This number can't receive the message.",
+        now=now + timedelta(seconds=6),
+        knowledge_version=k.version,
+    )
+    session.commit()
+
+    redraft.waiting(session, lead, now + timedelta(seconds=7))
+    session.commit()
+
+    session.expire_all()
+    assert held.status == "pending"
+    assert lead.draft_due_at is None
+
+
+def test_a_redraft_keeps_the_warning_of_a_draft_it_supersedes(session, k, core, notifier, now):
+    lead_id, held = failed_reply_while_lead_writes_again(session, k, core, now)
+    run(session, k, FakeDrafter([clean()]), core, notifier, due(now + timedelta(seconds=5)))
+    session.expire_all()
+    [waiting] = [d for d in drafts(session) if d.status == "pending"]
+    assert waiting.send_error.startswith("Your reply didn't reach the lead.")
+
+    later = due(now + timedelta(seconds=5)) + timedelta(seconds=1)
+    redraft.waiting(session, session.get(Lead, lead_id), later)
+    session.commit()
+
+    session.expire_all()
+    assert waiting.status == "superseded"
+    [hold] = [d for d in drafts(session) if d.status == "pending"]
+    assert (hold.needs_human_reason, hold.send_error) == (NOT_DELIVERED, waiting.send_error)
+
+    run(session, k, FakeDrafter([clean()]), core, notifier, later)
+    session.expire_all()
+    [again] = [d for d in drafts(session) if d.status == "pending"]
+    assert again.id != hold.id and hold.status == "superseded"
+    assert again.send_error == waiting.send_error
 
 
 def test_an_automatic_answer_also_closes_the_held_draft(session, k, core, notifier, now):

@@ -1,11 +1,11 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from wingman_leads.assistant.prompt import PROMPT_VERSION, build_system_prompt, build_user_turn
-from wingman_leads.assistant.schema import HistoryItem
+from wingman_leads.assistant.schema import HistoryItem, LeadStatus, StatusEvent, StatusOutcome
 from wingman_leads.knowledge.loader import load_knowledge
 from wingman_leads.knowledge.models import Knowledge
 
@@ -145,7 +145,7 @@ def test_user_turn_names_the_offering_when_known():
 
 
 def test_prompt_version_fits_the_draft_column():
-    assert PROMPT_VERSION == "draft-v5"
+    assert PROMPT_VERSION == "draft-v6"
     assert len(PROMPT_VERSION) <= 64
 
 
@@ -165,3 +165,76 @@ def test_the_user_turn_names_the_facts_the_lead_still_needs():
     assert turn.index("asking about offering:ev1") < turn.index("date and price")
     # Nothing missing, nothing said.
     assert "hasn't been told" not in build_user_turn([msg("in", "hi")], NOW, TZ, "ev1", [])
+
+
+# ---------------------------------------------------------------- the lead's status (BW-93)
+
+
+def at(hour: int, minute: int) -> datetime:
+    return datetime(2026, 12, 16, hour, minute, tzinfo=ZoneInfo(TZ))
+
+
+def full_status() -> LeadStatus:
+    return LeadStatus(
+        stage="Ticket",
+        stage_since=at(9, 58),
+        events=[
+            StatusEvent(name="payment_received", at=at(9, 58)),
+            StatusEvent(name="ticket_issued", at=datetime(2026, 12, 15, 4, 30, tzinfo=UTC)),
+        ],
+        outcome=StatusOutcome(outcome="No answer", reason="rang twice", at=at(7, 0)),
+        converted_at=at(9, 48),
+    )
+
+
+def test_the_user_turn_carries_each_part_of_the_lead_status():
+    turn = build_user_turn([msg("in", "where is my ticket?")], NOW, TZ, status=full_status())
+
+    assert "What has happened to this lead" in turn
+    assert "- Stage: Ticket, since Wed 16 Dec 2026, 9:58 AM (2 minutes ago)" in turn
+    assert "- Payment received: Wed 16 Dec 2026, 9:58 AM (2 minutes ago)" in turn
+    # A time in UTC is shown in the business's zone; older ones in hours or days.
+    assert "- Ticket issued: Tue 15 Dec 2026, 10:00 AM (1 day ago)" in turn
+    assert '- Last call: No answer ("rang twice"), Wed 16 Dec 2026, 7:00 AM (3 hours ago)' in turn
+    assert "- Converted: Wed 16 Dec 2026, 9:48 AM (12 minutes ago)" in turn
+    # Before the conversation, after the time.
+    assert turn.index("Current local time") < turn.index("What has happened")
+    assert turn.index("What has happened") < turn.index("Conversation so far")
+
+
+def test_the_status_block_is_left_out_for_a_lead_with_none():
+    plain = build_user_turn([msg("in", "hi")], NOW, TZ)
+
+    assert "What has happened" not in plain
+    assert build_user_turn([msg("in", "hi")], NOW, TZ, status=None) == plain
+    assert build_user_turn([msg("in", "hi")], NOW, TZ, status=LeadStatus()) == plain
+
+
+def test_only_the_parts_the_lead_has_are_shown():
+    status = LeadStatus(outcome=StatusOutcome(outcome="Maybe", reason="", at=at(9, 0)))
+
+    turn = build_user_turn([msg("in", "hi")], NOW, TZ, status=status)
+
+    assert "- Last call: Maybe, Wed 16 Dec 2026, 9:00 AM (1 hour ago)" in turn
+    assert "Stage:" not in turn and "Converted:" not in turn
+
+
+def test_relative_times_read_naturally():
+    def line(moment: datetime) -> str:
+        turn = build_user_turn([], NOW, TZ, status=LeadStatus(converted_at=moment))
+        return next(x for x in turn.splitlines() if x.startswith("- Converted"))
+
+    assert line(at(9, 59)).endswith("(1 minute ago)")
+    assert line(at(10, 0)).endswith("(just now)")
+    assert line(at(7, 59)).endswith("(2 hours ago)")
+    assert line(datetime(2026, 12, 10, 10, 0, tzinfo=ZoneInfo(TZ))).endswith("(6 days ago)")
+    # An event your system dated a little ahead of the clock.
+    assert line(at(10, 5)).endswith("(in 5 minutes)")
+
+
+def test_the_rules_say_how_to_use_the_status(eventco):
+    prompt = build_system_prompt(eventco)
+
+    assert "only to answer the lead" in prompt
+    assert "never quote" in prompt
+    assert "says they paid" in prompt

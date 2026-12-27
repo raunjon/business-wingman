@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.drafter import Drafter
 from wingman_leads.assistant.prompt import PROMPT_VERSION
-from wingman_leads.assistant.schema import DraftOutcome, HistoryItem
+from wingman_leads.assistant.schema import DraftOutcome, HistoryItem, LeadStatus
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.checks.run import CheckFailure, run_checks
 from wingman_leads.core import (
@@ -37,6 +37,7 @@ from wingman_leads.core import (
     interest,
     lead_facts,
     lead_offerings,
+    lead_status,
     signals,
     spend,
     stages,
@@ -85,6 +86,10 @@ class _Work:
     # next stage needs that the lead hasn't received (BW-79), as the drafter reads them.
     offering_id: str | None = None
     missing: list[str] | None = None
+    # What has happened to the lead (BW-93), and the mark of its newest payment, cancellation
+    # and outcome: one arriving while the draft is written supersedes it.
+    status: LeadStatus | None = None
+    status_mark: tuple[int, int] = (0, 0)
 
 
 class WorkerThread(threading.Thread):
@@ -254,7 +259,7 @@ def _process_lead(
     if work.non_text:
         outcome = None
     else:
-        outcome = _draft(drafter, k, work.history, now, work.offering_id, work.missing)
+        outcome = _draft(drafter, k, work.history, now, work.offering_id, work.missing, work.status)
 
     # Drafting takes time: the window and the send are judged when the draft is published.
     published_at = max(now, clock())
@@ -314,8 +319,14 @@ def _read(
     if _fresh_lead(session, lead_id).draft_due_at != due_at:
         session.commit()
         return None
+    # The mark before the status, and the lead (its stage, stage_due) read again after it: a
+    # payment or outcome committed in between then shows as a changed mark when the draft is
+    # published, never as a status that lacks it.
+    status_mark = lead_status.mark(session, lead_id)
+    lead = _fresh_lead(session, lead_id)
     link = lead_offerings.current(session, lead_id, k)
     facts = lead_facts.for_lead(session, lead, link.offering if link else None, k)
+    status = lead_status.for_lead(session, lead, k)
     work = _Work(
         lead_id=lead_id,
         due_at=due_at,
@@ -325,6 +336,8 @@ def _read(
         non_text=any(m.kind == "other" for m in pending),
         offering_id=link.offering_id if link else None,
         missing=lead_facts.labels(facts.missing) if facts and facts.missing else None,
+        status=None if status.empty() else status,
+        status_mark=status_mark,
     )
     session.commit()  # hold nothing open while the model is called
     return work
@@ -337,10 +350,13 @@ def _draft(
     now: datetime,
     offering_id: str | None = None,
     missing: list[str] | None = None,
+    status: LeadStatus | None = None,
 ) -> DraftOutcome:
     try:
-        # Told only when there is something to tell, so a drafter written before BW-79 still
-        # works.
+        # Told only when there is something to tell, so a drafter written before BW-79 (or
+        # BW-93) still works.
+        if status is not None:
+            return drafter.draft(k, history, now, offering_id, missing, status=status)
         if missing:
             return drafter.draft(k, history, now, offering_id, missing)
         return drafter.draft(k, history, now, offering_id)
@@ -386,6 +402,8 @@ def _publish(
     # The owner moved the lead to another offering while this was being written (BW-74).
     link = lead_offerings.current(session, lead.id, k)
     moved = (link.offering_id if link else None) != work.offering_id
+    # A payment, cancellation or call outcome arrived meanwhile (BW-93): the draft may be wrong.
+    moved = moved or lead_status.mark(session, lead.id) != work.status_mark
     if not lost_claim and outcome is not None and outcome.result is not None:
         # What the lead said stays true even if this draft is never sent.
         session.flush()
@@ -403,9 +421,9 @@ def _publish(
         if lost_claim:
             log.warning("lead %d was taken over during drafting", lead.id)
         elif new_inbound or (moved and not owner_dealt):
-            # A message came in, or the lead moved to another offering, while this was being
-            # written. Keep the lead due (a retried older message doesn't move draft_due_at),
-            # so the next pass answers it all.
+            # A message came in, or the lead moved to another offering or had a payment,
+            # cancellation or outcome, while this was being written. Keep the lead due (a
+            # retried older message doesn't move draft_due_at), so the next pass answers it all.
             _finish(lead, work.due_at, now, keep_due=True)
         else:
             # The owner dealt with these messages meanwhile; nothing further is due.
