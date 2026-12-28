@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.db.models import SetupProposal
 from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE
+from wingman_leads.knowledge.github import GitHubConflict, GitHubError
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.loader import file_version, load_templates
 from wingman_leads.knowledge.models import ConversionPath, KnowledgeError, Template
@@ -239,7 +240,11 @@ def _approve(
         if version not in _accepted(row, TEMPLATES_FILE):
             return Outcome(ok=False, errors=[OUT_OF_DATE])
         # In repo mode, an earlier approval's open PR is built on, not replaced (BW-116).
-        content, opened = holder.read_change_file(TEMPLATES_KIND, TEMPLATES_FILE)
+        try:
+            content, opened = holder.read_change_file(TEMPLATES_KIND, TEMPLATES_FILE)
+        except GitHubError as exc:
+            code = "conflict" if isinstance(exc, GitHubConflict) else "github"
+            return Outcome(ok=False, errors=[str(exc)], change=_one(templates), code=code)
         if out_of_date(row, holder):
             # The read finished a merged PR and synced it: the proposal is judged again.
             return Outcome(ok=False, errors=[OUT_OF_DATE])
@@ -272,10 +277,16 @@ def _approve(
         if holder.repo is not None:
             if holder.read_file(PATH_FILE)[1] not in _accepted(row, PATH_FILE):
                 return Outcome(ok=False, errors=[OUT_OF_DATE])
-            opened = holder.read_change_file(PATH_KIND, PATH_FILE, after=TEMPLATES_KIND)[1]
+            try:
+                opened = holder.read_change_file(PATH_KIND, PATH_FILE, after=TEMPLATES_KIND)[1]
+            except GitHubError as exc:
+                code = "conflict" if isinstance(exc, GitHubConflict) else "github"
+                return Outcome(ok=False, errors=[str(exc)], change=PATH, code=code)
             # The read may have finished a merged PR and synced it: judge the proposal again
             # on what is live now, or its whole path.yaml would undo what that merge brought.
-            if out_of_date(row, holder):
+            # An open path PR's path.yaml must be one this proposal put there (or the live one
+            # it was made on): the proposal writes the whole file, so any other would be lost.
+            if out_of_date(row, holder) or opened not in _accepted(row, PATH_FILE):
                 return Outcome(ok=False, errors=[OUT_OF_DATE])
         new = row.files[PATH_FILE]["after"].encode("utf-8")
         result = holder.write_change(

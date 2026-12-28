@@ -62,6 +62,10 @@ PR_MERGED = (
     "The draft's pull request was merged on GitHub just now, so nothing was saved: Wingman is "
     "making it live. Open the file again in a moment; your edit then starts a new draft."
 )
+CHANGE_UNKNOWN = (
+    "GitHub didn't answer in time, so it isn't known whether the change reached its pull "
+    "request. Run it again: Wingman reads the pull request first."
+)
 UNKNOWN_OUTCOME = (
     "GitHub didn't answer in time, so it isn't known whether the edit reached the draft branch. "
     "Nothing was recorded; open the file again and save once more."
@@ -394,6 +398,12 @@ class DraftStore:
         newest head of the `after` PR it is built on), as GitHub's Update branch would, then
         read at its head, with any commit a reviewer pushed."""
         self.follow()
+        try:
+            return self._read_for_change(kind, name, after)
+        except GitHubConflict as exc:
+            raise GitHubConflict(_conflict_message(exc.args[0] if exc.args else "")) from None
+
+    def _read_for_change(self, kind: str, name: str, after: str | None) -> tuple[bytes | None, str]:
         with self._lock:
             base, live = self._holder.live_snapshot()
             with self._sessions() as session:
@@ -428,11 +438,13 @@ class DraftStore:
         if after is not None:
             with self._sessions() as session:
                 needed = _open_kind(session, after)
-                number = needed.number if needed is not None and needed.state == "open" else None
-            if number is not None:
-                dependency = self._writer.get_pull(number)
-                if dependency.state == "open" and dependency.head_commit is not None:
-                    target = dependency.head_commit
+                needed = _pull_view(needed) if needed and needed.state == "open" else None
+            if needed is not None:
+                # The PR it is built on, itself brought up to date with live first, so its
+                # head brings both.
+                dependency = self._caught_up(needed, base, None)
+                if dependency is not None:
+                    target = dependency
         head = pr.head_commit
         if self._writer.merge_base(target, head) != target:
             merged = self._writer.merge_into(
@@ -495,6 +507,18 @@ class DraftStore:
                     # takes no more commits) or taken a reviewer's commit.
                     head = self._caught_up(existing, base, after)
                     if head is None:
+                        # Merged (or closed) on GitHub but not yet followed: a merge that
+                        # doesn't pass the checks stays not live, and says so here.
+                        if self._writer.get_pull(existing.number).state == "merged":
+                            return PublishResult(
+                                ok=False,
+                                errors=[
+                                    f"PR #{existing.number} has merged but isn't live yet: it "
+                                    "goes live at the next sync if its knowledge passes the "
+                                    "checks. Try again once it is."
+                                ],
+                                code="changed",
+                            )
                         return PublishResult(
                             ok=False, errors=[CHANGED_SINCE_OPENED], code="changed"
                         )
@@ -508,16 +532,10 @@ class DraftStore:
                         start_from, built_on = dependency, needed
                         files = self._writer.files_at(start_from, self._folder, FILES)
                         overlay = {**others, **files}
-            except GitHubConflict:
+            except GitHubConflict as exc:
                 stuck = existing if existing is not None else needed
                 return PublishResult(
-                    ok=False,
-                    pull=stuck,
-                    errors=[
-                        f"PR #{stuck.number} can't take in what changed since it was "
-                        "opened: they conflict. Merge or close it on GitHub, then try again."
-                    ],
-                    code="conflict",
+                    ok=False, pull=stuck, errors=[_conflict_message(str(exc))], code="conflict"
                 )
             except GitHubError as exc:
                 return PublishResult(ok=False, errors=[str(exc)], code="github")
@@ -563,7 +581,7 @@ class DraftStore:
                 return PublishResult(ok=False, errors=[CHANGED_SINCE_OPENED], code="changed")
         except GitHubUnreachable as exc:
             log.warning("knowledge change not committed: %s", exc)
-            return PublishResult(ok=False, errors=[UNKNOWN_OUTCOME, str(exc)], code="github")
+            return PublishResult(ok=False, errors=[CHANGE_UNKNOWN, str(exc)], code="github")
         except GitHubRejected as exc:
             log.warning("knowledge change %s: branch moved, not committed: %s", pull.kind, exc)
             return PublishResult(ok=False, errors=[CHANGED_SINCE_OPENED], code="changed")
@@ -1007,6 +1025,17 @@ class DraftStore:
 
     def _refused(self, errors: list[str], code: str | None = None) -> DraftResult:
         return DraftResult(ok=False, version=self._holder.current.version, errors=errors, code=code)
+
+
+def _conflict_message(what: str) -> str:
+    """What to do about a Wingman PR GitHub can't bring up to date (`what`: GitHub's words,
+    naming the branch)."""
+    if what.startswith("A pull request of Wingman's"):
+        return what
+    return (
+        f"A pull request of Wingman's can't take in what changed since it was opened ({what}). "
+        "Merge or close it on GitHub, then try again."
+    )
 
 
 def _open_kind(session: Session, kind: str) -> KnowledgePull | None:
