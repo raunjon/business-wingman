@@ -25,6 +25,8 @@ What becomes an event:
   `knowledge.synced`;
 - a change to the knowledge draft: saved, restored into, rebased, conflicted or discarded
   (`knowledge/drafts.py`, BW-113) → `knowledge.draft_changed`;
+- a pull request Wingman opened on the knowledge repo merged on GitHub and went live
+  (`knowledge/drafts.py`, BW-115) → `knowledge.published`;
 - a setup run that finished (`web/setup_page.py`, `setup_agent/store.py`) →
   `setup.proposal_ready`;
 - Meta's decision on a submitted template draft (`setup_agent/submission.py`) →
@@ -32,7 +34,7 @@ What becomes an event:
 - a change to a mode, the drafting choice or the reply wait (`core/settings_changes.py`) →
   `settings.changed`.
 
-The last six are about no lead: `lead` is null.
+The last seven are about no lead: `lead` is null.
 
 A draft written and discarded in the same transaction (the lead wrote again while it was being
 drafted) is no event: nobody was ever asked to approve it.

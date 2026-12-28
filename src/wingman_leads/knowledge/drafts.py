@@ -19,7 +19,7 @@ removed. Every change to the row sends `knowledge.draft_changed` in the same tra
 import difflib
 import logging
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -27,8 +27,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
-from wingman_leads.db.models import KnowledgeDraft
-from wingman_leads.knowledge.github import Author, GitHubError, GitHubUnreachable
+from wingman_leads.db.models import KnowledgeDraft, KnowledgePull
+from wingman_leads.knowledge.github import Author, GitHubError, GitHubUnreachable, PullRequest
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE, file_version
 from wingman_leads.knowledge.models import KnowledgeError
 
@@ -37,6 +37,23 @@ log = logging.getLogger(__name__)
 NOT_SYNCED = (
     "The knowledge hasn't been synced from its repo yet, so there is no base to edit on. "
     "Press Reload on the Settings page once GitHub can be reached."
+)
+NO_DRAFT = "There is no knowledge draft to publish."
+NOT_REBASED = (
+    "The draft couldn't be rebased onto the newest base, so it wasn't published. Try again "
+    "once GitHub can be reached."
+)
+PUBLISH_UNKNOWN = (
+    "GitHub didn't answer in time, so it isn't known whether the pull request was opened. "
+    "Wingman will look it up by branch on its next check rather than open a second one."
+)
+PUBLISH_PENDING = (
+    "A pull request for the draft may already be open: GitHub didn't answer when it was "
+    "asked. Wingman is looking it up; try again in a minute."
+)
+PR_MERGED = (
+    "The draft's pull request was merged on GitHub just now, so nothing was saved: Wingman is "
+    "making it live. Open the file again in a moment; your edit then starts a new draft."
 )
 UNKNOWN_OUTCOME = (
     "GitHub didn't answer in time, so it isn't known whether the edit reached the draft branch. "
@@ -73,6 +90,33 @@ class DraftView:
 
 
 @dataclass(frozen=True)
+class PullView:
+    """A knowledge pull request as the pages and API show it (BW-115)."""
+
+    id: int
+    kind: str
+    branch: str
+    title: str
+    number: int | None
+    url: str | None
+    state: str
+    head_commit: str | None
+    merge_commit: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class PublishResult:
+    ok: bool
+    pull: PullView | None = None
+    errors: list[str] = field(default_factory=list)
+    # no_draft, draft_failing, conflict, pending, github; None when it went through.
+    code: str | None = None
+    created: bool = False
+
+
+@dataclass(frozen=True)
 class DraftResult:
     """What a draft operation did: the same shape as `holder.ReloadResult` for the routes."""
 
@@ -92,6 +136,9 @@ class DraftStore:
         branch: str,
         folder: str,
         author: Author,
+        base_branch: str = "main",
+        labels: Sequence[str] = (),
+        link: str = "",
     ):
         self._holder = holder
         self._sessions = sessions
@@ -99,6 +146,9 @@ class DraftStore:
         self.branch = branch
         self._folder = folder
         self._author = author
+        self._base_branch = base_branch
+        self._labels = [label for label in labels if label]
+        self._link = link
         self._lock = threading.Lock()
 
     # -- reading ---------------------------------------------------------------------------------
@@ -135,6 +185,40 @@ class DraftStore:
         content = live.get(name)
         return content, file_version(content), False
 
+    def pull(self) -> PullView | None:
+        """The draft's pull request: the open (or opening) one, else the newest one opened for
+        this draft (a PR closed without merging still shows). None with no draft."""
+        with self._sessions() as session:
+            row = _row(session)
+            if row is None:
+                return None
+            pull = (
+                _open_pull(session, row.branch)
+                or session.scalars(
+                    select(KnowledgePull)
+                    .where(
+                        KnowledgePull.kind == "draft",
+                        KnowledgePull.branch == row.branch,
+                        # The branch name is reused by every draft: only this draft's PRs.
+                        KnowledgePull.created_at >= row.created_at,
+                    )
+                    .order_by(KnowledgePull.id.desc())
+                    .limit(1)
+                ).first()
+            )
+            return _pull_view(pull) if pull is not None else None
+
+    def last_published(self) -> PullView | None:
+        """The newest merged draft PR, for the page once its draft is gone."""
+        with self._sessions() as session:
+            pull = session.scalars(
+                select(KnowledgePull)
+                .where(KnowledgePull.kind == "draft", KnowledgePull.state == "merged")
+                .order_by(KnowledgePull.updated_at.desc(), KnowledgePull.id.desc())
+                .limit(1)
+            ).first()
+            return _pull_view(pull) if pull is not None else None
+
     # -- changing --------------------------------------------------------------------------------
 
     def save(self, name: str, content: bytes, opened: str) -> DraftResult:
@@ -143,6 +227,7 @@ class DraftStore:
 
         if name not in FILES:
             return self._refused([f"{name!r} is not one of the knowledge files"])
+        self._finish_merged()
         with self._lock:
             base, live = self._holder.live_snapshot()
             if base is None:
@@ -168,6 +253,7 @@ class DraftStore:
         if unknown:
             return self._refused([f"{n!r} is not one of the knowledge files" for n in unknown])
         raw = {n: files[n].encode("utf-8") for n in FILES if n in files}
+        self._finish_merged()
         with self._lock:
             base, live = self._holder.live_snapshot()
             if base is None:
@@ -190,6 +276,128 @@ class DraftStore:
                 row = _row(session)
             return self._remove(row, "knowledge draft discarded")
 
+    def publish(self, title: str | None = None) -> PublishResult:
+        """Open a pull request from the draft branch into the base (BW-115).
+
+        Syncs first, so a draft whose base moved is rebased onto it (`reconcile`); refused with
+        no draft, one that fails its checks or conflicts, or one that couldn't be rebased. The
+        PR row is reserved before GitHub is asked: on an unknown outcome it stays `opening` and
+        `follow()` looks the PR up by branch; only a sure failure removes it. A draft that already
+        has an open PR answers with it (further saves update that PR)."""
+        result = self._holder.sync()
+        with self._lock:
+            with self._sessions() as session:
+                row = _row(session)
+                if row is None:
+                    return PublishResult(ok=False, errors=[NO_DRAFT], code="no_draft")
+                existing = _open_pull(session, row.branch)
+                if existing is not None:
+                    if existing.state == "opening":
+                        return PublishResult(
+                            ok=False,
+                            pull=_pull_view(existing),
+                            errors=[PUBLISH_PENDING],
+                            code="pending",
+                        )
+                    return PublishResult(ok=True, pull=_pull_view(existing))
+                if row.problems:
+                    return PublishResult(ok=False, errors=list(row.problems), code="draft_failing")
+                if row.state == "conflict":
+                    names = ", ".join(row.conflicts)
+                    return PublishResult(
+                        ok=False,
+                        errors=[
+                            f"The draft conflicts with the base over {names}: save those "
+                            "files again first."
+                        ],
+                        code="conflict",
+                    )
+                base, _ = self._holder.live_snapshot()
+                if not result.ok or row.base_commit != base:
+                    return PublishResult(
+                        ok=False, errors=[NOT_REBASED, *result.errors], code="github"
+                    )
+                title = (title or "").strip()[:200] or _default_title(row.changed)
+                body = self._body(row)
+                now = utcnow()
+                pull = KnowledgePull(
+                    kind="draft",
+                    branch=row.branch,
+                    title=title,
+                    state="opening",
+                    head_commit=row.head_commit,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(pull)
+                session.commit()
+                pull_id, branch = pull.id, row.branch
+            try:
+                opened = self._writer.create_pull(branch, self._base_branch, title, body)
+            except GitHubUnreachable as exc:
+                log.warning("knowledge draft PR: %s", exc)
+                return PublishResult(ok=False, errors=[PUBLISH_UNKNOWN], code="github")
+            except GitHubError as exc:
+                log.warning("knowledge draft not published: %s", exc)
+                with self._sessions() as session:
+                    stored = session.get(KnowledgePull, pull_id)
+                    if stored is not None:
+                        session.delete(stored)
+                        session.commit()
+                return PublishResult(ok=False, errors=[str(exc)], code="github")
+            with self._sessions() as session:
+                stored = session.get(KnowledgePull, pull_id)
+                _record_pull(stored, opened)
+                session.commit()
+                view = _pull_view(stored)
+            try:
+                self._writer.add_labels(opened.number, self._labels)
+            except GitHubError as exc:
+                log.warning("knowledge draft PR #%d not labelled: %s", opened.number, exc)
+            log.info("knowledge draft published as PR #%d", opened.number)
+            return PublishResult(ok=True, pull=view, created=True)
+
+    def _finish_merged(self) -> None:
+        """Before a save: if the draft's published PR has merged, finish it first (live, draft
+        cleared, announced), so the save starts a new draft on the merged knowledge instead of
+        landing on the published one. A GitHub failure leaves it to `_commit`'s own check."""
+        with self._sessions() as session:
+            row = _row(session)
+            pull = _open_pull(session, row.branch) if row is not None else None
+            if pull is None or pull.state != "open":
+                return
+            pull_id, number = pull.id, pull.number
+        try:
+            pr = self._writer.get_pull(number)
+        except GitHubError as exc:
+            log.warning("knowledge PR #%s not checked before a save: %s", number, exc)
+            return
+        if pr.state == "merged":
+            self._merged(pull_id, pr)
+
+    def follow(self) -> None:
+        """Check every open (or opening) pull request on GitHub: record its number once found,
+        and what became of it. Called after each sync (and soon after GitHub's webhook says a PR
+        changed). A merge syncs the base, clears the draft and sends `knowledge.published`, in
+        the same commit as the PR row's change, so a retry after a stop still sends it. Never
+        raises."""
+        try:
+            with self._sessions() as session:
+                ids = list(
+                    session.scalars(
+                        select(KnowledgePull.id)
+                        .where(KnowledgePull.state.in_(("opening", "open")))
+                        .order_by(KnowledgePull.id)
+                    )
+                )
+            for pull_id in ids:
+                with self._lock:
+                    merged = self._check_pull(pull_id)
+                if merged is not None:
+                    self._merged(pull_id, merged)
+        except Exception as error:
+            log.error("knowledge pull requests not checked: %s", type(error).__name__)
+
     def reconcile(self) -> None:
         """After a sync: rebase the draft onto the live base commit, if it moved. Never raises."""
         try:
@@ -199,6 +407,146 @@ class DraftStore:
             log.error("knowledge draft not rebased: %s", type(error).__name__)
 
     # -- inside the lock -------------------------------------------------------------------------
+
+    def _body(self, row: KnowledgeDraft) -> str:
+        lines = ["Knowledge changes made in Wingman.", "", "Changed files:"]
+        lines += [f"- `{name}`" for name in row.changed]
+        lines += ["", "Checks: passed", f"Version: `{row.version}`"]
+        if self._link:
+            lines.append(f"Wingman: {self._link.rstrip('/')}/knowledge")
+        return "\n".join(lines)
+
+    def _published_merged(self, branch: str) -> bool:
+        """Whether `branch`'s open PR has merged on GitHub (or can't be checked: unsafe)."""
+        with self._sessions() as session:
+            pull = _open_pull(session, branch)
+            if pull is None:
+                return False
+            if pull.state == "opening":
+                return False
+            number = pull.number
+        try:
+            return self._writer.get_pull(number).state == "merged"
+        except GitHubError as exc:
+            log.warning("knowledge PR #%s not checked before a save: %s", number, exc)
+            return False
+
+    def _check_pull(self, pull_id: int) -> PullRequest | None:
+        """Bring one PR row up to date with GitHub. Returns GitHub's PR when it has merged and
+        the row isn't marked yet (the caller finishes it outside the lock); None otherwise."""
+        with self._sessions() as session:
+            stored = session.get(KnowledgePull, pull_id)
+            if stored is None or stored.state not in ("opening", "open"):
+                return None
+            if stored.state == "opening":
+                try:
+                    found = self._writer.find_pull(stored.branch)
+                except GitHubError as exc:
+                    log.warning("knowledge PR not looked up: %s", exc)
+                    return None
+                known = set(
+                    session.scalars(
+                        select(KnowledgePull.number).where(KnowledgePull.number.is_not(None))
+                    )
+                )
+                if found is None or found.number in known:
+                    # GitHub has no PR for it: the create never happened. Free the draft to
+                    # be published again.
+                    session.delete(stored)
+                    session.commit()
+                    log.info(
+                        "knowledge PR for %s was never opened; reservation freed", stored.branch
+                    )
+                    return None
+                pr = found
+            else:
+                try:
+                    pr = self._writer.get_pull(stored.number)
+                except GitHubError as exc:
+                    log.warning("knowledge PR #%s not checked: %s", stored.number, exc)
+                    return None
+            if pr.state == "merged":
+                if stored.state == "opening":
+                    _record_pull(stored, pr, state="open")
+                    session.commit()
+                return pr
+            if (stored.number, stored.state, stored.head_commit) != (
+                pr.number,
+                pr.state,
+                pr.head_commit,
+            ):
+                _record_pull(stored, pr)
+                session.commit()
+                if pr.state == "closed":
+                    log.info("knowledge PR #%d closed without merging; the draft stays", pr.number)
+            return None
+
+    def _merged(self, pull_id: int, pr: PullRequest) -> None:
+        """A PR merged on GitHub: make the base live, then mark the row, clear the draft it
+        published and announce it, in one commit. A failed sync leaves the row open, to retry."""
+        from wingman_leads.core import events  # core imports knowledge
+
+        result = self._holder.sync()
+        if not result.ok:
+            log.warning("merged knowledge PR #%d not live yet: %s", pr.number, result.errors)
+            return
+        with self._lock:
+            with self._sessions() as session:
+                stored = session.get(KnowledgePull, pull_id)
+                if stored is None or stored.state != "open":
+                    return
+                now = utcnow()
+                _record_pull(stored, pr, state="merged")
+                stored.updated_at = now
+                kept = False
+                row = _row(session)
+                if row is not None and row.branch == stored.branch and stored.kind == "draft":
+                    if row.head_commit != pr.head_commit and pr.head_commit is not None:
+                        # Kept only for what Wingman saved after the merge: the draft head's
+                        # files against the newest commit it shares with the merged head, so a
+                        # reviewer's commit on the PR branch isn't read as an edit to undo, and
+                        # every file counts (a file saved back to its old live text drops out of
+                        # the draft's own list). A save after a squash merge went live is built
+                        # on the merge commit, so the shared commit is the old base.
+                        try:
+                            shared = self._writer.merge_base(pr.head_commit, row.head_commit)
+                            saved = self._writer.files_at(row.head_commit, self._folder, FILES)
+                            before = self._writer.files_at(shared, self._folder, FILES)
+                            merged = self._writer.files_at(pr.head_commit, self._folder, FILES)
+                        except GitHubError as exc:
+                            log.warning("merged knowledge PR #%d not finished: %s", pr.number, exc)
+                            return
+                        differ = [
+                            n
+                            for n in FILES
+                            if saved.get(n) != before.get(n) and saved.get(n) != merged.get(n)
+                        ]
+                        kept = bool(differ)
+                        if kept:
+                            # The draft is now those saves on top of what was merged; the
+                            # reconcile below rebuilds it on the live base (the base commit set
+                            # to the merged head makes it run even when the sync already went).
+                            row.files = {n: _text(saved.get(n)) for n in differ}
+                            row.bases = {n: file_version(merged.get(n)) for n in differ}
+                            row.base_commit = pr.head_commit
+                    if not kept:
+                        session.delete(row)
+                events.emit_global(
+                    session,
+                    "knowledge.published",
+                    {
+                        "pr": pr.number,
+                        "url": pr.url,
+                        "kind": stored.kind,
+                        "commit": pr.merge_commit,
+                        "version": self._holder.current.version,
+                    },
+                    now,
+                )
+                session.commit()
+            if kept:
+                self._reconcile()
+        log.info("knowledge PR #%d merged and live", pr.number)
 
     def _commit(
         self,
@@ -213,6 +561,9 @@ class DraftStore:
 
         What conflicts is worked out here from the live files, never taken from the row: a
         sync may have made a new base live without its reconcile having run yet."""
+        if row is not None and self._published_merged(row.branch):
+            # It merged after `_finish_merged` looked: refuse rather than add to what merged.
+            return self._refused([PR_MERGED], code="pr_merged")
         files = dict(row.files) if row is not None else {}
         bases = dict(row.bases) if row is not None else {}
         for name, content in changes.items():
@@ -286,6 +637,16 @@ class DraftStore:
             row = _row(session)
             if row is None or row.base_commit == base:
                 return
+            pull = _open_pull(session, row.branch)
+            if pull is not None and pull.state == "open":
+                # The base may have moved because this very PR merged: leave the draft to
+                # follow(), which clears it, rather than rebase what was just published.
+                try:
+                    if self._writer.get_pull(pull.number).state == "merged":
+                        return
+                except GitHubError as exc:
+                    log.warning("knowledge draft not rebased: %s", exc)
+                    return
             files = dict(row.files)
             bases = dict(row.bases)
             old_conflicts = list(row.conflicts)
@@ -365,6 +726,45 @@ class DraftStore:
 
     def _refused(self, errors: list[str], code: str | None = None) -> DraftResult:
         return DraftResult(ok=False, version=self._holder.current.version, errors=errors, code=code)
+
+
+def _open_pull(session: Session, branch: str) -> KnowledgePull | None:
+    return session.scalars(
+        select(KnowledgePull)
+        .where(KnowledgePull.branch == branch, KnowledgePull.state.in_(("opening", "open")))
+        .order_by(KnowledgePull.id.desc())
+        .limit(1)
+    ).first()
+
+
+def _record_pull(stored: KnowledgePull, pr: PullRequest, state: str | None = None) -> None:
+    stored.number = pr.number
+    stored.url = pr.url
+    stored.state = state or pr.state
+    stored.head_commit = pr.head_commit or stored.head_commit
+    stored.merge_commit = pr.merge_commit
+    stored.updated_at = utcnow()
+
+
+def _pull_view(pull: KnowledgePull) -> PullView:
+    return PullView(
+        id=pull.id,
+        kind=pull.kind,
+        branch=pull.branch,
+        title=pull.title,
+        number=pull.number,
+        url=pull.url,
+        state=pull.state,
+        head_commit=pull.head_commit,
+        merge_commit=pull.merge_commit,
+        created_at=pull.created_at,
+        updated_at=pull.updated_at,
+    )
+
+
+def _default_title(changed: Sequence[str]) -> str:
+    title = "Knowledge: " + ", ".join(changed)
+    return title if len(title) <= 200 else title[:197] + "..."
 
 
 def _row(session: Session) -> KnowledgeDraft | None:
