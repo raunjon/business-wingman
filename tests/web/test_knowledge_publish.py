@@ -544,3 +544,51 @@ def test_publish_clears_a_failure_once_the_draft_passes_again(world, github, mon
 
     assert r.status_code == 201, r.text
     assert draft(world).problems == []
+
+
+def test_two_published_conflicts_resolved_one_save_at_a_time(world, github):
+    """Codex on #106: the first resolution stays on the old base while the other file still
+    conflicts; the second save brings the base in with both resolutions."""
+    save(world)
+    save(world, name="policies.md", old="48 hours", new="72 hours")
+    publish(world)
+    base = dict(github.branch_files("master"))
+    base["faqs.yaml"] = base["faqs.yaml"].replace(OLD.encode(), b"No parking at all", 1)
+    base["policies.md"] = base["policies.md"].replace(b"48 hours", b"12 hours")
+    github.push("b" * 40, base)
+    world.holder.sync()
+    assert draft(world).conflicts == ["faqs.yaml", "policies.md"]
+
+    save(world, old="Paid parking", new="Paid valet parking")
+    assert draft(world).conflicts == ["policies.md"]
+    save(world, name="policies.md", old="72 hours", new="96 hours")
+
+    row = draft(world)
+    assert row.state == "open" and row.base_commit == "b" * 40
+    assert "b" * 40 in github._ancestors(github.refs[DRAFT])
+    branch = github.branch_files(DRAFT)
+    assert b"Paid valet parking" in branch["faqs.yaml"]
+    assert b"96 hours" in branch["policies.md"]
+
+
+def test_a_published_conflict_outside_the_knowledge_files_is_left_to_github(world, github):
+    save(world)
+    publish(world)
+    files = dict(github.branch_files(DRAFT)) | {"notes.txt": b"the reviewer's notes\n"}
+    github.push("r" * 40, files, branch=DRAFT)
+    base = dict(github.branch_files("master")) | {"notes.txt": b"the base's notes\n"}
+    base["faqs.yaml"] = base["faqs.yaml"].replace(OLD.encode(), b"No parking at all", 1)
+    github.push("b" * 40, base)
+    world.holder.sync()
+    r = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
+
+    put = world.client.put(
+        "/api/knowledge/files/faqs.yaml",
+        headers=AUTH,
+        json={"text": r["text"] + "\n# resolved\n", "revision": r["revision"]},
+    )
+
+    assert put.status_code == 409 and put.json()["error"]["code"] == "conflict", put.text
+    assert "Resolve it on GitHub" in put.json()["error"]["message"]
+    assert github.refs[DRAFT] == "r" * 40
+    assert not any(ref.startswith("wingman/merge") for ref in github.refs)

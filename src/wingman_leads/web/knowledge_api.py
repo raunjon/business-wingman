@@ -719,6 +719,8 @@ def _changed(result: ReloadResult, draft: bool = False) -> Changed:
         raise ApiError(409, "from_repo", result.errors[0])
     if result.code == "pr_merged":
         raise ApiError(409, "pr_merged", result.errors[0])
+    if result.code == "conflict":
+        raise ApiError(409, "conflict", result.errors[0])
     if result.code == "github":
         raise ApiError(502, "github_failed", result.errors[0])
     _invalid(result.errors)

@@ -62,6 +62,10 @@ PR_MERGED = (
     "The draft's pull request was merged on GitHub just now, so nothing was saved: Wingman is "
     "making it live. Open the file again in a moment; your edit then starts a new draft."
 )
+PR_CONFLICTS = (
+    "The pull request conflicts with the base branch outside the knowledge files, so nothing "
+    "was saved. Resolve it on GitHub, then save again."
+)
 CHANGE_UNKNOWN = (
     "GitHub didn't answer in time, so it isn't known whether the change reached its pull "
     "request. Run it again: Wingman reads the pull request first."
@@ -740,18 +744,20 @@ class DraftStore:
         message: str,
     ) -> str:
         """A save on a published draft whose base moved: the new head, built on the PR's head
-        with the base merged in by GitHub, then this save. The files that conflicted with the
-        base first take the base's text, so GitHub's merge is clean; the save then puts the
-        draft's text back. Done on a scratch branch, so the PR's branch moves once, by
+        with the base merged in by GitHub, then this save. Every file the draft holds (an
+        earlier save may have resolved one while another still conflicted, leaving the branch on
+        the old base) first takes the base's text, so GitHub's merge is clean; the draft's text
+        then goes back on top. Done on a scratch branch, so the PR's branch moves once, by
         fast-forward (the caller's). Raises `GitHubConflict` if the merge still conflicts."""
         draft_set = _overlay(live, files)
+        names = [n for n in FILES if n in files or n in conflicted or n in changes]
         start = row.head_commit
-        if conflicted:
+        if names:
             start = self._writer.commit_files(
                 start,
                 self._folder,
-                {n: live.get(n) for n in conflicted},
-                "Knowledge: take the base's " + ", ".join(conflicted) + " before resolving",
+                {n: live.get(n) for n in names},
+                "Knowledge: take the base's " + ", ".join(names) + " before resolving",
                 self._author,
             )
         scratch = f"wingman/merge-{start[:12]}"
@@ -760,7 +766,6 @@ class DraftStore:
             merged = self._writer.merge_into(
                 scratch, base, f"Knowledge: bring {row.branch} up to date"
             )
-            names = [n for n in FILES if n in conflicted or n in changes]
             return self._writer.commit_files(
                 merged or start,
                 self._folder,
@@ -1035,6 +1040,11 @@ class DraftStore:
         except GitHubUnreachable as exc:
             log.warning("knowledge draft: %s", exc)
             return self._refused([UNKNOWN_OUTCOME, str(exc)], code="github")
+        except GitHubConflict as exc:
+            # Only a file outside the knowledge files can still conflict (each of those was
+            # reset to the base's text first): that is for GitHub's own conflict editor.
+            log.warning("knowledge draft: the PR conflicts with the base, not saved: %s", exc)
+            return self._refused([PR_CONFLICTS], code="conflict")
         except GitHubRejected as exc:
             # Someone pushed to the PR's branch meanwhile: nothing of theirs is overwritten.
             log.warning("knowledge draft: the PR branch moved, not saved: %s", exc)
