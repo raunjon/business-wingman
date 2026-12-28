@@ -303,11 +303,11 @@ def test_drafts_already_with_meta_count_as_announced_after_0026(tmp_path):
     engine.dispose()
 
 
-def test_knowledge_versions_keep_their_rows_and_take_syncs_after_0028(tmp_path):
-    """0028 (BW-111) adds the commit and the `sync` way to existing knowledge versions."""
+def test_knowledge_versions_keep_their_rows_and_take_syncs_after_0029(tmp_path):
+    """0029 (BW-111) adds the commit and the `sync` way to existing knowledge versions."""
     url = f"sqlite:///{tmp_path / 'm.db'}"
     config = alembic_config(url)
-    command.upgrade(config, "0027")
+    command.upgrade(config, "0028")
     engine = create_engine(url)
     insert = (
         "INSERT INTO knowledge_versions (id, version, went_live_at, how, changed, files)"
@@ -331,18 +331,18 @@ def test_knowledge_versions_keep_their_rows_and_take_syncs_after_0028(tmp_path):
             )
         )
 
-    command.downgrade(config, "0027")
+    command.downgrade(config, "0028")
     with engine.connect() as conn:
         hows = dict(conn.execute(text("SELECT id, how FROM knowledge_versions")).all())
     assert hows == {1: "start", 2: "save", 3: "reload"}
     engine.dispose()
 
 
-def test_knowledge_drafts_table_comes_and_goes_with_0029(tmp_path):
-    """0029 (BW-113) adds the drafts table; existing versions are untouched."""
+def test_knowledge_drafts_table_comes_and_goes_with_0030(tmp_path):
+    """0030 (BW-113) adds the drafts table; existing versions are untouched."""
     url = f"sqlite:///{tmp_path / 'm.db'}"
     config = alembic_config(url)
-    command.upgrade(config, "0028")
+    command.upgrade(config, "0029")
     engine = create_engine(url)
     with engine.begin() as conn:
         conn.execute(
@@ -374,7 +374,7 @@ def test_knowledge_drafts_table_comes_and_goes_with_0029(tmp_path):
                 )
         assert conn.execute(text("SELECT count(*) FROM knowledge_versions")).scalar() == 1
 
-    command.downgrade(config, "0028")
+    command.downgrade(config, "0029")
     with engine.connect() as conn:
         tables = {
             r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
@@ -384,11 +384,11 @@ def test_knowledge_drafts_table_comes_and_goes_with_0029(tmp_path):
     engine.dispose()
 
 
-def test_claude_calls_keep_their_rows_and_take_draft_tries_after_0030(tmp_path):
-    """0030 (BW-114) adds the `draft_try` kind of Claude call."""
+def test_claude_calls_keep_their_rows_and_take_draft_tries_after_0031(tmp_path):
+    """0031 (BW-114) adds the `draft_try` kind of Claude call."""
     url = f"sqlite:///{tmp_path / 'm.db'}"
     config = alembic_config(url)
-    command.upgrade(config, "0029")
+    command.upgrade(config, "0030")
     engine = create_engine(url)
     insert = (
         "INSERT INTO claude_calls (id, kind, model, input_tokens, output_tokens,"
@@ -407,15 +407,15 @@ def test_claude_calls_keep_their_rows_and_take_draft_tries_after_0030(tmp_path):
         kinds = dict(conn.execute(text("SELECT id, kind FROM claude_calls")).all())
     assert kinds == {1: "draft", 2: "draft_try"}
 
-    command.downgrade(config, "0029")
+    command.downgrade(config, "0030")
     with engine.connect() as conn:
         kinds = dict(conn.execute(text("SELECT id, kind FROM claude_calls")).all())
     assert kinds == {1: "draft", 2: "draft"}
     engine.dispose()
 
 
-def test_knowledge_pulls_come_and_go_with_0031(tmp_path):
-    """0031 (BW-115) adds the knowledge_pulls table; downgrade drops it."""
+def test_knowledge_pulls_come_and_go_with_0032(tmp_path):
+    """0032 (BW-115) adds the knowledge_pulls table; downgrade drops it."""
     url = f"sqlite:///{tmp_path / 'm.db'}"
     config = alembic_config(url)
     command.upgrade(config, "head")
@@ -436,7 +436,7 @@ def test_knowledge_pulls_come_and_go_with_0031(tmp_path):
                         " updated_at) VALUES ('draft', 'b', 't', 'lost', '2026', '2026')"
                     )
                 )
-    command.downgrade(config, "0030")
+    command.downgrade(config, "0031")
     with engine.connect() as conn:
         tables = set(
             conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).scalars()
@@ -445,11 +445,11 @@ def test_knowledge_pulls_come_and_go_with_0031(tmp_path):
     engine.dispose()
 
 
-def test_template_drafts_gain_added_pull_id_with_0032(tmp_path):
-    """0032 (BW-116) adds template_drafts.added_pull_id to drafts that already exist."""
+def test_template_drafts_gain_added_pull_id_with_0033(tmp_path):
+    """0033 (BW-116) adds template_drafts.added_pull_id to drafts that already exist."""
     url = f"sqlite:///{tmp_path / 'm.db'}"
     config = alembic_config(url)
-    command.upgrade(config, "0031")
+    command.upgrade(config, "0032")
     engine = create_engine(url)
     with engine.begin() as conn:
         conn.execute(
@@ -462,7 +462,7 @@ def test_template_drafts_gain_added_pull_id_with_0032(tmp_path):
     command.upgrade(config, "head")
     with engine.connect() as conn:
         assert conn.execute(text("SELECT added_pull_id FROM template_drafts")).all() == [(None,)]
-    command.downgrade(config, "0031")
+    command.downgrade(config, "0032")
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM template_drafts")).scalar() == 1
     engine.dispose()
