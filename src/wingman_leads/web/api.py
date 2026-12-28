@@ -1250,6 +1250,14 @@ _EVENT_TYPES = {
         "and `data.version` (the knowledge version it went live as). Sent after "
         "`knowledge.changed` when the files changed too. `lead` is null."
     ),
+    "knowledge.draft_changed": (
+        "With `KNOWLEDGE_REPO` set, the knowledge draft changed: an edit or restore was "
+        "committed to the draft branch, a new live commit rebased it or put it in conflict, or "
+        "it was discarded. `data.files` (the files the draft changes), `data.version` (the "
+        "version the draft would go live as; null when it doesn't pass or was discarded), "
+        "`data.checks` (`passed` or `failed`) and `data.state` (`open`, `conflict` or "
+        "`discarded`). No file content. `lead` is null."
+    ),
 }
 
 _EVENT_SCHEMA = {
@@ -1262,7 +1270,7 @@ _EVENT_SCHEMA = {
         "lead": {
             "type": ["object", "null"],
             "description": "The lead it is about; null for `knowledge.changed`, "
-            "`knowledge.synced`, "
+            "`knowledge.synced`, `knowledge.draft_changed`, "
             "`setup.proposal_ready`, `template.status_changed` and `settings.changed`.",
             "properties": {
                 "id": {"type": "integer", "description": "Wingman's lead id."},

@@ -409,3 +409,25 @@ def test_knowledge_webhook_secret(monkeypatch):
         get_settings()
     monkeypatch.setenv("KNOWLEDGE_WEBHOOK_SECRET", " ")
     assert not get_settings().knowledge_webhook_configured
+
+
+def test_knowledge_draft_settings(monkeypatch):
+    """BW-113: the draft branch and the commit author, with a branch that isn't the base."""
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
+    monkeypatch.setenv("SESSION_SECRET", "s")
+    settings = get_settings()
+    assert settings.knowledge_draft_branch == "wingman/draft"
+    assert (settings.knowledge_commit_name, settings.knowledge_commit_email) == (
+        "Wingman",
+        "wingman@users.noreply.github.com",
+    )
+
+    monkeypatch.setenv("KNOWLEDGE_DRAFT_BRANCH", " edits/knowledge ")
+    assert get_settings().knowledge_draft_branch == "edits/knowledge"
+    for bad in ("", "a..b", "has space", "x;rm"):
+        monkeypatch.setenv("KNOWLEDGE_DRAFT_BRANCH", bad)
+        with pytest.raises(ValidationError, match="KNOWLEDGE_DRAFT_BRANCH must be a branch"):
+            get_settings()
+    monkeypatch.setenv("KNOWLEDGE_DRAFT_BRANCH", "master")
+    with pytest.raises(ValidationError, match="must differ from KNOWLEDGE_BRANCH"):
+        get_settings()
