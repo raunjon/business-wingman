@@ -186,15 +186,28 @@ def test_a_refused_create_frees_the_reservation(world, github):
     assert pulls(world) == []
 
 
-def test_a_save_after_publishing_commits_to_the_same_branch(world, github):
+def test_a_published_draft_is_frozen_until_its_pr_merges_or_closes(world, github):
+    """Once published, the PR's branch is GitHub's (reviewers push to it): saves and restores
+    are refused, and Wingman doesn't move the branch."""
     save(world)
     publish(world)
     head = github.refs[DRAFT]
-    save(world, old="Paid parking", new="Paid valet parking")
-    assert github.refs[DRAFT] != head
-    assert github.parents[github.refs[DRAFT]] == head
-    assert b"Paid valet parking" in github.branch_files(DRAFT)["faqs.yaml"]
-    assert len(github.pulls) == 1
+    r = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
+
+    put = world.client.put(
+        "/api/knowledge/files/faqs.yaml",
+        headers=AUTH,
+        json={"text": r["text"] + "\n# more\n", "revision": r["revision"]},
+    )
+
+    assert put.status_code == 409 and put.json()["error"]["code"] == "published", put.text
+    assert "change it on GitHub" in put.json()["error"]["message"]
+    page = world.client.post(
+        "/knowledge/edit",
+        data={"file": "faqs.yaml", "content": r["text"] + "\n# more\n", "opened": r["revision"]},
+    )
+    assert page.status_code == 409 and "change it on GitHub" in page.text
+    assert github.refs[DRAFT] == head and len(github.pulls) == 1
 
 
 def test_a_merge_seen_by_the_poll_goes_live_and_clears_the_draft(world, github):
@@ -405,72 +418,9 @@ def test_a_save_racing_a_merge_is_refused_not_lost(world, github, monkeypatch):
         headers=AUTH,
         json={"text": r["text"].replace(NEW, "Free parking"), "revision": r["revision"]},
     )
-    assert put.status_code == 409, put.text
-    assert "merged" in put.text
+    # Refused while its PR is open (the merge isn't recorded yet): nothing lands anywhere.
+    assert put.status_code == 409 and put.json()["error"]["code"] == "published", put.text
     assert b"Free parking" not in github.branch_files("master")["faqs.yaml"]
-
-
-def test_a_reviewer_s_commit_survives_the_owner_s_next_save(world, github):
-    """Codex on #106: a save after a reviewer pushed to the published draft's branch builds on
-    the branch's head (a fast-forward), so the reviewer's change to another file stays."""
-    save(world)
-    publish(world)
-    files = dict(github.branch_files(DRAFT))
-    files["policies.md"] = files["policies.md"].replace(b"48 hours", b"24 hours")
-    github.push("r" * 40, files, branch=DRAFT)
-
-    save(world, old="Paid parking", new="Paid valet parking")
-
-    branch = github.branch_files(DRAFT)
-    assert b"24 hours" in branch["policies.md"]
-    assert b"Paid valet parking" in branch["faqs.yaml"]
-    assert "r" * 40 in github._ancestors(github.refs[DRAFT])
-    # The draft now carries the reviewer's change too, so the page shows what the PR holds.
-    opened = world.client.get("/api/knowledge/files/policies.md", headers=AUTH).json()
-    assert "24 hours" in opened["text"] and opened["draft"] is True
-
-
-def test_a_save_over_a_reviewer_s_edit_of_the_same_file_is_refused(world, github):
-    save(world)
-    publish(world)
-    before = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
-    files = dict(github.branch_files(DRAFT))
-    files["faqs.yaml"] = files["faqs.yaml"].replace(b"Paid parking", b"Free parking")
-    github.push("r" * 40, files, branch=DRAFT)
-
-    put = world.client.put(
-        "/api/knowledge/files/faqs.yaml",
-        headers=AUTH,
-        json={"text": before["text"] + "\n# more\n", "revision": before["revision"]},
-    )
-
-    assert put.status_code == 409, put.text
-    assert github.refs[DRAFT] == "r" * 40
-    again = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
-    assert "Free parking" in again["text"]
-
-
-def test_a_base_move_after_publishing_is_merged_into_the_pr_branch(world, github):
-    """A published draft's branch is never rebuilt on the new base (that would drop a
-    reviewer's commit): the base is merged into it on GitHub."""
-    save(world)
-    publish(world)
-    files = dict(github.branch_files(DRAFT))
-    files["policies.md"] = files["policies.md"].replace(b"48 hours", b"24 hours")
-    github.push("r" * 40, files, branch=DRAFT)
-    base = dict(github.branch_files("master"))
-    base["settings.yaml"] = base["settings.yaml"] + b"# a base change\n"
-    github.push("b" * 40, base)
-
-    world.holder.sync()
-
-    branch = github.branch_files(DRAFT)
-    assert b"24 hours" in branch["policies.md"]
-    assert b"Paid parking" in branch["faqs.yaml"]
-    assert b"# a base change" in branch["settings.yaml"]
-    assert {"r" * 40, "b" * 40} <= set(github._ancestors(github.refs[DRAFT]))
-    row = draft(world)
-    assert row.base_commit == "b" * 40 and row.head_commit == github.refs[DRAFT]
 
 
 def test_publish_checks_the_draft_again_first(world, github, monkeypatch):
@@ -490,39 +440,6 @@ def test_publish_checks_the_draft_again_first(world, github, monkeypatch):
     assert "ev9" in r.json()["error"]["problems"][0]
     assert github.pulls == {} and pulls(world) == []
     assert draft(world).problems == ["path.yaml: offering 'ev9' is not in the offerings"]
-
-
-def test_resolving_a_published_conflict_brings_the_base_into_the_pr(world, github):
-    """Codex on #106: saving a conflicted file of a published draft again commits the
-    resolution with the new base in its history (merged by GitHub), keeping a reviewer's
-    commit, so the PR can be merged."""
-    save(world)
-    publish(world)
-    files = dict(github.branch_files(DRAFT))
-    files["policies.md"] = files["policies.md"].replace(b"48 hours", b"24 hours")
-    github.push("r" * 40, files, branch=DRAFT)
-    base = dict(github.branch_files("master"))
-    base["faqs.yaml"] = base["faqs.yaml"].replace(OLD.encode(), b"No parking at all", 1)
-    base["settings.yaml"] = base["settings.yaml"] + b"# a base change\n"
-    github.push("b" * 40, base)
-    world.holder.sync()
-    assert draft(world).state == "conflict"
-
-    save(world, old="Paid parking", new="Paid valet parking")
-
-    row = draft(world)
-    assert row.state == "open" and row.base_commit == "b" * 40
-    assert row.head_commit == github.refs[DRAFT]
-    ancestry = set(github._ancestors(github.refs[DRAFT]))
-    assert {"r" * 40, "b" * 40} <= ancestry
-    branch = github.branch_files(DRAFT)
-    assert b"Paid valet parking" in branch["faqs.yaml"]
-    assert b"24 hours" in branch["policies.md"]
-    assert b"# a base change" in branch["settings.yaml"]
-    assert not any(ref.startswith("wingman/merge") for ref in github.refs)
-    # Nothing left to merge: the next sync's merge of the base is a no-op.
-    world.holder.sync()
-    assert github.refs[DRAFT] == row.head_commit
 
 
 def test_publish_clears_a_failure_once_the_draft_passes_again(world, github, monkeypatch):
@@ -546,54 +463,6 @@ def test_publish_clears_a_failure_once_the_draft_passes_again(world, github, mon
     assert draft(world).problems == []
 
 
-def test_two_published_conflicts_resolved_one_save_at_a_time(world, github):
-    """Codex on #106: the first resolution stays on the old base while the other file still
-    conflicts; the second save brings the base in with both resolutions."""
-    save(world)
-    save(world, name="policies.md", old="48 hours", new="72 hours")
-    publish(world)
-    base = dict(github.branch_files("master"))
-    base["faqs.yaml"] = base["faqs.yaml"].replace(OLD.encode(), b"No parking at all", 1)
-    base["policies.md"] = base["policies.md"].replace(b"48 hours", b"12 hours")
-    github.push("b" * 40, base)
-    world.holder.sync()
-    assert draft(world).conflicts == ["faqs.yaml", "policies.md"]
-
-    save(world, old="Paid parking", new="Paid valet parking")
-    assert draft(world).conflicts == ["policies.md"]
-    save(world, name="policies.md", old="72 hours", new="96 hours")
-
-    row = draft(world)
-    assert row.state == "open" and row.base_commit == "b" * 40
-    assert "b" * 40 in github._ancestors(github.refs[DRAFT])
-    branch = github.branch_files(DRAFT)
-    assert b"Paid valet parking" in branch["faqs.yaml"]
-    assert b"96 hours" in branch["policies.md"]
-
-
-def test_a_published_conflict_outside_the_knowledge_files_is_left_to_github(world, github):
-    save(world)
-    publish(world)
-    files = dict(github.branch_files(DRAFT)) | {"notes.txt": b"the reviewer's notes\n"}
-    github.push("r" * 40, files, branch=DRAFT)
-    base = dict(github.branch_files("master")) | {"notes.txt": b"the base's notes\n"}
-    base["faqs.yaml"] = base["faqs.yaml"].replace(OLD.encode(), b"No parking at all", 1)
-    github.push("b" * 40, base)
-    world.holder.sync()
-    r = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
-
-    put = world.client.put(
-        "/api/knowledge/files/faqs.yaml",
-        headers=AUTH,
-        json={"text": r["text"] + "\n# resolved\n", "revision": r["revision"]},
-    )
-
-    assert put.status_code == 409 and put.json()["error"]["code"] == "conflict", put.text
-    assert "Resolve it on GitHub" in put.json()["error"]["message"]
-    assert github.refs[DRAFT] == "r" * 40
-    assert not any(ref.startswith("wingman/merge") for ref in github.refs)
-
-
 def test_a_new_draft_after_a_published_one_is_discarded_gets_its_own_pr(world, github):
     """Codex on #106: discarding a published draft retires its PR row, so the next draft on
     the same branch opens a PR of its own instead of answering with the old one."""
@@ -608,3 +477,38 @@ def test_a_new_draft_after_a_published_one_is_discarded_gets_its_own_pr(world, g
     assert r.status_code == 201, r.text
     assert len(github.pulls) == 2
     assert [p.state for p in pulls(world)] == ["closed", "open"]
+
+
+def test_a_base_move_leaves_a_published_draft_s_branch_alone(world, github):
+    save(world)
+    publish(world)
+    files = dict(github.branch_files(DRAFT))
+    files["policies.md"] = files["policies.md"].replace(b"48 hours", b"24 hours")
+    github.push("r" * 40, files, branch=DRAFT)  # a reviewer's commit on the PR branch
+    base = dict(github.branch_files("master"))
+    base["settings.yaml"] = base["settings.yaml"] + b"# a base change\n"
+    github.push("b" * 40, base)
+
+    world.holder.sync()
+
+    assert github.refs[DRAFT] == "r" * 40
+
+
+def test_a_restore_into_a_published_draft_is_refused(world, github):
+    save(world)
+    publish(world)
+    head = github.refs[DRAFT]
+    result = world.holder.edit_restore({"faqs.yaml": "faqs: []\n"})
+    assert not result.ok and result.code == "published"
+    assert github.refs[DRAFT] == head
+
+
+def test_a_draft_whose_pr_closed_can_be_edited_again_at_once(world, github):
+    save(world)
+    publish(world)
+    github.close(101)
+
+    save(world, old="Paid parking", new="Paid valet parking")
+
+    assert b"Paid valet parking" in github.branch_files(DRAFT)["faqs.yaml"]
+    assert [p.state for p in pulls(world)] == ["closed"]

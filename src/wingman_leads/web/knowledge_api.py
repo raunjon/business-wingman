@@ -244,7 +244,8 @@ _REFUSED = {
         "knowledge follows a GitHub repo and edits can't be taken now; `not_synced`: repo "
         "mode, and no commit has been synced to edit on; `pr_merged`: the draft's pull "
         "request merged during the save (read the file again: the edit then starts a new "
-        "draft). Nothing written.",
+        "draft); `published`: the draft is published as a pull request and is changed on "
+        "GitHub until it merges or closes. Nothing written.",
     },
     422: {
         "model": ErrorBody,
@@ -719,8 +720,8 @@ def _changed(result: ReloadResult, draft: bool = False) -> Changed:
         raise ApiError(409, "from_repo", result.errors[0])
     if result.code == "pr_merged":
         raise ApiError(409, "pr_merged", result.errors[0])
-    if result.code == "conflict":
-        raise ApiError(409, "conflict", result.errors[0])
+    if result.code == "published":
+        raise ApiError(409, "published", result.errors[0])
     if result.code == "github":
         raise ApiError(502, "github_failed", result.errors[0])
     _invalid(result.errors)

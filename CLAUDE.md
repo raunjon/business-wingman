@@ -69,6 +69,9 @@ new kind of bug.
   - **Git operations on GitHub:** don't rebuild git by hand (merge commits from a few files,
     forced ref moves). Merge with GitHub's merges API, move a branch someone else may push
     to by fast-forward only, and read a PR's state and head from GitHub, not the stored row.
+  - **Two editable copies:** don't keep an editable copy of something others change too (a
+    published PR's branch): every way they can drift is a bug. Pick one owner and make the
+    other read-only while it is shared (a published draft is frozen until its PR closes).
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).
   - **API parity:** a new dashboard route that changes something gets an API route, mapped in
