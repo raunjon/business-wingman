@@ -28,6 +28,7 @@ from pydantic import ValidationError
 
 from wingman_leads.channels.whatsapp_templates import FetchedTemplates, TemplatesFetchError
 from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE, check_templates
+from wingman_leads.knowledge.github import GitHubConflict, GitHubError
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.loader import load_templates
 from wingman_leads.knowledge.models import ConversionPath, KnowledgeError, Template
@@ -92,6 +93,13 @@ class RefreshOutcome:
     report: RefreshReport | None = None
     errors: list[str] = field(default_factory=list)
     version: str | None = None
+    # In repo mode, the pull request the refresh opened or updated (BW-116); not live yet.
+    pull: object | None = None
+    # Why it was refused when not the checks: "github", "pending", "from_repo".
+    code: str | None = None
+
+
+REFRESH_KIND = "templates_refresh"
 
 
 def merge(
@@ -203,7 +211,11 @@ def refresh_holder(holder: KnowledgeHolder, source: TemplateSource) -> RefreshOu
         fetched = source.fetch()
     except TemplatesFetchError as exc:
         return RefreshOutcome(ok=False, errors=[str(exc)])
-    content, opened = holder.read_file(TEMPLATES_FILE)
+    try:
+        content, opened = holder.read_change_file(REFRESH_KIND, TEMPLATES_FILE)
+    except GitHubError as exc:
+        code = "conflict" if isinstance(exc, GitHubConflict) else "github"
+        return RefreshOutcome(ok=False, errors=[str(exc)], code=code)
     try:
         existing = load_templates(content) if content is not None else []
     except KnowledgeError as exc:
@@ -217,10 +229,20 @@ def refresh_holder(holder: KnowledgeHolder, source: TemplateSource) -> RefreshOu
         in_use=path.template_names if path is not None else (),
     )
     report.skipped = list(fetched.skipped)
-    result = holder.save(TEMPLATES_FILE, to_yaml(merged), opened)
+    result = holder.write_change(
+        REFRESH_KIND,
+        TEMPLATES_FILE,
+        to_yaml(merged),
+        opened,
+        "templates refreshed from WhatsApp",
+        "Wingman read every message template on the WhatsApp account into templates.yaml "
+        "(the Knowledge page's Refresh, the API or `wingman templates refresh`). Each "
+        "template's purpose and variable sources are kept; templates gone from the account "
+        "are marked missing.",
+    )
     if not result.ok:
-        return RefreshOutcome(ok=False, errors=result.errors)
-    return RefreshOutcome(ok=True, report=report, version=result.version)
+        return RefreshOutcome(ok=False, errors=result.errors, code=result.code)
+    return RefreshOutcome(ok=True, report=report, version=result.version, pull=result.pull)
 
 
 def refresh_folder(folder: Path, source: TemplateSource) -> RefreshReport:

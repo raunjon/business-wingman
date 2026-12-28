@@ -57,6 +57,10 @@ class GitHubRejected(GitHubError):
     """422: GitHub refused a write (a branch that already exists, a ref that can't move)."""
 
 
+class GitHubConflict(GitHubRejected):
+    """409: a merge GitHub was asked to make conflicts; nothing moved."""
+
+
 @dataclass(frozen=True)
 class Author:
     """Who knowledge commits made in Wingman are by (BW-113)."""
@@ -172,6 +176,30 @@ class GitHubClient:
                 f"branch {branch}",
                 {"ref": f"refs/heads/{branch}", "sha": commit},
             )
+
+    def merge_into(self, branch: str, commit: str, message: str) -> str | None:
+        """Merge `commit` into `branch` on GitHub (its merges API: a real git merge of the
+        whole tree, made on the branch's current head, which then moves to it). Returns the
+        merge commit, or None when `branch` already has `commit`. A conflict raises
+        `GitHubConflict` and moves nothing."""
+        data = self._call(
+            "POST",
+            "/merges",
+            f"merging into {branch}",
+            {"base": branch, "head": commit, "commit_message": message},
+        )
+        return _sha(data, self.repo) if data else None
+
+    def advance_branch(self, branch: str, commit: str) -> None:
+        """Move `branch` to `commit` only as a fast-forward, and only if it still exists: a
+        branch someone else pushed to meanwhile, or one deleted after its PR merged, is left
+        alone and GitHub answers 422 (`GitHubRejected`)."""
+        self._call(
+            "PATCH",
+            f"/git/refs/heads/{quote(branch, safe='/')}",
+            f"branch {branch}",
+            {"sha": commit, "force": False},
+        )
 
     def delete_branch(self, branch: str) -> None:
         """Delete `branch`; one already gone is fine. GitHub also answers 422 for refusals
@@ -318,6 +346,8 @@ def _failure(repo: str, status: int, headers: httpx.Headers, what: str) -> GitHu
         )
     if status == 422:
         return GitHubRejected(f"GitHub: refused the change to {what} (HTTP 422)")
+    if status == 409:
+        return GitHubConflict(f"GitHub: {what} conflicts (HTTP 409)")
     if status == 404:
         return GitHubNotFound(
             f"GitHub: {repo} or its {what} was not found (HTTP 404), or the token can't see it"

@@ -443,3 +443,26 @@ def test_knowledge_pulls_come_and_go_with_0031(tmp_path):
         )
     assert "knowledge_pulls" not in tables
     engine.dispose()
+
+
+def test_template_drafts_gain_added_pull_id_with_0032(tmp_path):
+    """0032 (BW-116) adds template_drafts.added_pull_id to drafts that already exist."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0031")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO template_drafts (created_at, updated_at, purpose, state, problems,"
+                " history, model, revision) VALUES ('2026-12-28', '2026-12-28', 'thank_you',"
+                " 'draft', '[]', '[]', '', 1)"
+            )
+        )
+    command.upgrade(config, "head")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT added_pull_id FROM template_drafts")).all() == [(None,)]
+    command.downgrade(config, "0031")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM template_drafts")).scalar() == 1
+    engine.dispose()

@@ -23,7 +23,7 @@
   {% if d.row.meta_status %}
   <div class="draft-meta" role="status">
     {% if d.row.meta_status == "pending" %}<p class="small">Sent to WhatsApp {{ d.row.submitted_at.strftime("%-d %b, %H:%M") }}. Meta usually decides within a day; this page shows it when it does.</p>
-    {% elif d.row.meta_status == "approved" %}<p class="small"><strong>Approved.</strong> {% if d.row.added_version %}It's in templates.yaml with its purpose and sources, so your conversion path can send it.{% endif %}</p>
+    {% elif d.row.meta_status == "approved" %}<p class="small"><strong>Approved.</strong> {% if d.row.added_version %}It's in templates.yaml with its purpose and sources, so your conversion path can send it.{% elif not d.row.error %}It goes into templates.yaml through a pull request on the knowledge repo; your conversion path can send it once that's merged.{% endif %}</p>
     {% else %}<p class="small"><strong>{{ (d.row.meta_status or "") | capitalize }}{% if d.row.meta_reason %}:</strong> {{ d.row.meta_reason }}{% else %}.</strong>{% endif %}{% if not d.with_meta %} Edit it and submit it again.{% endif %}</p>{% endif %}
   </div>
   {% endif %}
