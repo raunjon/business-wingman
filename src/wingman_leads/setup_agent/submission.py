@@ -23,8 +23,9 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.channels.whatsapp_templates import FetchedTemplates, TemplateSubmitError
 from wingman_leads.core import events
-from wingman_leads.db.models import TemplateDraft
+from wingman_leads.db.models import KnowledgePull, TemplateDraft
 from wingman_leads.knowledge.check import TEMPLATES_FILE
+from wingman_leads.knowledge.github import GitHubError
 from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, KnowledgeHolder
 from wingman_leads.knowledge.loader import load_templates
 from wingman_leads.knowledge.models import Template
@@ -123,6 +124,7 @@ def submit(
         row.decided_at = None
         row.submitted_at = now
         row.added_version = None  # this submission isn't in templates.yaml yet
+        row.added_pull_id = None
         asked = row.draft["category"]
         row.meta_category = result.category if result.category not in (None, asked) else None
         # Wingman's own submission, not a decision of Meta's: nothing to announce.
@@ -343,8 +345,10 @@ def _on_file(
     """Write the change into templates.yaml: the new status or category of a template listed
     there, and an approved draft that isn't there yet. Raises TemplatesFileNotSaved if it
     can't be saved."""
+    if row is not None and holder.repo is not None and row.added_version is None:
+        _settle_pull(session, holder, row, now)
     for _ in range(FILE_ATTEMPTS):
-        result = _write_file(holder, update, row)
+        result, drafted = _write_file(holder, update, row)
         if result is None or result.errors != [CHANGED_SINCE_OPENED]:
             break
     if result is not None and not result.ok:
@@ -354,13 +358,12 @@ def _on_file(
     if update.status == "approved" and row.added_version is None:
         with draft_store._CHANGING:
             session.refresh(row)
-            # Written now, or already there as approved: this submission is published. In repo
-            # mode only once it is live: a pull request with it isn't (BW-116); a later
-            # update or Check with WhatsApp finds it live after the merge and records it then.
-            if result is not None and result.pull is None:
-                row.added_version = result.version
-            elif result is None and _live_has(holder, update, row):
-                row.added_version = holder.current.version
+            if holder.repo is None:
+                # Written now, or already there as approved: this submission is published.
+                row.added_version = result.version if result is not None else holder.current.version
+            elif drafted and result is not None and result.pull is not None:
+                # Repo mode (BW-116): written into a PR, and in templates.yaml once it merges.
+                row.added_pull_id = result.pull.id
             row.error = None
             draft_store._changed(row, now)
             session.commit()
@@ -372,20 +375,43 @@ def _on_file(
             session.commit()
 
 
-def _live_has(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDraft) -> bool:
-    """Whether the live templates.yaml lists this submission as approved."""
-    name = update.name or (row.draft or {}).get("name")
-    language = update.language or (row.draft or {}).get("language")
+def _settle_pull(
+    session: Session, holder: KnowledgeHolder, row: TemplateDraft, now: datetime
+) -> None:
+    """Repo mode: an approved submission written into a PR is published once that PR merged
+    (recorded before the file step, so the submitted version never goes back over the owner's
+    edits made since: once per submission, as with a folder); one closed unmerged is written
+    again. A template that went live some other way counts only if it is the submission as
+    approved (a refresh's bare copy has no purpose or sources)."""
+    pull = session.get(KnowledgePull, row.added_pull_id) if row.added_pull_id else None
+    with draft_store._CHANGING:
+        session.refresh(row)
+        if pull is not None and pull.state == "merged":
+            row.added_version = holder.current.version
+        elif pull is not None and pull.state == "closed":
+            row.added_pull_id = None
+        elif pull is None and row.meta_status == "approved" and _live_is_submitted(holder, row):
+            row.added_version = holder.current.version
+        else:
+            return
+        draft_store._changed(row, now)
+        session.commit()
+
+
+def _live_is_submitted(holder: KnowledgeHolder, row: TemplateDraft) -> bool:
+    """Whether the live templates.yaml has this submission exactly as Meta approved it."""
+    drafted = as_template(row, "approved")
     content = holder.read_file(TEMPLATES_FILE)[0]
-    return any(
-        t.name == name and t.language == language and t.status == "approved"
-        for t in load_templates(content or b"")
-    )
+    return any(t.model_dump() == drafted.model_dump() for t in load_templates(content or b""))
 
 
 def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDraft | None):
-    """One attempt: the holder's result, or None when the file needs no change."""
-    content, version = holder.read_change_file(SUBMISSION_KIND, TEMPLATES_FILE)
+    """One attempt: the holder's result (None when the file needs no change), and whether it
+    puts the submitted template in."""
+    try:
+        content, version = holder.read_change_file(SUBMISSION_KIND, TEMPLATES_FILE)
+    except GitHubError as exc:
+        raise TemplatesFileNotSaved(str(exc)) from None
     templates = load_templates(content or b"")
     name = update.name or ((row.draft or {}).get("name") if row else None)
     language = update.language or ((row.draft or {}).get("language") if row else None)
@@ -398,27 +424,32 @@ def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDr
         ),
         None,
     )
-    changed = False
+    changed = put = False
     if match is not None:
         if update.status and match.status != update.status:
             match.status, changed = update.status, True
         if update.category and match.category != update.category.lower():
             match.category, changed = update.category.lower(), True
-        if row is not None and update.status == "approved" and row.added_version is None:
+        if (
+            row is not None
+            and update.status == "approved"
+            and row.added_version is None
+            and row.added_pull_id is None
+        ):
             # Once per submission, so later approvals leave the owner's edits alone. Meta
             # approved what the draft sent: its content, purpose and sources replace an older
             # version of the template (paused, edited and resubmitted) or a refresh's bare copy.
             drafted = as_template(row, "approved")
             if drafted.model_dump() != match.model_dump():
                 templates[templates.index(match)] = drafted
-                changed = True
+                changed = put = True
     elif row is not None and update.status == "approved":
         templates.append(as_template(row, "approved"))
-        changed = True
+        changed = put = True
     if not changed:
-        return None
+        return None, False
     label = f"{name} ({language})" if name else "a submitted template"
-    return holder.write_change(
+    result = holder.write_change(
         SUBMISSION_KIND,
         TEMPLATES_FILE,
         to_yaml(templates),
@@ -428,6 +459,7 @@ def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDr
         f"its status ({update.status or 'unchanged'}) and, once approved, the template as it "
         "was submitted.",
     )
+    return result, put
 
 
 def tell(notifier, base_url: str, decisions: list[Decision]) -> None:

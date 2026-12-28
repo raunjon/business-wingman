@@ -493,7 +493,7 @@ def test_a_pr_that_conflicts_with_live_is_left_for_github(setup):
     r = _refresh_again(world, "goodbye")
 
     assert r.status_code == 409 and r.json()["error"]["code"] == "conflict"
-    assert "PR #101" in r.json()["error"]["message"]
+    assert "Merge or close it on GitHub" in r.json()["error"]["message"]
     assert github.refs[branch] == head and len(github.pulls) == 1
 
 
@@ -633,3 +633,206 @@ def test_github_trouble_does_not_fail_meta_s_webhook(setup):
         stored = session.get(TemplateDraft, rid)
         assert stored.meta_status == "paused"
         assert stored.error and "pull request" in stored.error
+
+
+def _draft(world, **fields):
+    from wingman_leads.db.models import TemplateDraft
+
+    data = dict(
+        purpose="thank_you",
+        draft={"name": "thanks", "language": "en", "category": "utility", "body": "Thanks!"},
+        meta_status="pending",
+        meta_id="777",
+        created_at=datetime(2026, 12, 27, tzinfo=UTC),
+        updated_at=datetime(2026, 12, 27, tzinfo=UTC),
+    )
+    data.update(fields)
+    with world.factory() as session:
+        row = TemplateDraft(**data)
+        session.add(row)
+        session.commit()
+        return row.id
+
+
+def _apply(world, meta_id=None, **update):
+    with world.factory() as session:
+        submission.apply(
+            session,
+            world.holder,
+            submission.TemplateUpdate(meta_id=meta_id, **update),
+            datetime(2026, 12, 28, tzinfo=UTC),
+        )
+
+
+def test_a_read_github_cant_answer_is_not_taken_from_live(setup):
+    """Codex P2: with the open PR unreadable, the live file isn't a stand-in for it: an update
+    the live file already shows (but the PR undoes) is reported as not written."""
+    world, github, _ = setup
+    from wingman_leads.db.models import TemplateDraft
+
+    _apply(world, name="event_welcome", language="en", status="paused")
+    rid = _draft(
+        world,
+        draft={"name": "event_welcome", "language": "en", "category": "marketing", "body": "Hi"},
+        meta_status="paused",
+        meta_id="901100000000001",
+    )
+    github.fail_status = 500
+
+    _apply(world, meta_id="901100000000001", name="event_welcome", language="en", status="approved")
+
+    with world.factory() as session:
+        assert session.get(TemplateDraft, rid).error
+    github.fail_status = None
+    assert world.client.post("/api/knowledge/templates/refresh", headers=AUTH).status_code == 200
+    github.fail_status = 500
+    r = world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    assert r.status_code == 502
+
+
+def test_an_open_path_pr_takes_in_live_through_its_templates_pr(tmp_path):
+    """Codex P2: with both setup PRs open, the templates PR is brought up to date with live
+    before the path PR takes its head, so the path PR sees what went live."""
+    folder = unlabelled_folder(tmp_path / "src")
+    world, github, live = make(tmp_path, folder)
+    try:
+        pid = save_proposal(world, live)
+        assert (
+            world.client.post(f"/api/setup/proposals/{pid}/approve-all", headers=AUTH).status_code
+            == 200
+        )
+        by_kind = {p.kind: p for p in pulls(world)}
+        files = github.branch_files("master")
+        faqs = files["faqs.yaml"] + b"\n# live\n"
+        github.push("q" * 40, {**files, "faqs.yaml": faqs})
+        world.holder.sync()
+
+        path, opened = world.holder.read_change_file(
+            "setup_path", "path.yaml", after="setup_templates"
+        )
+        result = world.holder.write_change(
+            "setup_path",
+            "path.yaml",
+            path + b"\n# again\n",
+            opened,
+            "t",
+            "why",
+            after="setup_templates",
+        )
+
+        assert result.ok, result.errors
+        assert github.branch_files(by_kind["setup_path"].branch)["faqs.yaml"] == faqs
+        assert github.branch_files(by_kind["setup_templates"].branch)["faqs.yaml"] == faqs
+    finally:
+        world.engine.dispose()
+
+
+def test_a_merged_submission_is_not_reapplied_over_the_owners_edits(setup):
+    """Codex P2: once the approved submission is live, a later approval (Check with WhatsApp)
+    records it and leaves the owner's edits alone, instead of opening a PR to undo them."""
+    world, github, _ = setup
+    from wingman_leads.db.models import TemplateDraft
+
+    rid = _draft(world)
+    _apply(world, meta_id="777", name="thanks", language="en", status="approved")
+    github.merge(101)
+    world.holder.sync()
+    world.holder.drafts.follow()
+    files = github.branch_files("master")
+    templates = load_templates(files["templates.yaml"])
+    from wingman_leads.knowledge.templates_refresh import to_yaml
+
+    for t in templates:
+        if t.name == "thanks":
+            t.body = "Thank you so much!"
+    github.push("e" * 40, {**files, "templates.yaml": to_yaml(templates)})
+    world.holder.sync()
+
+    _apply(world, meta_id="777", name="thanks", language="en", status="approved")
+
+    assert len(github.pulls) == 1
+    with world.factory() as session:
+        assert session.get(TemplateDraft, rid).added_version is not None
+
+
+def test_a_refreshs_bare_copy_doesnt_count_as_the_submission(tmp_path):
+    """Review: a refresh puts an approved template live without the submission's purpose and
+    sources; Meta's approval then still writes them, in a submission PR."""
+    source = FakeSource(hello(name="thanks", category="utility", body="Thanks!", meta_id="777"))
+    world, github, live = make(tmp_path, EVENTCO, source=source)
+    try:
+        from wingman_leads.db.models import TemplateDraft
+
+        rid = _draft(world)
+        assert (
+            world.client.post("/api/knowledge/templates/refresh", headers=AUTH).status_code == 200
+        )
+        github.merge(max(github.pulls))
+        world.holder.sync()
+        world.holder.drafts.follow()
+
+        _apply(world, meta_id="777", name="thanks", language="en", status="approved")
+
+        [pull] = [p for p in pulls(world) if p.state == "open"]
+        assert pull.kind == "template_submission"
+        on_branch = {
+            t.name: t for t in load_templates(github.branch_files(pull.branch)["templates.yaml"])
+        }
+        assert on_branch["thanks"].purpose == "thank_you"
+        with world.factory() as session:
+            assert session.get(TemplateDraft, rid).added_version is None
+        github.merge(pull.number)
+        world.holder.sync()
+        world.holder.drafts.follow()
+        _apply(world, meta_id="777", name="thanks", language="en", status="approved")
+        with world.factory() as session:
+            assert session.get(TemplateDraft, rid).added_version is not None
+    finally:
+        world.engine.dispose()
+
+
+def test_a_repeated_approval_leaves_a_reviewers_fix_on_the_submission_pr(setup):
+    """Review: the submitted template replaces the file's copy once per submission, not on
+    every approved update while its PR is open."""
+    from wingman_leads.knowledge.templates_refresh import to_yaml
+
+    world, github, _ = setup
+    _draft(world)
+    _apply(world, meta_id="777", name="thanks", language="en", status="approved")
+    branch = github.pulls[max(github.pulls)]["head"]
+    files = github.branch_files(branch)
+    templates = load_templates(files["templates.yaml"])
+    for t in templates:
+        if t.name == "thanks":
+            t.body = "Thanks a lot!"
+    github.push("r" * 40, {**files, "templates.yaml": to_yaml(templates)}, branch=branch)
+
+    _apply(world, meta_id="777", name="thanks", language="en", status="approved")
+
+    on_branch = {t.name: t for t in load_templates(github.branch_files(branch)["templates.yaml"])}
+    assert on_branch["thanks"].body == "Thanks a lot!"
+
+
+def test_a_newer_proposal_doesnt_overwrite_an_open_path_pr(tmp_path):
+    """Review: a path approval whose proposal wasn't made on the open path PR's path.yaml is
+    out of date, as with a folder, rather than replacing the PR's file."""
+    folder = unlabelled_folder(tmp_path / "src")
+    world, github, live = make(tmp_path, folder)
+    try:
+        pid = save_proposal(world, live)
+        assert (
+            world.client.post(f"/api/setup/proposals/{pid}/approve-all", headers=AUTH).status_code
+            == 200
+        )
+        path_pr = {p.kind: p for p in pulls(world)}["setup_path"]
+        files = github.branch_files(path_pr.branch)
+        fixed = files["path.yaml"] + b"\n# reviewer fix\n"
+        github.push("r" * 40, {**files, "path.yaml": fixed}, branch=path_pr.branch)
+        newer = save_proposal(world, live)
+
+        r = world.client.post(f"/api/setup/proposals/{newer}/items/path/approve", headers=AUTH)
+
+        assert r.status_code == 409 and r.json()["error"]["code"] == "out_of_date"
+        assert github.branch_files(path_pr.branch)["path.yaml"] == fixed
+    finally:
+        world.engine.dispose()

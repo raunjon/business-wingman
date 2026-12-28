@@ -28,6 +28,7 @@ from pydantic import ValidationError
 
 from wingman_leads.channels.whatsapp_templates import FetchedTemplates, TemplatesFetchError
 from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE, check_templates
+from wingman_leads.knowledge.github import GitHubConflict, GitHubError
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.loader import load_templates
 from wingman_leads.knowledge.models import ConversionPath, KnowledgeError, Template
@@ -210,7 +211,11 @@ def refresh_holder(holder: KnowledgeHolder, source: TemplateSource) -> RefreshOu
         fetched = source.fetch()
     except TemplatesFetchError as exc:
         return RefreshOutcome(ok=False, errors=[str(exc)])
-    content, opened = holder.read_change_file(REFRESH_KIND, TEMPLATES_FILE)
+    try:
+        content, opened = holder.read_change_file(REFRESH_KIND, TEMPLATES_FILE)
+    except GitHubError as exc:
+        code = "conflict" if isinstance(exc, GitHubConflict) else "github"
+        return RefreshOutcome(ok=False, errors=[str(exc)], code=code)
     try:
         existing = load_templates(content) if content is not None else []
     except KnowledgeError as exc:
