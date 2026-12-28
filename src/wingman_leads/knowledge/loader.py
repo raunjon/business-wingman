@@ -6,6 +6,10 @@ the folder sees every mistake at once instead of one per attempt.
 When settings.yaml sets ``offerings_url``, the offerings come from that endpoint's JSON
 instead of offerings.yaml (fetching is the caller's job; see ``offerings_api``). They are
 validated by the same model, and the fetched content is part of the knowledge version.
+
+Offerings the business's own system sent (``PUT /api/offerings``, BW-130) replace both: passed as
+``sent``, they are read the same way, offerings.yaml and offerings_url are ignored (having both is
+no longer a mistake), and they are part of the version too.
 """
 
 import hashlib
@@ -53,6 +57,8 @@ OPTIONAL_FILES = frozenset({"templates.yaml", "path.yaml", SIGNALS_FILE, RULES_F
 OFFERINGS_FILE = "offerings.yaml"
 # How problems with offerings fetched from `offerings_url` are labelled.
 OFFERINGS_API = "offerings API"
+# How problems with offerings sent over the API (BW-130) are labelled.
+SENT_OFFERINGS = "sent offerings"
 # Reported when offerings_url is set but no body was passed in (the fetch failed).
 NOT_FETCHED = f"{OFFERINGS_API}: no offerings were fetched from offerings_url"
 
@@ -118,16 +124,19 @@ def load_knowledge(folder: Path, offerings_json: bytes | None = None) -> Knowled
     return build_knowledge(read_folder(folder), offerings_json)
 
 
-def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> Knowledge:
+def build_knowledge(
+    files: FolderFiles, offerings_json: bytes | None = None, *, sent: bytes | None = None
+) -> Knowledge:
     """Validate the files, with the offerings taken from `offerings_json` (the body fetched from
-    `offerings_url`) when settings.yaml sets one."""
+    `offerings_url`) when settings.yaml sets one. With `sent` (the JSON list the business's own
+    system sent), the offerings are those instead, whatever the folder says."""
     errors: list[str] = list(files.unreadable)
     raw = files.raw
     settings = _load_settings(raw, errors)
-    from_api = settings is not None and settings.offerings_url is not None
+    from_api = sent is None and settings is not None and settings.offerings_url is not None
 
     for name in files.missing:
-        if name in OPTIONAL_FILES or (name == OFFERINGS_FILE and from_api):
+        if name in OPTIONAL_FILES or (name == OFFERINGS_FILE and (from_api or sent is not None)):
             continue
         errors.append(f"{name}: file is missing from {files.folder}")
     if from_api and OFFERINGS_FILE in raw:
@@ -137,7 +146,11 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
         )
 
     business = _load_sections("business.md", raw, errors)
-    if from_api:
+    offerings_tag = OFFERINGS_API
+    if sent is not None:
+        offerings, offerings_digest = _load_offerings_json(sent, errors, SENT_OFFERINGS)
+        offerings_tag = SENT_OFFERINGS
+    elif from_api:
         offerings, offerings_digest = _load_offerings_json(offerings_json, errors)
     else:
         offerings = _load_list(OFFERINGS_FILE, Offering, raw, errors)
@@ -169,7 +182,7 @@ def build_knowledge(files: FolderFiles, offerings_json: bytes | None = None) -> 
         path=path,
         **({"signals": signals} if signals is not None else {}),
         rules=rules,
-        version=_version(raw, offerings_digest),
+        version=_version(raw, offerings_digest, offerings_tag),
     )
 
 
@@ -182,7 +195,9 @@ def load_templates(content: bytes) -> list[Template]:
     return templates
 
 
-def _version(raw: dict[str, bytes], offerings_digest: bytes | None) -> str:
+def _version(
+    raw: dict[str, bytes], offerings_digest: bytes | None, tag: str = OFFERINGS_API
+) -> str:
     digest = hashlib.sha256()
     for name in FILES:
         if name not in raw:
@@ -194,13 +209,13 @@ def _version(raw: dict[str, bytes], offerings_digest: bytes | None) -> str:
         # The fetched offerings are part of the version, so a draft's version names exactly the
         # offerings it was checked against. Hashed in a canonical form: a response that differs
         # only in spacing or key order is the same version.
-        digest.update(f"{OFFERINGS_API}\0{len(offerings_digest)}\0".encode())
+        digest.update(f"{tag}\0{len(offerings_digest)}\0".encode())
         digest.update(offerings_digest)
     return digest.hexdigest()[:12]
 
 
 def _load_offerings_json(
-    body: bytes | None, errors: list[str]
+    body: bytes | None, errors: list[str], label: str = OFFERINGS_API
 ) -> tuple[list[Offering], bytes | None]:
     if body is None:
         errors.append(NOT_FETCHED)
@@ -209,19 +224,19 @@ def _load_offerings_json(
         # Prices stay exact: 1499.99 is read as a Decimal, never a float.
         data = json.loads(body.decode("utf-8"), parse_float=Decimal)
     except UnicodeDecodeError:
-        errors.append(f"{OFFERINGS_API}: the response is not UTF-8 text")
+        errors.append(f"{label}: the response is not UTF-8 text")
         return [], None
     except json.JSONDecodeError as exc:
         errors.append(
-            f"{OFFERINGS_API}: the response is not valid JSON "
+            f"{label}: the response is not valid JSON "
             f"(line {exc.lineno}, column {exc.colno}: {exc.msg})"
         )
         return [], None
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), default=str).encode()
     if not isinstance(data, list):
-        errors.append(f"{OFFERINGS_API}: should be a JSON list of offerings, [{{...}}, ...]")
+        errors.append(f"{label}: should be a JSON list of offerings, [{{...}}, ...]")
         return [], canonical
-    return _validate_entries(OFFERINGS_API, Offering, data, errors, "a JSON object"), canonical
+    return _validate_entries(label, Offering, data, errors, "a JSON object"), canonical
 
 
 def _parse_yaml(name: str, raw: dict[str, bytes], errors: list[str]) -> tuple[bool, Any]:

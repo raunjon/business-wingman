@@ -53,7 +53,12 @@
   </div>
   {% endif %}
 
-  {% if from_api %}
+  {% if sent %}
+  <p id="offerings-sent">
+    The offerings are sent by your system (<code>PUT /api/offerings</code>), and those replace
+    <code>offerings.yaml</code>, so they are changed there, not here.
+  </p>
+  {% elif from_api %}
   <p>
     The offerings come from <code>{{ from_api }}</code> (<code>offerings_url</code> in
     settings.yaml), so they are changed there, not here. Wingman fetches them again on Reload

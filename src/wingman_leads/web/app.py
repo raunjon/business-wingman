@@ -48,6 +48,7 @@ from wingman_leads.knowledge.holder import (
     SyncThread,
 )
 from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
+from wingman_leads.knowledge.sent_offerings import SentOfferingsStore
 from wingman_leads.knowledge.templates_refresh import TemplateSource
 from wingman_leads.knowledge.versions import VersionLog
 from wingman_leads.notify.base import Notifier, NullNotifier
@@ -103,10 +104,10 @@ class AppDeps:
 def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> AppDeps:
     """Everything a running Wingman needs, from its settings. Loading the knowledge raises
     ``KnowledgeError`` if the folder has problems; pass an already loaded ``holder`` to skip."""
-    holder = holder if holder is not None else make_holder(settings)
     session_factory = make_session_factory(
         make_engine(settings.database_url), events=settings.events_configured
     )
+    holder = holder if holder is not None else make_holder(settings, session_factory)
     client = None
     if settings.drafter == "fake":
         drafter: Drafter = FakeDrafter([])
@@ -174,13 +175,25 @@ def make_channels(settings: Settings) -> dict[str, Channel]:
     return channels
 
 
-def make_holder(settings: Settings) -> KnowledgeHolder:
-    """Load the knowledge, fetching the offerings if settings.yaml sets offerings_url. Raises
-    ``KnowledgeError`` if the folder (or the API with no saved copy) has problems."""
+def make_holder(
+    settings: Settings, session_factory: sessionmaker[Session] | None = None
+) -> KnowledgeHolder:
+    """Load the knowledge, with the offerings the business's own system sent (kept in the
+    database, which must be migrated), else fetching them if settings.yaml sets offerings_url.
+    Raises ``KnowledgeError`` if the folder (or the API with no saved copy) has problems."""
     api = OfferingsApi(
         token=api_token(settings.offerings_api_token), saved_copy=settings.offerings_saved_copy
     )
-    return KnowledgeHolder(settings.knowledge_dir, api, knowledge_repo(settings))
+    if session_factory is None:
+        session_factory = make_session_factory(
+            make_engine(settings.database_url), events=settings.events_configured
+        )
+    return KnowledgeHolder(
+        settings.knowledge_dir,
+        api,
+        knowledge_repo(settings),
+        sent=SentOfferingsStore(session_factory),
+    )
 
 
 def make_draft_store(
@@ -267,6 +280,10 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     # Each set of knowledge files that goes live is kept, so it can be seen and restored.
     deps.holder.keep_versions(VersionLog(deps.session_factory))
+    # Offerings sent over the API (BW-130) are kept in the database; a holder built without the
+    # store (a test's) gets it here.
+    if not deps.holder.keeps_sent:
+        deps.holder.keep_sent(SentOfferingsStore(deps.session_factory))
     if deps.holder.repo is not None:
         # In repo mode the owner's edits go to a draft branch, not live (BW-113).
         deps.holder.keep_drafts(make_draft_store(deps.settings, deps.holder, deps.session_factory))

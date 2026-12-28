@@ -109,7 +109,7 @@ You can still edit the files in the folder directly. After editing them on disk,
 
 Every set of files that goes live (at start, and from an editor save, a Reload or a restore) is kept in the database: **Versions** on the knowledge page lists the newest 50, with when and how each went live, the files it changed and its knowledge version id (the one each draft records, so you can look up what a draft was written from). Open one to compare its files with the live ones, and **Restore** to put them back: they are checked like an editor save and go live as a new version only if they pass. Offerings fetched from `offerings_url` aren't kept; a restore fetches them again.
 
-Your own system can do the same with the API key, with the same checks. `GET /api/knowledge` gives the live version id and each file's `revision`; `GET /api/knowledge/files/{name}` gives one file as text, and `GET /api/knowledge/entries` the entries drafts cite, as the knowledge page shows them. `PUT /api/knowledge/files/{name}` with `{"text": "...", "revision": "..."}` saves a file: it goes live and is kept as a version only if the whole folder passes the checks (else `422 invalid_knowledge`, with `problems`, and nothing written); a revision that is no longer the file's answers `409 changed_since`, and offerings that come from `offerings_url` answer `409 offerings_from_api`. `GET /api/knowledge/versions` and `GET /api/knowledge/versions/{id}` list and read the versions kept, `POST /api/knowledge/versions/{id}/restore` restores one, `POST /api/knowledge/reload` reads the folder again, and `POST /api/knowledge/templates/refresh` reads the templates from WhatsApp (`409 no_credentials` without them). Each new version sends a `knowledge.changed` event.
+Your own system can do the same with the API key, with the same checks. `GET /api/knowledge` gives the live version id and each file's `revision`; `GET /api/knowledge/files/{name}` gives one file as text, and `GET /api/knowledge/entries` the entries drafts cite, as the knowledge page shows them. `PUT /api/knowledge/files/{name}` with `{"text": "...", "revision": "..."}` saves a file: it goes live and is kept as a version only if the whole folder passes the checks (else `422 invalid_knowledge`, with `problems`, and nothing written); a revision that is no longer the file's answers `409 changed_since`, and offerings that come from `offerings_url` answer `409 offerings_from_api` (`409 offerings_sent` while your system sends them). `GET /api/knowledge/versions` and `GET /api/knowledge/versions/{id}` list and read the versions kept, `POST /api/knowledge/versions/{id}/restore` restores one, `POST /api/knowledge/reload` reads the folder again, and `POST /api/knowledge/templates/refresh` reads the templates from WhatsApp (`409 no_credentials` without them). Each new version sends a `knowledge.changed` event.
 
 With docker compose the knowledge folder is mounted writable so the editor can save into it. The app runs as user id 10001: on Linux, let it write the folder (`sudo chown -R 10001 knowledge`), or saves are refused with "could not be written". Docker Desktop on macOS and Windows needs nothing.
 
@@ -136,7 +136,17 @@ While the knowledge follows a repo, the editor and **Restore** don't change what
 
 ### Offerings from your own system
 
-If your events, prices or stock already live in another system, serve the offerings from it as JSON instead of keeping `offerings.yaml` up to date. Delete `offerings.yaml` and add the address to `settings.yaml`:
+If your events, prices or stock already live in another system, the simplest way is to have that system send them to Wingman whenever they change, with an API key (see [Use Wingman from your own system](#use-wingman-from-your-own-system)):
+
+```bash
+curl -X PUT https://wingman.example.com/api/offerings \
+  -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"offerings": [{"id": "ev1", "name": "Saturday Mixer, Bandra", "status": "current", "starts_at": "2026-12-19T19:00", "price": 1500, "payment_link": "https://pay.example.com/ev1", "details": "..."}]}'
+```
+
+The body is the whole list, with the same fields as `offerings.yaml`, replacing the last one. It is checked exactly as a file or a fetch from `offerings_url` is, together with the other knowledge files; offerings that fail a check answer `422 invalid_request` with each problem, and the live version stays. A list that passes is kept in the database, replaces whatever the knowledge folder has (`offerings.yaml` or `offerings_url`, which are then ignored, so having both is no longer an error and nothing is fetched) and is live at once: a new knowledge version, recorded by the next draft, and a `knowledge.changed` event with `how: "sent"`. Sending the same list again (in any key order) changes nothing but the time it was last sent. Wingman starts with the kept list after a restart, without asking your system. Reload, editor saves, restores and syncs from the knowledge repo keep it, and the editor won't change `offerings.yaml` while it is set. A lead linked to an offering the new list leaves out falls back to the next rule, as for any offering that goes away (see [Which offering a lead is about](#which-offering-a-lead-is-about)). `GET /api/offerings` gives the live offerings, where they come from (`source`: `api`, `url` or `file`) and when they were last sent; `DELETE /api/offerings` goes back to the folder's (refused with `409 folder_offerings_fail` if those don't pass). The Settings and Knowledge pages say "Offerings sent by your system at …".
+
+Or serve the offerings from your system as JSON for Wingman to fetch. Delete `offerings.yaml` and add the address to `settings.yaml`:
 
 ```yaml
 offerings_url: https://shop.example.com/api/offerings
@@ -144,7 +154,7 @@ offerings_url: https://shop.example.com/api/offerings
 
 The endpoint returns a JSON list with the same fields as `offerings.yaml` (`id`, `name`, `status`, `starts_at`, `location`, `price`, `payment_link`, `details`); [`examples/api/eventco-offerings.json`](examples/api/eventco-offerings.json) is eventco's as JSON. Set `OFFERINGS_API_TOKEN` in `.env` if it needs one: Wingman sends it as `Authorization: Bearer <token>`. The address must be `https://` (`http://localhost` is allowed for development), and redirects are not followed.
 
-Wingman fetches the offerings on start, on **Reload** and every `OFFERINGS_REFRESH_SECONDS` (5 minutes by default), so a price change reaches the next draft without anyone pressing Reload. They are checked like the file (`wingman check` fetches them too), and the knowledge version includes them, so every draft records exactly which offerings it was checked against. If a fetch fails (no answer within 5 seconds, an answer other than 200, invalid JSON, or offerings that fail a check), the previous version stays live and the Settings page shows why. Each accepted answer is saved (`OFFERINGS_SAVED_COPY`), so Wingman also starts while your API is down; with neither the API nor a saved copy, `wingman serve` won't start. Having both `offerings_url` and `offerings.yaml` is an error. Leave `offerings_url` out (or blank) to keep using `offerings.yaml`.
+Wingman fetches the offerings on start, on **Reload** and every `OFFERINGS_REFRESH_SECONDS` (5 minutes by default), so a price change reaches the next draft without anyone pressing Reload. They are checked like the file (`wingman check` fetches them too), and the knowledge version includes them, so every draft records exactly which offerings it was checked against. If a fetch fails (no answer within 5 seconds, an answer other than 200, invalid JSON, or offerings that fail a check), the previous version stays live and the Settings page shows why. Each accepted answer is saved (`OFFERINGS_SAVED_COPY`), so Wingman also starts while your API is down; with neither the API nor a saved copy, `wingman serve` won't start. Having both `offerings_url` and `offerings.yaml` is an error (unless your system sends the offerings). Leave `offerings_url` out (or blank) to keep using `offerings.yaml`.
 
 ### WhatsApp templates
 
@@ -301,7 +311,7 @@ Everything the dashboard can do, your system can do through the API, except sign
 | [Messages](#messages) | Messages a lead sent or your system sent, replies Wingman hands to your system, and delivery reports (`/api/messages`) |
 | [Approvals](#approvals-decide-drafts-in-your-own-system) | Drafts waiting for a person (`/api/drafts`) |
 | [Leads](#leads) | The lead list, one lead, replying or marking it handled, its offering, events, outcomes, conversions, call brief and template proposals (`/api/leads`) |
-| [Knowledge](#knowledge) | The knowledge files, their versions, reloading and the template list (`/api/knowledge`) |
+| [Knowledge](#knowledge) | The knowledge files, their versions, reloading and the template list (`/api/knowledge`), and the offerings your system sends (`/api/offerings`) |
 | [Setup](#setup) | The setup agent's runs and proposals, and template drafts for Meta (`/api/setup`) |
 | [Settings](#settings) | Automatic sending, drafting, the reply wait and the WhatsApp check (`/api/settings`) |
 | [Metrics](#metrics) | The Overview's numbers and the events still waiting or dead (`/api/metrics`, `/api/events`) |
@@ -504,7 +514,7 @@ uv run python scripts/eval_status.py
 
 ### Knowledge
 
-Read and change the knowledge files with the same checks as the dashboard's editor, list and restore versions, reload after editing on disk, and fetch the template list from Meta: see [Your own business](#your-own-business).
+Read and change the knowledge files with the same checks as the dashboard's editor, list and restore versions, reload after editing on disk, and fetch the template list from Meta: see [Your own business](#your-own-business). Send your offerings whenever they change with `PUT /api/offerings`, so nothing has to be set in Wingman for them: see [Offerings from your own system](#offerings-from-your-own-system).
 
 ### Setup
 
@@ -535,7 +545,7 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `lead.converted` | The lead converted: the confirmation template was sent, or it was marked converted | `conversion`: `offering_id`, `how` (`sent`, `reported`, `desk` or `api`), `message_id`, `converted_at` |
 | `lead.interest_changed` | How interested the lead looks changes (warm, cool, cold) | `interest`: `level`, `reasons`, `rules_version`, `at`; `previous`: `level`, `reasons` (null the first time) |
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
-| `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, new offerings at `offerings_url`, or a sync from the knowledge repo. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the fetched offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`, `sync`) |
+| `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, new offerings at `offerings_url`, offerings your system sent (`PUT /api/offerings`) or forgot (`DELETE`), or a sync from the knowledge repo. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`, `sync`, `sent`) |
 | `knowledge.synced` | With `KNOWLEDGE_REPO` set, the knowledge was synced from a new commit on the repo's base branch (sent after `knowledge.changed` when files changed). `lead` is null | `commit` (the commit now live), `version` |
 | `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`), `target`, `before`, `after`, `by` (the key's name, or `dashboard`), `forced` |
 | `setup.proposal_ready` | A setup run finished (from the Setup page or `POST /api/setup/runs`). `lead` is null | `run_id`, `proposal_id` (null when it failed before proposing), `error`, `cost_usd` |

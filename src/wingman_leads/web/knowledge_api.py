@@ -32,6 +32,7 @@ from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
     CHANGED_SINCE_OPENED,
     OFFERINGS_FROM_API,
+    OFFERINGS_SENT,
     ReloadResult,
     RepoStatus,
 )
@@ -62,8 +63,8 @@ class FileInfo(BaseModel):
         "the draft's, not the live file's.",
     )
     from_api: bool = Field(
-        description="offerings.yaml when the offerings come from `offerings_url`: change them "
-        "in your own system."
+        description="offerings.yaml when the offerings come from `offerings_url` or your system "
+        "sends them (`PUT /api/offerings`): change them in your own system."
     )
 
 
@@ -240,7 +241,8 @@ _REFUSED = {
     409: {
         "model": ErrorBody,
         "description": "`changed_since`: saved by someone else since that revision; "
-        "`offerings_from_api`: the offerings come from `offerings_url`; `from_repo`: the "
+        "`offerings_from_api`: the offerings come from `offerings_url`; `offerings_sent`: your "
+        "system sends them (`PUT /api/offerings`); `from_repo`: the "
         "knowledge follows a GitHub repo and edits can't be taken now; `not_synced`: repo "
         "mode, and no commit has been synced to edit on; `pr_merged`: the draft's pull "
         "request merged during the save (read the file again: the edit then starts a new "
@@ -691,7 +693,8 @@ def _info(
         exists=content is not None,
         revision=revision,
         draft=draft,
-        from_api=name == OFFERINGS_FILE and holder.edit_offerings_url is not None,
+        from_api=name == OFFERINGS_FILE
+        and (holder.edit_offerings_url is not None or holder.offerings_sent is not None),
     )
 
 
@@ -712,6 +715,8 @@ def _changed(result: ReloadResult, draft: bool = False) -> Changed:
         )
     if result.errors == [OFFERINGS_FROM_API]:
         raise ApiError(409, "offerings_from_api", OFFERINGS_FROM_API)
+    if result.errors == [OFFERINGS_SENT]:
+        raise ApiError(409, "offerings_sent", OFFERINGS_SENT)
     if result.errors == [CHANGED_ON_DISK]:
         raise ApiError(409, "changed_on_disk", CHANGED_ON_DISK)
     if result.errors == [NOT_SYNCED]:

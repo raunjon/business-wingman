@@ -27,6 +27,13 @@ It runs at start (a GitHub failure then starts on the folder as it is), on Reloa
 background thread. In repo mode the knowledge is changed in the repo, so ``save()`` and
 ``restore()`` are refused.
 
+With a ``SentOfferingsStore`` (BW-130), offerings the business's own system sent over the API
+replace the folder's: ``put_offerings()`` checks a list with the live files and, if it passes,
+keeps it in the database and makes it live (a new knowledge version, no new version of the
+files); ``clear_offerings()`` goes back to the folder's. While a list is kept, offerings_url is
+never fetched, offerings.yaml can't be edited, and every reload, save, restore and sync is checked
+with it. It is read at start, so a restart starts with it without calling anything.
+
 Readers take ``holder.current`` once and use that object for the whole draft. The
 swap is a single reference assignment and ``Knowledge`` objects are not changed
 after loading, so a draft in progress keeps one consistent version even if a reload
@@ -59,6 +66,7 @@ from wingman_leads.knowledge.loader import (
 )
 from wingman_leads.knowledge.models import Knowledge, KnowledgeError
 from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError
+from wingman_leads.knowledge.sent_offerings import Sent, SentOfferingsStore, canonical
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +78,12 @@ OFFERINGS_FROM_API = (
     f"{OFFERINGS_FILE}: the offerings come from offerings_url in settings.yaml, "
     "so they are changed there, not here"
 )
+
+OFFERINGS_SENT = (
+    f"{OFFERINGS_FILE}: your system sends the offerings to Wingman over the API, and those "
+    "replace this file, so they are changed there, not here"
+)
+SENT_NOT_KEPT = "the offerings could not be kept in the database, so nothing changed"
 
 CHANGED_ON_DISK = (
     "A knowledge file was changed in the folder since the live version was loaded, so nothing "
@@ -161,8 +175,10 @@ class OfferingsStatus:
     from_saved_copy: bool = False
 
 
-def _checked(files: FolderFiles, offerings_json: bytes | None) -> Knowledge:
-    knowledge = build_knowledge(files, offerings_json)
+def _checked(
+    files: FolderFiles, offerings_json: bytes | None, sent: bytes | None = None
+) -> Knowledge:
+    knowledge = build_knowledge(files, offerings_json, sent=sent)
     problems = check_knowledge(knowledge)
     if problems:
         raise KnowledgeError(problems)
@@ -175,6 +191,7 @@ class KnowledgeHolder:
         folder: Path,
         offerings_api: OfferingsApi | None = None,
         repo: KnowledgeRepo | None = None,
+        sent: SentOfferingsStore | None = None,
     ):
         self.folder = Path(folder)
         self._api = offerings_api if offerings_api is not None else OfferingsApi()
@@ -189,6 +206,11 @@ class KnowledgeHolder:
         self.repo_status: RepoStatus | None = None
         self._start_how = "start"
         self._drafts = None  # drafts.DraftStore, in repo mode once the app keeps drafts (BW-113)
+        # Offerings sent over the API (BW-130), and where they are kept.
+        self._sent_store = sent
+        self._sent: Sent | None = sent.load() if sent is not None else None
+        # Why kept offerings couldn't go live (at start, or when the app attached the store).
+        self.sent_problems: list[str] = []
         if repo is None:
             self._current, self._files = self._start()
         else:
@@ -223,6 +245,119 @@ class KnowledgeHolder:
     def current(self) -> Knowledge:
         return self._current
 
+    def keep_sent(self, store: SentOfferingsStore) -> None:
+        """Keep sent offerings in `store` from now on, and make the ones it holds live, if they
+        pass with the live files (the app's way in when the holder was built without one)."""
+        with self._lock:
+            self._sent_store = store
+            sent = store.load()
+            if sent is None:
+                return
+            try:
+                knowledge = _checked(self._files, None, sent=sent.body)
+            except KnowledgeError as exc:
+                self._sent_not_live(exc.errors)
+                return
+            self._sent = sent
+            self._current = knowledge
+
+    @property
+    def keeps_sent(self) -> bool:
+        """Whether offerings sent over the API can be kept (a store is attached)."""
+        return self._sent_store is not None
+
+    @property
+    def offerings_sent(self) -> Sent | None:
+        """The offerings the business's own system sent, while they replace the folder's."""
+        return self._sent
+
+    @property
+    def offerings_source(self) -> str:
+        """Where the live offerings come from: `api` (sent), `url` (offerings_url) or `file`."""
+        if self._sent is not None:
+            return "api"
+        return "url" if self.offerings_url is not None else "file"
+
+    def put_offerings(self, offerings: list) -> ReloadResult:
+        """Make `offerings` (a JSON list, as offerings_url answers) the live offerings, if they
+        pass the checks with the live files; kept in the database first. The same list again
+        changes nothing but the time it was last sent."""
+        if self._sent_store is None:
+            raise RuntimeError("put_offerings() needs a SentOfferingsStore")
+        body = canonical(offerings)
+        with self._lock:
+            now = datetime.now(UTC)
+            if self._sent is not None and self._sent.body == body:
+                knowledge = self._current
+            else:
+                try:
+                    knowledge = _checked(self._files, None, sent=body)
+                except KnowledgeError as exc:
+                    return self._refused(exc.errors)
+            new_version = knowledge.version != self._current.version
+            try:
+                self._sent_store.save(body, now, knowledge.version if new_version else None)
+            except Exception as error:
+                log.error("sent offerings not kept: %s", type(error).__name__)
+                return self._refused([SENT_NOT_KEPT])
+            self._sent = Sent(body, now)
+            self.sent_problems = []
+            if new_version:
+                self._current = knowledge
+                log.info("offerings sent over the API: version %s is live", knowledge.version)
+            return ReloadResult(ok=True, version=self._current.version)
+
+    def clear_offerings(self) -> ReloadResult:
+        """Forget the sent offerings: the folder's (offerings.yaml, or fetched from
+        offerings_url) apply again, if they pass the checks; otherwise nothing changes."""
+        if self._sent_store is None:
+            raise RuntimeError("clear_offerings() needs a SentOfferingsStore")
+        with self._lock:
+            if self._sent is None:
+                return ReloadResult(ok=True, version=self._current.version)
+            files = self._files
+            url = offerings_url(files)
+            body = None
+            try:
+                if url is not None:
+                    body = self._api.fetch(url)
+                knowledge = _checked(files, body)
+            except (OfferingsFetchError, KnowledgeError) as exc:
+                errors = exc.errors if isinstance(exc, KnowledgeError) else [str(exc)]
+                return self._refused(errors, code="folder")
+            new_version = knowledge.version != self._current.version
+            try:
+                self._sent_store.clear(
+                    datetime.now(UTC), knowledge.version if new_version else None
+                )
+            except Exception as error:
+                log.error("sent offerings not forgotten: %s", type(error).__name__)
+                return self._refused([SENT_NOT_KEPT])
+            self._sent = None
+            self.sent_problems = []
+            if url is not None:
+                self._api.save(url, body)
+                self._note(url, [])
+            if new_version:
+                self._current = knowledge
+                log.info("sent offerings forgotten: version %s is live", knowledge.version)
+            return ReloadResult(ok=True, version=self._current.version)
+
+    def _fetch_url(self, files: FolderFiles) -> str | None:
+        """The offerings_url to fetch for `files`: none while sent offerings replace them."""
+        return None if self._sent is not None else offerings_url(files)
+
+    def _build(self, files: FolderFiles, body: bytes | None) -> Knowledge:
+        return _checked(files, body, sent=self._sent.body if self._sent is not None else None)
+
+    def _sent_not_live(self, errors: list[str]) -> None:
+        log.warning(
+            "the offerings your system sent don't pass with the knowledge files, so the "
+            "folder's are used until it sends them again: %s",
+            "; ".join(errors),
+        )
+        self.sent_problems = list(errors)
+
     def live_snapshot(self) -> tuple[str | None, dict[str, bytes]]:
         """The live commit (repo mode) and the live files, read together."""
         with self._lock:
@@ -232,14 +367,14 @@ class KnowledgeHolder:
         """Check a whole set of knowledge files as a save would, fetching the offerings if
         settings.yaml sets offerings_url; raises `KnowledgeError`. Changes nothing."""
         files = self._repo_files(raw)
-        url = offerings_url(files)
+        url = self._fetch_url(files)
         body = None
         if url is not None:
             try:
                 body = self._api.fetch(url)
             except OfferingsFetchError as exc:
                 raise KnowledgeError([str(exc)]) from None
-        return _checked(files, body)
+        return self._build(files, body)
 
     def edit(self, name: str, content: bytes, opened: str):
         """The owner's edit, from the dashboard or the API: saved live, or in repo mode into the
@@ -295,7 +430,7 @@ class KnowledgeHolder:
         # swap in after a newer one. Readers never take it.
         with self._lock:
             files = read_folder(self.folder)
-            return self._try(files, offerings_url(files), how="reload")
+            return self._try(files, self._fetch_url(files), how="reload")
 
     @property
     def live_files(self) -> dict[str, bytes]:
@@ -327,6 +462,8 @@ class KnowledgeHolder:
         if self._repo is not None:
             return self._refused([from_repo_message(self._repo.name)], code="from_repo")
         with self._lock:
+            if name == OFFERINGS_FILE and self._sent is not None:
+                return self._refused([OFFERINGS_SENT])
             if name == OFFERINGS_FILE and self.offerings_url is not None:
                 return self._refused([OFFERINGS_FROM_API])
             try:
@@ -347,7 +484,7 @@ class KnowledgeHolder:
             before = self._current.version
             result = self._try(
                 files,
-                offerings_url(files),
+                self._fetch_url(files),
                 before_live=lambda: self._write({name: content}, {name: opened}),
                 how="save",
             )
@@ -421,7 +558,7 @@ class KnowledgeHolder:
             before = self._current.version
             result = self._try(
                 restored,
-                offerings_url(restored),
+                self._fetch_url(restored),
                 before_live=lambda: self._write(changes, opened, CHANGED_ON_DISK),
                 how="restore",
             )
@@ -544,7 +681,7 @@ class KnowledgeHolder:
                 before = self._current.version
                 result = self._try(
                     files,
-                    offerings_url(files),
+                    self._fetch_url(files),
                     before_live=lambda: self._write_synced(files.raw),
                     how="sync",
                     commit=head,
@@ -601,9 +738,10 @@ class KnowledgeHolder:
         )
 
     def refresh(self) -> ReloadResult:
-        """Fetch the offerings again, keeping the live files. Does nothing without an API."""
+        """Fetch the offerings again, keeping the live files. Does nothing without an API, or
+        while offerings sent over the API replace the folder's."""
         with self._lock:
-            url = offerings_url(self._files)
+            url = self._fetch_url(self._files)
             if url is None:
                 return ReloadResult(ok=True, version=self._current.version)
             return self._try(self._files, url)
@@ -625,7 +763,7 @@ class KnowledgeHolder:
         try:
             if url is not None:
                 body = self._api.fetch(url)
-            knowledge = _checked(files, body)
+            knowledge = self._build(files, body)
         except (OfferingsFetchError, KnowledgeError) as exc:
             errors = exc.errors if isinstance(exc, KnowledgeError) else [str(exc)]
             api_errors = [e for e in errors if e.startswith(OFFERINGS_API)]
@@ -714,6 +852,13 @@ class KnowledgeHolder:
 
     def _start(self, files: FolderFiles | None = None) -> tuple[Knowledge, FolderFiles]:
         files = files if files is not None else read_folder(self.folder)
+        if self._sent is not None:
+            try:
+                return _checked(files, None, sent=self._sent.body), files
+            except KnowledgeError as exc:
+                # The folder's offerings start instead; the next list sent replaces them.
+                self._sent = None
+                self._sent_not_live(exc.errors)
         url = offerings_url(files)
         if url is None:
             return _checked(files, None), files

@@ -19,8 +19,8 @@ What becomes an event:
 - a lead converting (core/conversions.py) → `lead.converted`;
 - a delivery status that moves forward → `message.status_changed` (written by
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
-- a new version of the knowledge going live, with its files changed (`knowledge.versions`)
-  → `knowledge.changed`;
+- a new version of the knowledge going live, with its files changed (`knowledge.versions`), or
+  with offerings sent over the API (`knowledge/sent_offerings.py`, BW-130) → `knowledge.changed`;
 - the knowledge synced from its GitHub repo to a new commit (`knowledge.versions`, BW-111) →
   `knowledge.synced`;
 - a change to the knowledge draft: saved, restored into, rebased, conflicted or discarded
@@ -114,8 +114,9 @@ def emit_knowledge_changed(
 ) -> None:
     """A new knowledge version went live (BW-88): its id, the files that changed and how
     (`save`, `reload`, `restore`, `start` for files changed in the folder while Wingman was
-    down, or `refresh` for offerings fetched again from `offerings_url`, with no files). Not
-    about a lead. Does nothing when events are off."""
+    down, `refresh` for offerings fetched again from `offerings_url`, or `sent` for offerings
+    the business's own system sent or forgot over the API (BW-130); those two with no files).
+    Not about a lead. Does nothing when events are off."""
     emit_global(session, "knowledge.changed", {"version": version, "files": files, "how": how}, at)
 
 

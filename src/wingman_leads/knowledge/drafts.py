@@ -238,7 +238,11 @@ class DraftStore:
 
     def save(self, name: str, content: bytes, opened: str) -> DraftResult:
         """Put `content` as `name` into the draft, if the draft set with it passes the checks."""
-        from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, OFFERINGS_FROM_API
+        from wingman_leads.knowledge.holder import (
+            CHANGED_SINCE_OPENED,
+            OFFERINGS_FROM_API,
+            OFFERINGS_SENT,
+        )
 
         if name not in FILES:
             return self._refused([f"{name!r} is not one of the knowledge files"])
@@ -257,6 +261,8 @@ class DraftStore:
                 return self._refused([CHANGED_SINCE_OPENED])
             # The draft's own settings say where its offerings come from, not the live ones.
             draft_set = _overlay(live, draft_files)
+            if name == OFFERINGS_FILE and self._holder.offerings_sent is not None:
+                return self._refused([OFFERINGS_SENT])
             if name == OFFERINGS_FILE and self._holder.offerings_url_of(draft_set) is not None:
                 return self._refused([OFFERINGS_FROM_API])
             return self._commit(

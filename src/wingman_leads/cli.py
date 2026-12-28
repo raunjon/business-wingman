@@ -166,8 +166,9 @@ def serve(
     host: Annotated[str, typer.Option(help="Address to listen on.")] = "0.0.0.0",
     port: Annotated[int, typer.Option(help="Port to listen on.")] = 8000,
 ) -> None:
-    """Run Wingman: check the knowledge, migrate the database, then serve the dashboard and run
-    the background worker. Refuses to start if the knowledge folder has problems."""
+    """Run Wingman: migrate the database, check the knowledge (with any offerings sent over the
+    API, kept in the database), then serve the dashboard and run the background worker. Refuses
+    to start if the knowledge folder has problems."""
     _configure_logging()
     settings = _settings()
     folder = settings.knowledge_dir
@@ -175,12 +176,13 @@ def serve(
         folder.mkdir(parents=True)  # filled from the repo on start
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
+    # First: offerings sent over the API (BW-130) are read from the database at start.
+    upgrade_to_head(settings.database_url)
     try:
         holder = make_holder(settings)
     except KnowledgeError as exc:
         _fail(folder, exc.errors)
 
-    upgrade_to_head(settings.database_url)
     status = holder.repo_status
     if status is not None and status.live_commit is not None:
         typer.echo(f"Knowledge synced from {status.repo} at {status.live_commit[:7]}")

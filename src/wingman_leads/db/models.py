@@ -289,6 +289,20 @@ class ReplyWaitSetting(Base):
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class SentOfferings(Base):
+    """The offerings the business's own system sent (`PUT /api/offerings`, BW-130), which replace
+    the knowledge folder's (offerings.yaml or offerings_url) while the row exists. At most one row
+    (id 1); none: the folder's offerings apply. Kept so a restart starts with them."""
+
+    __tablename__ = "sent_offerings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # The accepted list as canonical JSON (sorted keys, no spacing), as the loader reads it.
+    body: Mapped[str] = mapped_column(Text)
+    # When the system last sent them, the same list again included.
+    sent_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class Event(Base):
     """One event for the business's own system (EVENTS_URL), written in the transaction that made
     the change and delivered later, in order per lead. `payload` is exactly the JSON posted."""

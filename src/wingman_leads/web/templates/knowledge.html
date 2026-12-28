@@ -162,6 +162,12 @@
 
 <section class="card panel" aria-labelledby="offerings-heading">
   <h2 id="offerings-heading">Offerings</h2>
+  {% if sent_offerings %}
+  <p class="muted small" id="offerings-sent">
+    Offerings sent by your system at {{ sent_offerings.sent_at.strftime("%d %b %H:%M:%S UTC") }}.
+    The folder's <code>offerings.yaml</code> and <code>offerings_url</code> are ignored while it sends them.
+  </p>
+  {% endif %}
   {% for entry_id, o, when in offerings %}
   <article class="entry" id="{{ entry_id }}">
     <h3>{{ o.name }} <code class="entry-id">{{ entry_id }}</code></h3>

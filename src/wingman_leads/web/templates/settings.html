@@ -189,7 +189,13 @@
 <section class="card panel" aria-labelledby="knowledge-heading">
   <h2 id="knowledge-heading">Knowledge</h2>
   <p>Live version <code>{{ knowledge_version }}</code> · <a href="/knowledge">View the knowledge base</a></p>
-  {% if offerings %}
+  {% if sent_offerings %}
+  <p class="muted small" id="offerings-sent">
+    Offerings sent by your system at {{ sent_offerings.sent_at.strftime("%d %b %H:%M:%S UTC") }}
+    (<code>PUT /api/offerings</code>). The knowledge folder's own offerings
+    (<code>offerings.yaml</code> or <code>offerings_url</code>) are ignored until it stops sending them.
+  </p>
+  {% elif offerings %}
   <p class="muted small" id="offerings-source">
     Offerings come from the API in <code>offerings_url</code>, fetched again every
     {{ "%g" | format(refresh_seconds) }} seconds and on Reload. Last checked
@@ -203,6 +209,14 @@
     </ul>
   </div>
   {% endif %}
+  {% endif %}
+  {% if sent_problems %}
+  <div class="error" role="alert" id="offerings-sent-error">
+    <p><strong>The offerings your system sent don't pass with the knowledge files</strong>, so the folder's are used until it sends them again:</p>
+    <ul>
+      {% for problem in sent_problems %}<li>{{ problem }}</li>{% endfor %}
+    </ul>
+  </div>
   {% endif %}
   {% if reload and reload.ok %}
   <p class="success" role="status">Reloaded: version {{ reload.version }}</p>

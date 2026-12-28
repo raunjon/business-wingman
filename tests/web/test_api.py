@@ -183,6 +183,7 @@ def test_openapi_document(world):
         "/api/knowledge/draft",
         "/api/knowledge/draft/try",
         "/api/knowledge/draft/publish",
+        "/api/offerings",
         "/api/setup/runs",
         "/api/setup/runs/{run_id}",
         "/api/setup/proposals/{proposal_id}",

@@ -161,7 +161,9 @@ def test_serve_refuses_broken_knowledge(serve_env, monkeypatch, tmp_path: Path):
     assert result.exit_code == 1
     assert "faqs.yaml" in result.output
     assert calls == []
-    assert not db_file.exists()  # nothing migrated either
+    # Migrated first: offerings sent over the API (BW-130), kept in the database, are part of
+    # the knowledge checked at start. Nothing else ran.
+    assert db_file.exists()
 
 
 def test_serve_refuses_missing_knowledge_folder(serve_env, monkeypatch, tmp_path: Path):
