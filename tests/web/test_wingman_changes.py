@@ -19,7 +19,7 @@ from world import EVENTCO, World
 from wingman_leads.db.models import Event, KnowledgeDraft, KnowledgePull
 from wingman_leads.knowledge.github import GitHubClient
 from wingman_leads.knowledge.holder import KnowledgeHolder, KnowledgeRepo
-from wingman_leads.knowledge.loader import FILES
+from wingman_leads.knowledge.loader import FILES, load_templates
 from wingman_leads.setup_agent import submission
 
 KEY = "wk_test_0123456789abcdef0123456789abcdef"
@@ -274,7 +274,7 @@ def test_a_change_after_its_pr_merged_opens_a_new_pr(setup):
     world, github, live = setup
     world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
     first = pulls(world)[0].branch
-    merge = github.merge(101)
+    merge = github.merge(101, delete_branch=True)
 
     r = _refresh_again(world, "goodbye")
 
@@ -291,7 +291,7 @@ def test_a_merge_between_reading_and_writing_is_refused(setup):
     world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
     branch = pulls(world)[0].branch
     content, opened = world.holder.read_change_file("templates_refresh", "templates.yaml")
-    github.merge(101)
+    github.merge(101, delete_branch=True)
 
     result = world.holder.write_change(
         "templates_refresh", "templates.yaml", content + b"\n", opened, "t", "why"
@@ -459,3 +459,177 @@ def test_an_open_path_pr_takes_its_templates_prs_latest_head(tmp_path):
         assert templates_head in github._ancestors(github.refs[branch])
     finally:
         world.engine.dispose()
+
+
+def test_catching_up_keeps_every_file_that_went_live(setup):
+    """Codex P1: catching an open PR up with the base must take the base's whole tree, not
+    only the knowledge files, or merging the PR reverts the rest."""
+    world, github, _ = setup
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    files = github.branch_files("master")
+    faqs = files["faqs.yaml"] + b"\n# changed live\n"
+    github.push("o" * 40, {**files, "faqs.yaml": faqs, "NOTES.md": b"kept\n"})
+    world.holder.sync()
+
+    assert _refresh_again(world, "goodbye").status_code == 200
+    github.merge(101)
+
+    master = github.branch_files("master")
+    assert master.get("NOTES.md") == b"kept\n" and master["faqs.yaml"] == faqs
+    names = [t.name for t in load_templates(master["templates.yaml"])]
+    assert {"goodbye", "hello"} <= set(names)
+
+
+def test_a_pr_that_conflicts_with_live_is_left_for_github(setup):
+    """When the PR and live changed the same lines, GitHub can't merge them: the change is
+    refused with what to do, and nothing moves."""
+    world, github, _ = setup
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    branch = pulls(world)[0].branch
+    head = github.refs[branch]
+    github.push("c" * 40, _with_template(github.branch_files("master"), "newone"))
+    world.holder.sync()
+
+    r = _refresh_again(world, "goodbye")
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "conflict"
+    assert "PR #101" in r.json()["error"]["message"]
+    assert github.refs[branch] == head and len(github.pulls) == 1
+
+
+def test_merging_the_templates_pr_leaves_the_path_approvable(tmp_path):
+    """Review: a proposal stays current when what went live is what it opened a PR for."""
+    folder = unlabelled_folder(tmp_path / "src")
+    world, github, live = make(tmp_path, folder)
+    try:
+        pid = save_proposal(world, live)
+        items = world.client.get(f"/api/setup/proposals/{pid}", headers=AUTH).json()["items"]
+        for item in [i["id"] for i in items if i["id"] != "path"]:
+            assert (
+                world.client.post(
+                    f"/api/setup/proposals/{pid}/items/{item}/approve", headers=AUTH
+                ).status_code
+                == 200
+            )
+        github.merge(101)
+        world.holder.sync()
+
+        r = world.client.post(f"/api/setup/proposals/{pid}/items/path/approve", headers=AUTH)
+
+        assert r.status_code == 200, r.text
+        assert [p["number"] for p in r.json()["pulls"]] == [102]
+    finally:
+        world.engine.dispose()
+
+
+def test_a_path_pr_on_an_open_templates_pr_that_is_behind_live(setup):
+    """Review: with no path PR yet, the read and the write start from the same place (the
+    templates PR brought up to date), so the approval isn't refused on every try."""
+    world, github, _ = setup
+    content, opened = world.holder.read_change_file("setup_templates", "templates.yaml")
+    more = _with_template({"templates.yaml": content}, "newone")["templates.yaml"]
+    assert world.holder.write_change(
+        "setup_templates", "templates.yaml", more, opened, "t", "why"
+    ).ok
+    files = github.branch_files("master")
+    github.push("p" * 40, {**files, "path.yaml": files["path.yaml"] + b"\n# live edit\n"})
+    world.holder.sync()
+
+    path, opened = world.holder.read_change_file("setup_path", "path.yaml", after="setup_templates")
+    result = world.holder.write_change(
+        "setup_path", "path.yaml", path + b"\n# new\n", opened, "t", "why", after="setup_templates"
+    )
+
+    assert result.ok, result.errors
+    branch = github.pulls[result.pull.number]["head"]
+    assert github.branch_files(branch)["path.yaml"].endswith(b"# live edit\n\n# new\n")
+    assert b"name: newone" in github.branch_files(branch)["templates.yaml"]
+
+
+def test_a_pr_merged_while_the_change_is_written_does_not_swallow_it(setup):
+    """Review: GitHub keeps a merged PR's branch by default, so a fast-forward onto it can
+    succeed; the change is refused rather than reported as in the PR."""
+    world, github, _ = setup
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    content, opened = world.holder.read_change_file("templates_refresh", "templates.yaml")
+    real = world.holder.drafts._writer.commit_files
+
+    def merge_meanwhile(*args, **kwargs):
+        made = real(*args, **kwargs)
+        github.merge(101, delete_branch=False)
+        return made
+
+    world.holder.drafts._writer.commit_files = merge_meanwhile
+    result = world.holder.write_change(
+        "templates_refresh", "templates.yaml", content + b"\n# late\n", opened, "t", "why"
+    )
+    world.holder.drafts._writer.commit_files = real
+
+    assert not result.ok
+    # Run again, it goes live with the merge first and opens a new PR.
+    content, opened = world.holder.read_change_file("templates_refresh", "templates.yaml")
+    again = world.holder.write_change(
+        "templates_refresh", "templates.yaml", content + b"\n# late\n", opened, "t", "why"
+    )
+    assert again.ok and again.pull.number == 102
+
+
+def test_meta_s_approval_is_not_called_live_while_only_in_a_pr(setup):
+    """Review: a submitted template Meta approved is in templates.yaml only once its PR merges."""
+    world, github, _ = setup
+    from wingman_leads.db.models import TemplateDraft
+
+    with world.factory() as session:
+        row = TemplateDraft(
+            purpose="thank_you",
+            draft={"name": "thanks", "language": "en", "category": "utility", "body": "Thanks!"},
+            meta_status="pending",
+            meta_id="777",
+            created_at=datetime(2026, 12, 27, tzinfo=UTC),
+            updated_at=datetime(2026, 12, 27, tzinfo=UTC),
+        )
+        session.add(row)
+        session.commit()
+        rid = row.id
+        submission.apply(
+            session,
+            world.holder,
+            submission.TemplateUpdate(
+                meta_id="777", name="thanks", language="en", status="approved"
+            ),
+            datetime(2026, 12, 28, tzinfo=UTC),
+        )
+        assert session.get(TemplateDraft, rid).added_version is None
+    assert [p.kind for p in pulls(world)] == ["template_submission"]
+
+
+def test_github_trouble_does_not_fail_meta_s_webhook(setup):
+    """Review: Meta's decision is kept on the draft and the webhook doesn't fail when the
+    templates.yaml PR can't be written; the draft says why."""
+    world, github, _ = setup
+    from wingman_leads.db.models import TemplateDraft
+
+    with world.factory() as session:
+        row = TemplateDraft(
+            purpose="thank_you",
+            draft={"name": "event_welcome", "language": "en", "category": "marketing"},
+            meta_status="approved",
+            meta_id="901100000000001",
+            created_at=datetime(2026, 12, 27, tzinfo=UTC),
+            updated_at=datetime(2026, 12, 27, tzinfo=UTC),
+        )
+        session.add(row)
+        session.commit()
+        rid = row.id
+        github.fail_writes = 403
+        submission.apply(
+            session,
+            world.holder,
+            submission.TemplateUpdate(
+                meta_id="901100000000001", name="event_welcome", language="en", status="paused"
+            ),
+            datetime(2026, 12, 28, tzinfo=UTC),
+        )
+        stored = session.get(TemplateDraft, rid)
+        assert stored.meta_status == "paused"
+        assert stored.error and "pull request" in stored.error

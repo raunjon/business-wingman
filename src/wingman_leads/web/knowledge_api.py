@@ -631,7 +631,9 @@ def reload(request: Request) -> Changed:
         409: {
             "model": ErrorBody,
             "description": "`no_credentials`: Wingman has no WhatsApp credentials to read the "
-            "templates with.",
+            "templates with; `changed_since`, `pending`, `conflict` (repo mode): the refresh's "
+            "open PR moved meanwhile, is still being opened, or conflicts with what went live "
+            "(merge or close it on GitHub).",
         },
         422: _REFUSED[422],
         502: {
@@ -655,8 +657,8 @@ def refresh_templates(request: Request) -> RefreshResult:
             raise ApiError(502, "fetch_failed", " ".join(outcome.errors))
         if outcome.code == "github":
             raise ApiError(502, "github_failed", " ".join(outcome.errors))
-        if outcome.code == "pending":
-            raise ApiError(409, "pending", outcome.errors[0])
+        if outcome.code in ("pending", "conflict"):
+            raise ApiError(409, outcome.code, outcome.errors[0])
         if outcome.errors == [CHANGED_SINCE_OPENED]:
             raise ApiError(409, "changed_since", CHANGED_SINCE_OPENED)
         _invalid(outcome.errors)

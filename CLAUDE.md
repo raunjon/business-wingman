@@ -66,6 +66,9 @@ new kind of bug.
     Before writing, finish what merged; inside the lock, refuse a write to a merged PR's branch;
     after a merge, judge what to keep by content against the merge base, not commit ancestry
     (a squash merge leaves none).
+  - **Git operations on GitHub:** don't rebuild git by hand (merge commits from a few files,
+    forced ref moves). Merge with GitHub's merges API, move a branch someone else may push
+    to by fast-forward only, and read a PR's state and head from GitHub, not the stored row.
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).
   - **API parity:** a new dashboard route that changes something gets an API route, mapped in

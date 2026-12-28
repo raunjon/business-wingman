@@ -200,7 +200,18 @@ def expected(row: SetupProposal) -> dict[str, str]:
 
 
 def out_of_date(row: SetupProposal, holder: KnowledgeHolder) -> bool:
-    return any(holder.read_file(name)[1] != version for name, version in expected(row).items())
+    return any(holder.read_file(name)[1] not in _accepted(row, name) for name in expected(row))
+
+
+def _accepted(row: SetupProposal, name: str) -> set[str]:
+    """The versions of `name` the proposal still fits: the one it expects, and in repo mode
+    each one it put in a pull request (BW-116), which is what goes live when that merges."""
+    pending = {
+        d["pending"][name]
+        for d in (row.decisions or {}).values()
+        if name in (d.get("pending") or {})
+    }
+    return {expected(row)[name], *pending}
 
 
 def approve(
@@ -225,7 +236,7 @@ def _approve(
     pulls = []
     if templates:
         version = holder.read_file(TEMPLATES_FILE)[1]
-        if version != expected(row)[TEMPLATES_FILE]:
+        if version not in _accepted(row, TEMPLATES_FILE):
             return Outcome(ok=False, errors=[OUT_OF_DATE])
         # In repo mode, an earlier approval's open PR is built on, not replaced (BW-116).
         content, opened = holder.read_change_file(TEMPLATES_KIND, TEMPLATES_FILE)
@@ -252,15 +263,16 @@ def _approve(
             return Outcome(ok=False, errors=result.errors, change=_one(templates), code=result.code)
         # In repo mode nothing is live yet: the files on disk are still the expected ones.
         written = {TEMPLATES_FILE: new} if result.pull is None else None
-        _record(session, row, templates, APPROVED, now, written, result.version)
+        pending = {TEMPLATES_FILE: new} if result.pull is not None else None
+        _record(session, row, templates, APPROVED, now, written, result.version, pending)
         pulls += [result.pull] if result.pull is not None else []
     path = next((c for c in wanted if not c.is_template), None)
     if path is not None:
         opened = expected(row)[PATH_FILE]
         if holder.repo is not None:
-            if holder.read_file(PATH_FILE)[1] != opened:
+            if holder.read_file(PATH_FILE)[1] not in _accepted(row, PATH_FILE):
                 return Outcome(ok=False, errors=[OUT_OF_DATE])
-            opened = holder.read_change_file(PATH_KIND, PATH_FILE)[1]
+            opened = holder.read_change_file(PATH_KIND, PATH_FILE, after=TEMPLATES_KIND)[1]
             # The read may have finished a merged PR and synced it: judge the proposal again
             # on what is live now, or its whole path.yaml would undo what that merge brought.
             if out_of_date(row, holder):
@@ -279,7 +291,8 @@ def _approve(
         if not result.ok:
             return Outcome(ok=False, errors=result.errors, change=PATH, code=result.code)
         written = {PATH_FILE: new} if result.pull is None else None
-        _record(session, row, [path], APPROVED, now, written, result.version)
+        pending = {PATH_FILE: new} if result.pull is not None else None
+        _record(session, row, [path], APPROVED, now, written, result.version, pending)
         pulls += [result.pull] if result.pull is not None else []
     return Outcome(ok=True, pulls=pulls)
 
@@ -322,12 +335,16 @@ def _record(
     now: datetime,
     written: dict[str, bytes] | None = None,
     version: str | None = None,
+    pending: dict[str, bytes] | None = None,
 ) -> None:
-    """Keep the decisions (and, for an approval, the files it wrote) on the proposal. New dicts,
-    so the JSON columns are seen as changed."""
+    """Keep the decisions (and, for an approval, the files it wrote, or in repo mode the
+    files it put in a pull request) on the proposal. New dicts, so the JSON columns are seen
+    as changed."""
     decisions = dict(row.decisions or {})
     for c in decided:
         decisions[c.id] = {"state": state, "at": now.isoformat(), "version": version}
+        if pending:
+            decisions[c.id]["pending"] = {n: file_version(b) for n, b in pending.items()}
     row.decisions = decisions
     if written:
         row.seen = {**expected(row), **{n: file_version(b) for n, b in written.items()}}

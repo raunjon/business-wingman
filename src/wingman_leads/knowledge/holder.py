@@ -357,12 +357,14 @@ class KnowledgeHolder:
                 )
             return result
 
-    def read_change_file(self, kind: str, name: str) -> tuple[bytes | None, str]:
+    def read_change_file(
+        self, kind: str, name: str, after: str | None = None
+    ) -> tuple[bytes | None, str]:
         """`name` as a change Wingman makes by itself (`kind`) should start from: the live file,
         or in repo mode that kind's open pull request's version of it (BW-116)."""
         if self._repo is not None and self._drafts is not None:
             try:
-                return self._drafts.read_for_change(kind, name)
+                return self._drafts.read_for_change(kind, name, after)
             except GitHubError as exc:
                 # The write then compares against the branch itself and refuses a mismatch.
                 log.warning("%s not read from its pull request: %s", name, exc)

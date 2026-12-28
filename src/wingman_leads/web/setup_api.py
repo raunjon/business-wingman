@@ -236,6 +236,8 @@ def _decide(request: Request, pid: int, action, ids: list[str] | None) -> Propos
             errors = set(outcome.errors)
             if outcome.code == "github":
                 raise ApiError(502, "github_failed", " ".join(outcome.errors))
+            if outcome.code in ("pending", "conflict"):
+                raise ApiError(409, outcome.code, outcome.errors[0])
             if review.NOT_LATEST in errors:
                 raise ApiError(409, "not_latest", review.NOT_LATEST)
             if errors & {review.OUT_OF_DATE, CHANGED_SINCE_OPENED}:

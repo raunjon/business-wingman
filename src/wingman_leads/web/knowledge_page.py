@@ -534,7 +534,7 @@ async def refresh_templates(request: Request) -> Response:
         status = 200
     elif any(e in FETCH_FAILURES.values() for e in outcome.errors) or outcome.code == "github":
         status = 502
-    elif outcome.code == "pending" or outcome.errors == [CHANGED_SINCE_OPENED]:
+    elif outcome.code in ("pending", "conflict") or outcome.errors == [CHANGED_SINCE_OPENED]:
         status = 409
     else:
         status = 422
