@@ -65,6 +65,17 @@ class Author:
     email: str
 
 
+@dataclass(frozen=True)
+class PullRequest:
+    """A pull request as Wingman follows it (BW-115)."""
+
+    number: int
+    url: str
+    state: str  # "open", "merged" or "closed" (closed without merging)
+    head_commit: str | None
+    merge_commit: str | None
+
+
 class GitHubClient:
     """The calls Wingman makes for one repo."""
 
@@ -173,6 +184,52 @@ class GitHubClient:
             if self.branch_head(branch) is not None:
                 raise
 
+    def create_pull(self, head: str, base: str, title: str, body: str) -> PullRequest:
+        """Open a pull request from `head` into `base`. GitHub refuses (422) a second open one
+        for the same head: then the open one is returned."""
+        try:
+            data = self._call(
+                "POST",
+                "/pulls",
+                "a pull request",
+                {"head": head, "base": base, "title": title, "body": body},
+            )
+        except GitHubRejected:
+            found = self.find_pull(head, state="open")
+            if found is None:
+                raise
+            return found
+        return _pull(data, self.repo)
+
+    def find_pull(self, head: str, state: str = "all") -> PullRequest | None:
+        """The newest pull request from branch `head` of this repo, or None."""
+        owner = self.repo.split("/")[0]
+        query = f"head={quote(owner)}:{quote(head, safe='')}&state={state}&sort=created"
+        data = self._call("GET", f"/pulls?{query}&direction=desc&per_page=5", "pull requests")
+        if not isinstance(data, list) or not data:
+            return None
+        return _pull(data[0], self.repo)
+
+    def get_pull(self, number: int) -> PullRequest:
+        return _pull(self._get(f"/pulls/{int(number)}", f"pull request #{number}"), self.repo)
+
+    def merge_base(self, base: str, head: str) -> str:
+        """The newest commit both `base` and `head` descend from (GitHub's compare API)."""
+        data = self._get(f"/compare/{quote(base)}...{quote(head)}", f"{base[:7]}...{head[:7]}")
+        sha = _field(data, "merge_base_commit", "sha")
+        if not isinstance(sha, str):
+            raise GitHubError(f"GitHub: {self.repo} answered without a merge base")
+        return sha
+
+    def add_labels(self, number: int, labels: list[str]) -> None:
+        if labels:
+            self._call(
+                "POST",
+                f"/issues/{int(number)}/labels",
+                f"labels on #{number}",
+                {"labels": list(labels)},
+            )
+
     def files_at(self, commit: str, folder: str, names: Iterable[str]) -> dict[str, bytes]:
         """The files called one of `names` directly in `folder` at `commit` (others are left
         out, and a name the commit doesn't have is simply absent)."""
@@ -268,6 +325,25 @@ def _failure(repo: str, status: int, headers: httpx.Headers, what: str) -> GitHu
     if status >= 500:
         return GitHubUnreachable(f"GitHub: answered HTTP {status}; it will retry")
     return GitHubError(f"GitHub: answered HTTP {status} for {what}")
+
+
+def _pull(data: object, repo: str) -> PullRequest:
+    number, url = _field(data, "number"), _field(data, "html_url")
+    if not isinstance(number, int) or not isinstance(url, str):
+        raise GitHubError(f"GitHub: {repo} answered without a pull request")
+    if _field(data, "merged") is True or _field(data, "merged_at"):
+        state = "merged"
+    else:
+        state = "open" if _field(data, "state") == "open" else "closed"
+    head = _field(data, "head", "sha")
+    merge = _field(data, "merge_commit_sha") if state == "merged" else None
+    return PullRequest(
+        number=number,
+        url=url,
+        state=state,
+        head_commit=head if isinstance(head, str) else None,
+        merge_commit=merge if isinstance(merge, str) else None,
+    )
 
 
 def _sha(data: object, repo: str) -> str:

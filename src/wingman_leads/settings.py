@@ -51,6 +51,8 @@ class KnowledgeSettings(BaseSettings):
     knowledge_draft_branch: str = "wingman/draft"
     knowledge_commit_name: str = "Wingman"
     knowledge_commit_email: str = "wingman@users.noreply.github.com"
+    # Labels for the pull requests Wingman opens on the knowledge repo, comma-separated (BW-115).
+    knowledge_pr_labels: str = ""
 
     @field_validator("knowledge_draft_branch")
     @classmethod

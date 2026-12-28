@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.core import draft_try
+from wingman_leads.knowledge import drafts
 from wingman_leads.knowledge.drafts import NOT_SYNCED
 from wingman_leads.knowledge.github import commit_url
 from wingman_leads.knowledge.holder import (
@@ -152,6 +153,31 @@ class DraftFileOut(BaseModel):
     )
 
 
+class PullOut(BaseModel):
+    number: int | None = Field(description="The PR's number; null while `opening`.")
+    url: str | None = Field(description="The PR on GitHub; null while `opening`.")
+    state: Literal["opening", "open", "merged", "closed"] = Field(
+        description="`opening`: GitHub didn't answer when it was opened, and Wingman is "
+        "looking it up by branch; `closed`: closed without merging."
+    )
+    title: str
+    branch: str
+    head_commit: str | None
+    merge_commit: str | None = Field(description="For `merged`: the commit on the base.")
+    created_at: datetime
+    updated_at: datetime
+
+
+class PublishBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(
+        default=None,
+        max_length=200,
+        description='The PR title; by default "Knowledge: " and the changed files.',
+    )
+
+
 class DraftOut(BaseModel):
     branch: str = Field(description="The draft branch in the repo.")
     base_commit: str = Field(description="The live commit the draft is built on.")
@@ -165,6 +191,11 @@ class DraftOut(BaseModel):
     problems: list[str] = Field(description="Why the draft no longer passes the checks.")
     files: list[DraftFileOut] = Field(description="The files the draft changes.")
     conflicts: list[str]
+    pull: PullOut | None = Field(
+        default=None,
+        description="The draft's pull request once published: the open one, or the newest "
+        "closed without merging.",
+    )
     created_at: datetime
     updated_at: datetime
 
@@ -205,7 +236,9 @@ _REFUSED = {
         "description": "`changed_since`: saved by someone else since that revision; "
         "`offerings_from_api`: the offerings come from `offerings_url`; `from_repo`: the "
         "knowledge follows a GitHub repo and edits can't be taken now; `not_synced`: repo "
-        "mode, and no commit has been synced to edit on. Nothing written.",
+        "mode, and no commit has been synced to edit on; `pr_merged`: the draft's pull "
+        "request merged during the save (read the file again: the edit then starts a new "
+        "draft). Nothing written.",
     },
     422: {
         "model": ErrorBody,
@@ -423,9 +456,69 @@ def draft(request: Request) -> DraftOut:
             for f in view.files
         ],
         conflicts=view.conflicts,
+        pull=_pull_out(_draft_store(holder).pull()),
         created_at=view.created_at,
         updated_at=view.updated_at,
     )
+
+
+def _pull_out(pull) -> PullOut | None:
+    if pull is None:
+        return None
+    return PullOut(
+        number=pull.number,
+        url=pull.url,
+        state=pull.state,
+        title=pull.title,
+        branch=pull.branch,
+        head_commit=pull.head_commit,
+        merge_commit=pull.merge_commit,
+        created_at=pull.created_at,
+        updated_at=pull.updated_at,
+    )
+
+
+@router.post(
+    "/draft/publish",
+    response_model=PullOut,
+    status_code=201,
+    responses={
+        **_AUTH,
+        200: {"model": PullOut, "description": "The draft already has an open PR: that one."},
+        404: {"model": ErrorBody, "description": "`no_draft` or `not_from_repo`."},
+        409: {
+            "model": ErrorBody,
+            "description": "`draft_failing` (`error.problems`), `conflict`, or `pending`: an "
+            "earlier publish got no answer from GitHub and Wingman is still looking it up.",
+        },
+        502: {
+            "model": ErrorBody,
+            "description": "`github_failed`: GitHub refused, or the draft couldn't be rebased; "
+            "`github_unknown`: GitHub didn't answer, so the PR may exist (Wingman looks it up "
+            "by branch; don't retry at once).",
+        },
+    },
+    summary="Publish the draft as a pull request",
+    description="Syncs first, rebasing the draft if the base moved, then opens a pull request "
+    "from the draft branch into the base branch, with the changed files, the check result and "
+    "the version in its body and `KNOWLEDGE_PR_LABELS` as labels. It goes live when it is "
+    "merged on GitHub (Wingman never merges): Wingman then syncs, clears the draft and sends "
+    "`knowledge.published`. Saves after publishing update the same PR.",
+)
+def publish_draft(request: Request, response: Response, body: PublishBody | None = None) -> PullOut:
+    result = _draft_store(request.app.state.deps.holder).publish(body.title if body else None)
+    if not result.ok:
+        if result.code == "no_draft":
+            raise ApiError(404, "no_draft", result.errors[0])
+        if result.code == "github":
+            unknown = result.errors == [drafts.PUBLISH_UNKNOWN]
+            code = "github_unknown" if unknown else "github_failed"
+            raise ApiError(502, code, " ".join(result.errors))
+        extra = {"problems": result.errors} if result.code == "draft_failing" else None
+        raise ApiError(409, result.code or "refused", result.errors[0], extra=extra)
+    if not result.created:
+        response.status_code = 200
+    return _pull_out(result.pull)
 
 
 @router.delete(
@@ -602,6 +695,8 @@ def _changed(result: ReloadResult, draft: bool = False) -> Changed:
         raise ApiError(409, "not_synced", NOT_SYNCED)
     if result.code == "from_repo":
         raise ApiError(409, "from_repo", result.errors[0])
+    if result.code == "pr_merged":
+        raise ApiError(409, "pr_merged", result.errors[0])
     if result.code == "github":
         raise ApiError(502, "github_failed", result.errors[0])
     _invalid(result.errors)

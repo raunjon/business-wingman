@@ -1259,6 +1259,13 @@ _EVENT_TYPES = {
         "`data.checks` (`passed` or `failed`) and `data.state` (`open`, `conflict` or "
         "`discarded`). No file content. `lead` is null."
     ),
+    "knowledge.published": (
+        "With `KNOWLEDGE_REPO` set, a pull request Wingman opened on the knowledge repo was "
+        "merged on GitHub and its knowledge is live (BW-115); the draft it published is "
+        "cleared. `data.pr` (its number), `data.url`, `data.kind` (`draft` for the owner's "
+        "draft), `data.commit` (the merge commit on the base branch) and `data.version` (the "
+        "knowledge version now live). Sent once per PR. `lead` is null."
+    ),
 }
 
 _EVENT_SCHEMA = {
@@ -1271,7 +1278,7 @@ _EVENT_SCHEMA = {
         "lead": {
             "type": ["object", "null"],
             "description": "The lead it is about; null for `knowledge.changed`, "
-            "`knowledge.synced`, `knowledge.draft_changed`, "
+            "`knowledge.synced`, `knowledge.draft_changed`, `knowledge.published`, "
             "`setup.proposal_ready`, `template.status_changed` and `settings.changed`.",
             "properties": {
                 "id": {"type": "integer", "description": "Wingman's lead id."},

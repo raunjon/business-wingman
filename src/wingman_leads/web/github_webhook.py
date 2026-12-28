@@ -8,8 +8,9 @@ is 401 and changes nothing.
 A push to the base branch of the repo is only a nudge: the route wakes the sync thread and
 answers at once, well inside GitHub's 10 seconds. The files are always read from GitHub's API by
 the sync, never taken from the body, and a burst of pushes runs one sync. `ping` answers 200.
-`pull_request` events are acknowledged; their PR records come with publishing (BW-115). Anything
-else, or another repo or branch, is 202 and ignored. The poll stays as the fallback.
+A `pull_request` event is a nudge too: the sync thread checks Wingman's open pull requests
+(BW-115), reading their state from GitHub's API, not the body. Anything else, or another repo or
+branch, is 202 and ignored. The poll stays as the fallback.
 
 Nothing here logs the body or the secret.
 """
@@ -79,8 +80,12 @@ async def receive(request: Request) -> Response:
         log.info("GitHub webhook: push to %s; syncing", settings.knowledge_branch)
         return PlainTextResponse("Sync queued", status_code=202)
     if event == "pull_request":
-        # Wingman opens no PRs yet (BW-115 records them); acknowledged so GitHub doesn't retry.
-        return PlainTextResponse("Ignored: no pull requests of Wingman's yet", status_code=202)
+        # A PR merged, closed or updated: the sync thread checks Wingman's open PRs (BW-115).
+        syncer = getattr(request.app.state, "knowledge_syncer", None)
+        if syncer is not None:
+            syncer.wake()
+        log.info("GitHub webhook: pull request %s; checking", str(data.get("action"))[:20])
+        return PlainTextResponse("Check queued", status_code=202)
     return PlainTextResponse("Ignored", status_code=202)
 
 
