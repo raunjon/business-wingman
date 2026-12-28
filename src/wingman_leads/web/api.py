@@ -1242,8 +1242,14 @@ _EVENT_TYPES = {
         "`PUT /api/knowledge/files/{name}`, reloaded, restored, or the folder changed while "
         "Wingman was down, or the offerings at `offerings_url` changed. `data.version` (the "
         "knowledge version id drafts record), `data.files` (the files that changed; empty when "
-        "only the fetched offerings did) and `data.how` (`save`, `reload`, `restore`, `start` "
-        "or `refresh`). `lead` is null."
+        "only the fetched offerings did) and `data.how` (`save`, `reload`, `restore`, `start`, "
+        "`refresh` or `sync`). `lead` is null."
+    ),
+    "knowledge.synced": (
+        "With `KNOWLEDGE_REPO` set, the knowledge was synced from a new commit on the repo's "
+        "base branch, at start, on Reload or by the poll. `data.commit` (the commit now live) "
+        "and `data.version` (the knowledge version it went live as). Sent after "
+        "`knowledge.changed` when the files changed too. `lead` is null."
     ),
 }
 
@@ -1257,6 +1263,7 @@ _EVENT_SCHEMA = {
         "lead": {
             "type": ["object", "null"],
             "description": "The lead it is about; null for `knowledge.changed`, "
+            "`knowledge.synced`, "
             "`setup.proposal_ready`, `template.status_changed` and `settings.changed`.",
             "properties": {
                 "id": {"type": "integer", "description": "Wingman's lead id."},
