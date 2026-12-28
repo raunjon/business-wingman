@@ -145,7 +145,7 @@ def form_page(request: Request, file: str = "offerings.yaml") -> Response:
     content, opened, from_draft = request.app.state.deps.holder.read_for_edit(file)
     try:
         rows = forms.rows_of(
-            spec, forms.parse(spec, content), request.app.state.deps.holder.current.settings.zone
+            spec, forms.parse(spec, content), request.app.state.deps.holder.edit_zone
         )
     except forms.FormUnavailable as exc:
         return _render_form(request, spec, [], opened, unavailable=str(exc), from_draft=from_draft)
@@ -202,7 +202,10 @@ async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
         )
     if not forms.check(spec, rows, doc):
         return _render_form(request, spec, rows, opened, from_draft=from_draft, status_code=422)
-    content = forms.write(spec, rows, doc, holder.current.settings.zone)
+    # The draft's timezone in repo mode: dates are shown and written in the file's own zone.
+    # Reading the draft touches the database: off the event loop.
+    zone = await run_in_threadpool(lambda: holder.edit_zone)
+    content = forms.write(spec, rows, doc, zone)
     # The save may fetch the offerings (offerings_url) under a lock: keep it off the event loop.
     result = await run_in_threadpool(holder.edit, file, content, opened)
     if result.ok:
