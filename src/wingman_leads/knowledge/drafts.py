@@ -698,6 +698,16 @@ class DraftStore:
         live = [v for v in views if v.state in ("opening", "open")]
         return live + [v for v in views if v.state not in ("opening", "open")][:5]
 
+    def pulls(self, *, every: bool = False) -> list[PullView]:
+        """Every knowledge PR Wingman opened, the draft's too, newest first, as stored (the
+        webhook and the sync keep the rows current; nothing here asks GitHub). Only the open
+        and opening ones unless `every`."""
+        query = select(KnowledgePull).order_by(KnowledgePull.id.desc())
+        if not every:
+            query = query.where(KnowledgePull.state.in_(("opening", "open")))
+        with self._sessions() as session:
+            return [_pull_view(r) for r in session.scalars(query)]
+
     def follow(self) -> None:
         """Check every open (or opening) pull request on GitHub: record its number once found,
         and what became of it. Called after each sync (and soon after GitHub's webhook says a PR
