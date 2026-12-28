@@ -651,7 +651,8 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 5. ~~**APIs for outside systems:** everything the dashboard does, through the API (one lead's details and its offering, call briefs, template proposals, knowledge, the setup agent and template drafts, settings and numbers), with an API key per system and a record of each key's calls and Claude spend.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
 6. ~~**Knowledge in a GitHub repo:** the knowledge folder follows a repo's base branch; a dashboard edit is a draft you can try against a lead, **Publish** opens a pull request, and a merge goes live. Wingman's own changes (templates refresh, the setup agent) open pull requests of their own.~~ Done (see [Knowledge in a GitHub repo](#knowledge-in-a-github-repo)).
 7. **Evals, metrics and learning** from what converted.
-8. **MCP server**, so you can ask Claude "who's warm today?", built on the same API.
+8. **Workspaces:** one Wingman for many businesses, each with its own leads, knowledge, WhatsApp number, relay and events, and API keys, created through a host admin API; each may use its own Claude key or the host's, with a monthly cap. Waits for a second business to host.
+9. **MCP server**, so you can ask Claude "who's warm today?", built on the same API.
 
 Wingman uses the official WhatsApp Cloud API. It is not affiliated with or endorsed by WhatsApp or Meta.
 
