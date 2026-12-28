@@ -1207,3 +1207,7 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .stage-proposal { border-top: 1px solid var(--line); margin-top: 0.75rem; padding-top: 0.75rem; }
 .stage-proposal label { display: block; margin: 0.4rem 0; }
 .proposal-actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+
+/* Try the knowledge draft (BW-114): the live and draft replies side by side. */
+.try-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 1rem; }
+.try-reply { white-space: pre-wrap; margin: 0 0 0.75rem; }

@@ -82,6 +82,7 @@
   <pre class="diff">{% for kind, line in f.lines %}<span class="{{ kind }}">{{ line }}</span>
 {% endfor %}</pre>
   {% endfor %}
+  {% if not draft.problems %}<p><a href="/knowledge/draft/try" class="button button-quiet">Try the draft</a></p>{% endif %}
   <details class="draft-discard">
     <summary class="button button-quiet">Discard the draft</summary>
     <form method="post" action="/knowledge/draft/discard">

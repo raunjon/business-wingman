@@ -180,6 +180,7 @@ def test_openapi_document(world):
         "/api/knowledge/reload",
         "/api/knowledge/templates/refresh",
         "/api/knowledge/draft",
+        "/api/knowledge/draft/try",
         "/api/setup/runs",
         "/api/setup/runs/{run_id}",
         "/api/setup/proposals/{proposal_id}",
