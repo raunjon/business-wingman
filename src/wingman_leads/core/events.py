@@ -144,6 +144,7 @@ def message_data(message: Message) -> dict[str, Any]:
         "kind": message.kind,
         "text": message.body,
         "template": message.template,
+        "buttons": message.buttons,
         "draft_id": message.draft_id,
         "sent_at": _iso(message.created_at),
         "delivery_status": message.delivery_status,
@@ -314,6 +315,7 @@ def _draft_waiting(draft: Draft) -> dict[str, Any]:
     return {
         "id": draft.id,
         "reply": draft.reply,
+        "buttons": draft.buttons,
         "categories": list(draft.categories or []),
         "needs_human": draft.needs_human,
         "reason": draft.needs_human_reason,

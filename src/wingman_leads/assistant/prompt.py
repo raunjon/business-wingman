@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from wingman_leads.assistant.schema import HistoryItem, LeadStatus
 from wingman_leads.knowledge.models import Knowledge, Offering, SignalDef
 
-PROMPT_VERSION = "draft-v6"
+PROMPT_VERSION = "draft-v7"
 
 
 def build_system_prompt(k: Knowledge) -> str:
@@ -39,7 +39,10 @@ def build_system_prompt(k: Knowledge) -> str:
     for offering in k.offerings:
         parts.append(_offering(offering, s.zone, s.currency_symbols))
     for faq in k.faqs:
-        parts.append(f"[faq:{faq.id}]\nQ: {faq.question}\nA: {faq.answer}")
+        entry = f"[faq:{faq.id}]\nQ: {faq.question}\nA: {faq.answer}"
+        if faq.buttons:
+            entry += "\nButtons sent with the reply: " + " | ".join(faq.buttons)
+        parts.append(entry)
     for policy in k.policies:
         parts.append(f"[policy:{policy.id}]\n{policy.title}\n{policy.body}")
     return "\n\n".join(parts) + "\n"
@@ -155,6 +158,9 @@ def _rules(k: Knowledge) -> str:
             "passed since, or the status contradicts the lead in any other way, set "
             "needs_human to true and say a team member will check. If what they describe "
             "happened only minutes ago, it may still be on its way: say so.",
+            "13. An FAQ with buttons: when you cite it, the lead gets those buttons under your "
+            "reply to tap, so ask them to pick one and don't list the choices again in the "
+            "text. Never offer choices as buttons yourself.",
         ]
     )
 

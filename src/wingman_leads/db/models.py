@@ -140,6 +140,8 @@ class Message(Base):
     sender: Mapped[Sender] = mapped_column(_choice(Sender, "sender"))
     # A template the business's own system sent (`body` is its rendered text); None otherwise.
     template: Mapped[str | None] = mapped_column(String(255))
+    # The tap buttons sent under an outbound reply (BW-94); None for a message without any.
+    buttons: Mapped[list[str] | None] = mapped_column(JSON)
     draft_id: Mapped[int | None] = mapped_column(ForeignKey("drafts.id"))
     # The API key that passed this message in (BW-85), so a draft answering it is spend of that
     # key; None for messages from the Cloud API, the simulator or the dashboard. An `api_keys`
@@ -196,6 +198,9 @@ class Draft(Base):
     # What was actually sent, when the owner edited the reply first.
     final_text: Mapped[str | None] = mapped_column(Text)
     citations: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # Tap buttons for the lead (BW-94), copied from the first cited FAQ that has any, never
+    # written by the model; None for a draft without buttons. The owner may send without them.
+    buttons: Mapped[list[str] | None] = mapped_column(JSON)
     needs_human: Mapped[bool] = mapped_column(default=False)
     needs_human_reason: Mapped[str] = mapped_column(Text, default="")
     # Each failure is {"code": ..., "detail": ...}.

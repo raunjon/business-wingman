@@ -145,7 +145,7 @@ def test_user_turn_names_the_offering_when_known():
 
 
 def test_prompt_version_fits_the_draft_column():
-    assert PROMPT_VERSION == "draft-v6"
+    assert PROMPT_VERSION == "draft-v7"
     assert len(PROMPT_VERSION) <= 64
 
 
@@ -238,3 +238,16 @@ def test_the_rules_say_how_to_use_the_status(eventco):
     assert "only to answer the lead" in prompt
     assert "never quote" in prompt
     assert "says they paid" in prompt
+
+
+def test_an_faq_with_buttons_says_so(eventco):
+    prompt = build_system_prompt(eventco)
+
+    assert (
+        "[faq:call-time]\nQ: When will you call me?\nA: Our team calls between 11 AM and 9 PM"
+        in prompt
+    )
+    assert "Buttons sent with the reply: 11 AM – 3 PM | 3 – 6 PM | 6 – 9 PM" in prompt
+    assert "[faq:parking]\nQ: Is there parking at the venue?\nA: " in prompt
+    assert prompt.count("Buttons sent with the reply") == 1
+    assert "13. An FAQ with buttons" in prompt

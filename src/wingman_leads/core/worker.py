@@ -455,6 +455,7 @@ def _publish(
                     sender="assistant",
                     now=now,
                     draft_id=draft.id,
+                    buttons=draft.buttons or (),
                 )
         except Exception as error:
             log.exception("automatic send failed for draft %d; queued for the owner", draft.id)
@@ -537,9 +538,21 @@ def _new_draft(
     draft.categories = list(result.categories)
     draft.reply = result.reply
     draft.citations = list(result.citations)
+    draft.buttons = faq_buttons(result.citations, k)
     draft.needs_human = result.needs_human
     draft.needs_human_reason = result.needs_human_reason
     return draft
+
+
+def faq_buttons(citations: list[str], k: Knowledge) -> list[str] | None:
+    """The tap buttons of the first cited FAQ that has any (BW-94), or None. Taken from the
+    knowledge the draft was written against, never from the model."""
+    faqs = {f"faq:{faq.id}": faq for faq in k.faqs}
+    for citation in citations:
+        faq = faqs.get(citation)
+        if faq is not None and faq.buttons:
+            return list(faq.buttons)
+    return None
 
 
 def _finish(lead: Lead, due_at: datetime, now: datetime, keep_due: bool = False) -> None:
