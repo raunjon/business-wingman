@@ -381,3 +381,37 @@ def test_without_a_repo_nothing_changes(folder):
     assert holder.reload().ok
     with pytest.raises(RuntimeError):
         holder.sync()
+
+
+def test_a_new_commit_with_the_same_files_but_new_offerings_is_announced(folder, sessions):
+    """Codex on #108: with offerings_url, a commit with unchanged files can still make a new
+    version live (the fetched offerings changed); `knowledge.changed` must say so."""
+    import httpx
+
+    from wingman_leads.knowledge.offerings_api import OfferingsApi
+
+    url = "https://shop.example.com/api/offerings"
+    files = example_files()
+    del files["offerings.yaml"]
+    files["settings.yaml"] += f"offerings_url: {url}\n".encode()
+    body = {"now": (EXAMPLES / "api" / "eventco-offerings.json").read_bytes()}
+    api = OfferingsApi(
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body["now"]))
+        )
+    )
+    repo = FakeRepo(files)
+    holder = KnowledgeHolder(folder, api, repo=KnowledgeRepo(repo))
+    holder.keep_versions(VersionLog(sessions))
+    first = holder.current.version
+    body["now"] = body["now"].replace(b"1500", b"1750", 1)
+    assert body["now"] != (EXAMPLES / "api" / "eventco-offerings.json").read_bytes()
+    repo.push("c2", files)
+
+    result = holder.sync()
+
+    assert result.ok and result.version != first
+    assert events(sessions)[-2:] == [
+        ("knowledge.changed", {"version": result.version, "files": [], "how": "sync"}),
+        ("knowledge.synced", {"version": result.version, "commit": "c2"}),
+    ]
