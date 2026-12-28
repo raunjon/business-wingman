@@ -367,3 +367,39 @@ def test_a_reviewer_s_edit_on_github_before_the_merge_leaves_no_draft(world, git
     assert draft(world) is None and len(published_events(world)) == 1
     live = world.client.get("/api/knowledge/files/policies.md", headers=AUTH).json()["text"]
     assert "24 hours" in live
+
+
+def test_a_reversal_saved_after_a_squash_merge_went_live_is_kept(world, github):
+    """Codex on #112: once the merge is live, a file saved back to its pre-merge text is a
+    real edit. A save first finishes a merged PR, so it starts a new draft on the merged
+    knowledge rather than landing on the published one."""
+    save(world, name="policies.md", old="48 hours", new="72 hours")
+    publish(world)
+    merge = github.merge(101)
+    world.holder.sync()
+    save(world, name="policies.md", old="72 hours", new="48 hours")
+
+    row = draft(world)
+    assert row is not None and row.base_commit == merge and row.changed == ["policies.md"]
+    assert "48 hours" in row.files["policies.md"]
+    assert [p.state for p in pulls(world)] == ["merged"] and len(published_events(world)) == 1
+    follow(world)
+    assert draft(world) is not None and len(published_events(world)) == 1
+
+
+def test_a_save_racing_a_merge_is_refused_not_lost(world, github, monkeypatch):
+    """The PR merges between the save's first check and its commit: the save is refused
+    (nothing committed), and the next save goes onto a new draft."""
+    save(world)
+    publish(world)
+    store = world.holder.drafts
+    monkeypatch.setattr(store, "_finish_merged", lambda: github.merge(101) and None)
+    r = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
+    put = world.client.put(
+        "/api/knowledge/files/faqs.yaml",
+        headers=AUTH,
+        json={"text": r["text"].replace(NEW, "Free parking"), "revision": r["revision"]},
+    )
+    assert put.status_code == 409, put.text
+    assert "merged" in put.text
+    assert b"Free parking" not in github.branch_files("master")["faqs.yaml"]

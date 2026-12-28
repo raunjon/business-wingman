@@ -99,7 +99,7 @@ def _saved(request: Request, saved: str | None) -> str | None:
 def _status(result) -> int:
     """409 when someone else's save got there first or GitHub's outcome is unknown; 502 when
     GitHub failed; 422 when the edit itself doesn't pass."""
-    if result.errors == [CHANGED_SINCE_OPENED]:
+    if result.errors == [CHANGED_SINCE_OPENED] or getattr(result, "code", None) == "pr_merged":
         return 409
     if getattr(result, "code", None) == "github":
         return 502
