@@ -51,6 +51,10 @@ PUBLISH_PENDING = (
     "A pull request for the draft may already be open: GitHub didn't answer when it was "
     "asked. Wingman is looking it up; try again in a minute."
 )
+PR_MERGED = (
+    "The draft's pull request was merged on GitHub just now, so nothing was saved: Wingman is "
+    "making it live. Open the file again in a moment; your edit then starts a new draft."
+)
 UNKNOWN_OUTCOME = (
     "GitHub didn't answer in time, so it isn't known whether the edit reached the draft branch. "
     "Nothing was recorded; open the file again and save once more."
@@ -223,6 +227,7 @@ class DraftStore:
 
         if name not in FILES:
             return self._refused([f"{name!r} is not one of the knowledge files"])
+        self._finish_merged()
         with self._lock:
             base, live = self._holder.live_snapshot()
             if base is None:
@@ -248,6 +253,7 @@ class DraftStore:
         if unknown:
             return self._refused([f"{n!r} is not one of the knowledge files" for n in unknown])
         raw = {n: files[n].encode("utf-8") for n in FILES if n in files}
+        self._finish_merged()
         with self._lock:
             base, live = self._holder.live_snapshot()
             if base is None:
@@ -351,6 +357,24 @@ class DraftStore:
             log.info("knowledge draft published as PR #%d", opened.number)
             return PublishResult(ok=True, pull=view, created=True)
 
+    def _finish_merged(self) -> None:
+        """Before a save: if the draft's published PR has merged, finish it first (live, draft
+        cleared, announced), so the save starts a new draft on the merged knowledge instead of
+        landing on the published one. A GitHub failure leaves it to `_commit`'s own check."""
+        with self._sessions() as session:
+            row = _row(session)
+            pull = _open_pull(session, row.branch) if row is not None else None
+            if pull is None or pull.state != "open":
+                return
+            pull_id, number = pull.id, pull.number
+        try:
+            pr = self._writer.get_pull(number)
+        except GitHubError as exc:
+            log.warning("knowledge PR #%s not checked before a save: %s", number, exc)
+            return
+        if pr.state == "merged":
+            self._merged(pull_id, pr)
+
     def follow(self) -> None:
         """Check every open (or opening) pull request on GitHub: record its number once found,
         and what became of it. Called after each sync (and soon after GitHub's webhook says a PR
@@ -391,6 +415,21 @@ class DraftStore:
         if self._link:
             lines.append(f"Wingman: {self._link.rstrip('/')}/knowledge")
         return "\n".join(lines)
+
+    def _published_merged(self, branch: str) -> bool:
+        """Whether `branch`'s open PR has merged on GitHub (or can't be checked: unsafe)."""
+        with self._sessions() as session:
+            pull = _open_pull(session, branch)
+            if pull is None:
+                return False
+            if pull.state == "opening":
+                return False
+            number = pull.number
+        try:
+            return self._writer.get_pull(number).state == "merged"
+        except GitHubError as exc:
+            log.warning("knowledge PR #%s not checked before a save: %s", number, exc)
+            return False
 
     def _check_pull(self, pull_id: int) -> PullRequest | None:
         """Bring one PR row up to date with GitHub. Returns GitHub's PR when it has merged and
@@ -522,6 +561,9 @@ class DraftStore:
 
         What conflicts is worked out here from the live files, never taken from the row: a
         sync may have made a new base live without its reconcile having run yet."""
+        if row is not None and self._published_merged(row.branch):
+            # It merged after `_finish_merged` looked: refuse rather than add to what merged.
+            return self._refused([PR_MERGED], code="pr_merged")
         files = dict(row.files) if row is not None else {}
         bases = dict(row.bases) if row is not None else {}
         for name, content in changes.items():
