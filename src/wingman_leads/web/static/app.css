@@ -1219,3 +1219,7 @@ button.msg-button:hover, button.msg-button:focus-visible { background: var(--pri
 .card-actions form { display: flex; align-items: center; }
 .composer-buttons { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .composer-buttons .reply-buttons { margin: 0; }
+
+/* Try the knowledge draft (BW-114): the live and draft replies side by side. */
+.try-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 1rem; }
+.try-reply { white-space: pre-wrap; margin: 0 0 0.75rem; }

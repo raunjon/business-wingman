@@ -59,7 +59,7 @@ TemplateSendSource = Literal["stage", "desk", "api"]
 # Where an API key came from (BW-84): created on the Settings page, or WINGMAN_API_KEY in .env.
 ApiKeySource = Literal["dashboard", "env"]
 # What a Claude call was for (BW-85). Signals and offering suggestions ride on the draft's call.
-ClaudeCallKind = Literal["draft", "opening", "setup", "template_draft"]
+ClaudeCallKind = Literal["draft", "opening", "setup", "template_draft", "draft_try"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
