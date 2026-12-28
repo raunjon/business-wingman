@@ -111,6 +111,14 @@ class DraftStore:
             _, live = self._holder.live_snapshot()
             return _view(row, live)
 
+    def offerings_url(self) -> str | None:
+        """Where the draft set (the live files with the draft's changes) takes its offerings."""
+        with self._sessions() as session:
+            row = _row(session)
+            files = dict(row.files) if row is not None else {}
+        _, live = self._holder.live_snapshot()
+        return self._holder.offerings_url_of(_overlay(live, files))
+
     def read_file(self, name: str) -> tuple[bytes | None, str, bool]:
         """`name` as the editor should open it: the draft's text when the draft changes it, the
         live file's otherwise; its `file_version`; and whether it is the draft's."""
@@ -141,7 +149,9 @@ class DraftStore:
             current = _bytes(draft_files[name]) if name in draft_files else live.get(name)
             if file_version(current) != opened:
                 return self._refused([CHANGED_SINCE_OPENED])
-            if name == OFFERINGS_FILE and self._holder.offerings_url is not None:
+            # The draft's own settings say where its offerings come from, not the live ones.
+            draft_set = _overlay(live, draft_files)
+            if name == OFFERINGS_FILE and self._holder.offerings_url_of(draft_set) is not None:
                 return self._refused([OFFERINGS_FROM_API])
             return self._commit(
                 row, base, live, {name: content}, f"Knowledge: {name} edited in Wingman", name

@@ -497,7 +497,7 @@ def _info(
         exists=content is not None,
         revision=revision,
         draft=draft,
-        from_api=name == OFFERINGS_FILE and holder.offerings_url is not None,
+        from_api=name == OFFERINGS_FILE and holder.edit_offerings_url is not None,
     )
 
 

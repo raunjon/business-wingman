@@ -263,3 +263,41 @@ def test_a_matched_file_is_dropped_even_while_another_stays_conflicted(holder, g
     stored = row(sessions)
     assert stored.conflicts == ["faqs.yaml"]
     assert "policies.md" not in stored.files and stored.changed == ["faqs.yaml"]
+
+
+def test_the_drafts_own_settings_decide_where_its_offerings_come_from(tmp_path, sessions):
+    """Live offerings come from an API; a restored draft with offerings.yaml and no
+    offerings_url can edit them."""
+    import httpx
+
+    from wingman_leads.knowledge.offerings_api import OfferingsApi
+
+    url = "https://shop.example.com/api/offerings"
+    file_based = example_files()
+    live = {k: v for k, v in file_based.items() if k != "offerings.yaml"}
+    live["settings.yaml"] = file_based["settings.yaml"] + f"offerings_url: {url}\n".encode()
+    body = (EXAMPLES.parent / "api" / "eventco-offerings.json").read_bytes()
+    api = OfferingsApi(
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body))
+        ),
+        saved_copy=tmp_path / "data" / "offerings.json",
+    )
+    git = FakeGit(live)
+    folder = tmp_path / "knowledge"
+    shutil.copytree(EXAMPLES, folder)
+    h = KnowledgeHolder(folder, api, repo=KnowledgeRepo(git))
+    h.keep_drafts(
+        DraftStore(h, sessions, git, branch=BRANCH, folder="knowledge", author=Author("W", "w@x"))
+    )
+    assert h.offerings_url == url and h.edit_offerings_url == url
+
+    assert h.edit_restore({n: c.decode() for n, c in file_based.items()}).ok
+    assert h.edit_offerings_url is None
+    content, revision, from_draft = h.read_for_edit("offerings.yaml")
+    assert from_draft and content == file_based["offerings.yaml"]
+
+    result = h.edit("offerings.yaml", content + b"\n", revision)
+
+    assert result.ok, result.errors
+    assert git.commits[git.refs[BRANCH]]["offerings.yaml"] == content + b"\n"
