@@ -65,7 +65,7 @@ class KnowledgeSettings(BaseSettings):
     @field_validator("knowledge_webhook_secret", mode="before")
     @classmethod
     def _knowledge_webhook_secret(cls, value: object) -> object:
-        return _long_secret(value, "KNOWLEDGE_WEBHOOK_SECRET")
+        return long_secret(value, "KNOWLEDGE_WEBHOOK_SECRET")
 
     @field_validator("knowledge_repo", "knowledge_github_token", mode="before")
     @classmethod
@@ -218,12 +218,12 @@ class Settings(DatabaseSettings, TemplatesSettings):
     @field_validator("events_url", mode="before")
     @classmethod
     def _events_url(cls, value: object) -> object:
-        return _http_url(value, "EVENTS_URL")
+        return http_url(value, "EVENTS_URL")
 
     @field_validator("events_secret", mode="before")
     @classmethod
     def _events_secret(cls, value: object) -> object:
-        return _long_secret(value, "EVENTS_SECRET")
+        return long_secret(value, "EVENTS_SECRET")
 
     @model_validator(mode="after")
     def _whole_events_configuration(self) -> Self:
@@ -242,12 +242,12 @@ class Settings(DatabaseSettings, TemplatesSettings):
     @field_validator("relay_send_url", mode="before")
     @classmethod
     def _relay_url(cls, value: object) -> object:
-        return _http_url(value, "RELAY_SEND_URL")
+        return http_url(value, "RELAY_SEND_URL")
 
     @field_validator("relay_secret", mode="before")
     @classmethod
     def _relay_secret(cls, value: object) -> object:
-        return _long_secret(value, "RELAY_SECRET")
+        return long_secret(value, "RELAY_SECRET")
 
     @model_validator(mode="after")
     def _whole_relay_configuration(self) -> Self:
@@ -348,7 +348,9 @@ class Settings(DatabaseSettings, TemplatesSettings):
         return value
 
 
-def _http_url(value: object, name: str) -> object:
+def http_url(value: object, name: str) -> object:
+    """An http(s) address, stripped; blank is unset (None). Also checks what is sent to
+    `PUT /api/integration` (core/integration.py)."""
     if isinstance(value, str):
         value = value.strip()
         if not value:
@@ -358,7 +360,8 @@ def _http_url(value: object, name: str) -> object:
     return value
 
 
-def _long_secret(value: object, name: str) -> object:
+def long_secret(value: object, name: str) -> object:
+    """A secret of at least MIN_API_KEY_LENGTH characters, stripped; blank is unset (None)."""
     if isinstance(value, str):
         value = value.strip()
         if not value:

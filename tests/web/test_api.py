@@ -204,6 +204,7 @@ def test_openapi_document(world):
         "/api/settings/reply-wait",
         "/api/settings/whatsapp/check",
         "/api/settings/history",
+        "/api/integration",
         "/api/metrics/conversions",
         "/api/metrics/overview",
         "/api/events",

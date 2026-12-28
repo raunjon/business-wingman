@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from wingman_leads import __version__
 from wingman_leads.channels.whatsapp_templates import MetaTemplates, TemplatesFetchError
 from wingman_leads.core.drafting import current_choice
+from wingman_leads.core.integration import Integration
 from wingman_leads.db.base import make_engine, make_session_factory
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
@@ -143,9 +144,12 @@ def _refresh_through_repo(source) -> None:
         holder = make_holder(settings)
     except KnowledgeError as exc:
         _fail(settings.knowledge_dir, exc.errors)
+    # Events set over the API (BW-129) count too: read when this command starts.
+    integration = Integration(settings)
     sessions = make_session_factory(
-        make_engine(settings.database_url), events=settings.events_configured
+        make_engine(settings.database_url), events=integration.events_enabled
     )
+    integration.load(sessions)
     holder.keep_drafts(make_draft_store(settings, holder, sessions))
     outcome = refresh_holder(holder, source)
     if not outcome.ok:

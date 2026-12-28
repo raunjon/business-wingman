@@ -289,6 +289,24 @@ class ReplyWaitSetting(Base):
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class IntegrationSetting(Base):
+    """Where replies to relay leads and events go, and the secrets that sign them, as your
+    system set them with `PUT /api/integration` (BW-129). At most one row (id 1); a part left
+    null (both its columns) falls back to `.env`. The secrets are needed to sign, so they are
+    kept as given and never shown again (core/integration.py)."""
+
+    __tablename__ = "integration_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    relay_send_url: Mapped[str | None] = mapped_column(Text)
+    relay_secret: Mapped[str | None] = mapped_column(Text)
+    events_url: Mapped[str | None] = mapped_column(Text)
+    events_secret: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # The name of the API key that set them.
+    updated_by: Mapped[str] = mapped_column(String(60))
+
+
 class Event(Base):
     """One event for the business's own system (EVENTS_URL), written in the transaction that made
     the change and delivered later, in order per lead. `payload` is exactly the JSON posted."""

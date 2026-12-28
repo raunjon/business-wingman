@@ -13,8 +13,10 @@ stage proposes are under `/api/leads/{ref}/brief` and `/api/leads/{ref}/template
 The knowledge files are read and saved, and its versions restored, under `/api/knowledge`
 (web/knowledge_api.py), with the editor's checks. The setup agent's runs and proposals, and
 template drafts, are under `/api/setup` (web/setup_api.py); how Wingman behaves (modes, drafting,
-the reply wait) under `/api/settings` (web/settings_api.py); the Overview's numbers and
-outgoing event deliveries under `/api/metrics` and `/api/events` (web/metrics_api.py).
+the reply wait) under `/api/settings` (web/settings_api.py); where replies to relay leads and
+events go, and their secrets, under `/api/integration` (web/integration_api.py, BW-129); the
+Overview's numbers and outgoing event deliveries under `/api/metrics` and `/api/events`
+(web/metrics_api.py).
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
 is passed in with `POST /api/leads/events`, and how a call went with `POST /api/leads/outcomes`.
 The OpenAPI document is at `/api/openapi.json`.
@@ -1078,6 +1080,7 @@ def _routers() -> list[APIRouter]:
         _knowledge(),
         _setup(),
         _settings(),
+        _integration(),
         *_metrics(),
     ]
 
@@ -1129,6 +1132,13 @@ def _settings() -> APIRouter:
     from wingman_leads.web.settings_api import router as settings
 
     return settings
+
+
+def _integration() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.integration_api import router as integration
+
+    return integration
 
 
 def _metrics() -> list[APIRouter]:
