@@ -542,9 +542,13 @@ def _appended(
 
 @router.post("/drafts/{draft_id}/send")
 def send_draft(
-    request: Request, draft_id: int, final_text: Annotated[str | None, Form()] = None
+    request: Request,
+    draft_id: int,
+    final_text: Annotated[str | None, Form()] = None,
+    without_buttons: Annotated[bool, Form()] = False,
 ) -> Response:
-    """Send what the composer holds (`final_text`): unchanged counts as sent as drafted.
+    """Send what the composer holds (`final_text`): unchanged counts as sent as drafted. The
+    draft's tap buttons (BW-94) go with it unless the owner ticked "Send without buttons".
 
     A blank box is refused rather than falling back to the draft: the owner cleared it, so
     sending the original would not be what they meant. Without `final_text` at all, the draft
@@ -569,6 +573,7 @@ def send_draft(
                 now=deps.clock(),
                 final_text=final_text,
                 decided_by="desk",
+                without_buttons=without_buttons,
             )
         except actions.DraftNotPending as refused:
             code = _not_pending_code(refused.status)
@@ -732,6 +737,9 @@ def _card(draft: Draft, k: Knowledge, now: datetime) -> dict:
         "waiting": _waiting(now - draft.created_at),
         "categories": draft.categories,
         "reply": draft.reply,
+        # Tap buttons from the cited FAQ (BW-94): sent with the reply unless the owner leaves
+        # them out.
+        "buttons": list(draft.buttons or []),
         "needs_human_reason": draft.needs_human_reason,
         "error": draft.error,
         # A failed automatic send: shown beside the reply box at every width, since the lead
@@ -1098,7 +1106,9 @@ def thread(
             day = local_day
             items.append({"type": "day", "label": day_label(m.created_at, now, zone)})
         items.append(
-            _bubble(m, view.lead, zone) if lead_side is None else _lead_bubble(m, lead_side, zone)
+            _bubble(m, view.lead, zone)
+            if lead_side is None
+            else _lead_bubble(m, lead_side, zone, view.lead.external_id)
         )
         if m.direction == "in":
             # Messages come in ID order, and an older one can be delivered late:
@@ -1133,6 +1143,7 @@ def _bubble(m: Message, lead: Lead, zone: ZoneInfo) -> dict:
         "media": m.kind != "text",
         "body": m.body if m.kind == "text" else _MEDIA,
         "template": m.template,
+        "buttons": list(m.buttons or []),
         "time": m.created_at.astimezone(zone).strftime("%H:%M"),
         "delivery": m.delivery_status,
         "delivery_label": _DELIVERY.get(m.delivery_status or ""),
@@ -1142,8 +1153,9 @@ def _bubble(m: Message, lead: Lead, zone: ZoneInfo) -> dict:
     }
 
 
-def _lead_bubble(m: Message, business: str, zone: ZoneInfo) -> dict:
-    """A message as the lead sees it: theirs on the right ("out"), the business's on the left."""
+def _lead_bubble(m: Message, business: str, zone: ZoneInfo, lead: str) -> dict:
+    """A message as the lead sees it: theirs on the right ("out"), the business's on the left.
+    A reply's tap buttons (BW-94) can be tapped: each sends its title as the lead's message."""
     mine = m.direction == "in"
     return {
         "type": "message",
@@ -1153,6 +1165,8 @@ def _lead_bubble(m: Message, business: str, zone: ZoneInfo) -> dict:
         "media": m.kind != "text",
         "body": m.body if m.kind == "text" else _PHOTO,
         "time": m.created_at.astimezone(zone).strftime("%H:%M"),
+        "buttons": [] if mine else list(m.buttons or []),
+        "tap_as": lead,
     }
 
 

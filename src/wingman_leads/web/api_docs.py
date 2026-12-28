@@ -75,6 +75,7 @@ _BY_NAME: dict[str, Any] = {
     "text": "Saturday's mixer is ₹1500, drinks included.",
     "reply": "Saturday's mixer is ₹1500, drinks included.",
     "final_text": "Saturday's mixer is ₹1500, drinks included.",
+    "buttons": ["11 AM – 3 PM", "3 – 6 PM", "6 – 9 PM"],
     "quote": "how do I pay",
     "line": "Hi Asha, you asked about paying for Saturday: shall I send the link?",
     "notes": "Prefers a call after 6 pm.",

@@ -51,15 +51,18 @@ EVENTS_SETTINGS = {"events_url": EVENTS_URL, "events_secret": EVENTS_SECRET}
 class RecordingChannel(SimulatorChannel):
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
+        # The buttons each text send was given (BW-94), None when left out; one per `sent`.
+        self.buttons: list[list[str] | None] = []
         # Templates sent (BW-81): (to, name, language, components).
         self.templates: list[tuple[str, str, str, list[dict]]] = []
         # Set to a `ChannelError` reason to make every send fail with it.
         self.fail_with: str | None = None
 
-    def send_text(self, to: str, text: str) -> str:
+    def send_text(self, to: str, text: str, **kwargs) -> str:
         if self.fail_with is not None:
             raise ChannelError(self.fail_with)
         self.sent.append((to, text))
+        self.buttons.append(list(kwargs["buttons"]) if "buttons" in kwargs else None)
         return super().send_text(to, text)
 
     def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:
@@ -83,8 +86,8 @@ class WhatsAppRecordingChannel(RecordingChannel):
         self.check_fails_with: str | None = None
         self.checks = 0
 
-    def send_text(self, to: str, text: str) -> str:
-        super().send_text(to, text)
+    def send_text(self, to: str, text: str, **kwargs) -> str:
+        super().send_text(to, text, **kwargs)
         return f"wamid.out-{len(self.sent)}"
 
     def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:

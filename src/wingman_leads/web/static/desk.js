@@ -181,12 +181,37 @@
     detail.serverResponse = answer.innerHTML;
   }
 
+  // "Send without buttons" (BW-94) ticked on a draft: a redraw of the same draft keeps it ticked,
+  // so the buttons the owner chose to leave out don't go out after all.
+  function keepWithoutButtons(detail) {
+    var ticked = Array.prototype.filter.call(
+      document.querySelectorAll('input[name="without_buttons"]'),
+      function (box) { return box.checked; }
+    );
+    if (!ticked.length) return;
+    var answer = document.createElement("template");
+    answer.innerHTML = detail.serverResponse;
+    var changed = false;
+    ticked.forEach(function (box) {
+      var form = box.form;
+      var twin = answer.content.getElementById(box.id);
+      var twinForm = twin && twin.closest("form");
+      if (!form || !twinForm || twinForm.getAttribute("action") !== form.getAttribute("action")) {
+        return;
+      }
+      twin.setAttribute("checked", "");
+      changed = true;
+    });
+    if (changed) detail.serverResponse = answer.innerHTML;
+  }
+
   // Before a live update lands: keep a box the owner is typing in (and a proposal they are
   // editing), and remember whether they were reading the newest message.
   document.addEventListener("htmx:beforeSwap", function (event) {
     if (!event.detail.target || event.detail.target.id !== "live") return;
     keepTypedBox(event.detail);
     keepEditedProposal(event.detail);
+    keepWithoutButtons(event.detail);
     if (document.getElementById("thread")) wasAtBottom = atBottom();
   });
 

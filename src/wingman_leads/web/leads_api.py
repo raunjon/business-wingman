@@ -283,6 +283,10 @@ class ConversionOut(BaseModel):
 class PendingDraft(BaseModel):
     id: int
     reply: str
+    buttons: list[str] | None = Field(
+        description="Tap buttons from the FAQ the reply cites (up to three titles), sent under "
+        "the reply unless left out; null when it has none."
+    )
     categories: list[str]
     citations: list[str]
     needs_human: bool
@@ -311,6 +315,9 @@ class MessageOut(BaseModel):
     kind: str = Field(description="`text`, or `other` for an image, a voice note and the like.")
     text: str | None
     template: str | None
+    buttons: list[str] | None = Field(
+        description="The tap buttons sent under an outbound reply; null when it had none."
+    )
     draft_id: int | None
     external_id: str | None = Field(description="The channel's message id.")
     sent_at: datetime
@@ -551,6 +558,7 @@ def _pending(draft: Draft) -> PendingDraft:
     return PendingDraft(
         id=draft.id,
         reply=draft.reply,
+        buttons=draft.buttons,
         categories=list(draft.categories or []),
         citations=list(draft.citations or []),
         needs_human=draft.needs_human,
@@ -569,6 +577,7 @@ def _message(m: Message) -> MessageOut:
         kind=m.kind,
         text=m.body,
         template=m.template,
+        buttons=m.buttons,
         draft_id=m.draft_id,
         external_id=m.external_id,
         sent_at=m.created_at,
