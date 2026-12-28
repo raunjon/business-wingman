@@ -836,3 +836,12 @@ def test_a_newer_proposal_doesnt_overwrite_an_open_path_pr(tmp_path):
         assert github.branch_files(path_pr.branch)["path.yaml"] == fixed
     finally:
         world.engine.dispose()
+
+
+def test_github_trouble_with_no_draft_lets_meta_retry(setup):
+    """Codex P2: an update for a template with no draft has nowhere to be kept, so GitHub
+    trouble fails it (Meta's webhook is retried) instead of dropping it."""
+    world, github, _ = setup
+    github.fail_status = 500
+    with pytest.raises(submission.TemplatesFileNotSaved):
+        _apply(world, name="event_welcome", language="en", status="paused")

@@ -152,22 +152,23 @@ def apply(
         try:
             _on_file(session, holder, update, row, now)
         except TemplatesFileNotSaved as exc:
-            if holder.repo is not None:
+            if holder.repo is not None and row is not None:
                 # Repo mode (BW-116): the file change is a pull request, which GitHub trouble
                 # or a conflict can hold up for long. Keep Meta's decision on the draft and
                 # answer Meta; the draft says what to do (a refresh brings the status in).
+                # With no draft there is nowhere to keep it: the error below fails the webhook,
+                # so Meta delivers it again.
                 log.warning("Meta's update not in a knowledge PR: %s", exc)
-                if row is not None:
-                    with draft_store._CHANGING:
-                        session.refresh(row)
-                        row.error = (
-                            "Meta's decision is recorded, but no pull request has it yet ("
-                            + str(exc)[:80]
-                            + "). Refresh the templates to bring it in."
-                        )[:200]
-                        draft_store._changed(row, now)
-                        session.commit()
-                    _announce(session, row, now)
+                with draft_store._CHANGING:
+                    session.refresh(row)
+                    row.error = (
+                        "Meta's decision is recorded, but no pull request has it yet ("
+                        + str(exc)[:80]
+                        + "). Refresh the templates to bring it in."
+                    )[:200]
+                    draft_store._changed(row, now)
+                    session.commit()
+                _announce(session, row, now)
                 return decision
             if row is not None:
                 # Undo the draft's change so Meta's redelivery is seen as new: the file is
