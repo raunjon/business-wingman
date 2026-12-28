@@ -43,6 +43,14 @@ class KnowledgeSettings(BaseSettings):
     knowledge_github_token: SecretStr | None = None
     # How often the base branch is checked for a new commit.
     knowledge_sync_seconds: float = Field(default=300, gt=0)
+    # Signs GitHub's webhook deliveries (BW-112): with it, a push to the base branch syncs at
+    # once. The same value goes in the repo's webhook settings.
+    knowledge_webhook_secret: SecretStr | None = None
+
+    @field_validator("knowledge_webhook_secret", mode="before")
+    @classmethod
+    def _knowledge_webhook_secret(cls, value: object) -> object:
+        return _long_secret(value, "KNOWLEDGE_WEBHOOK_SECRET")
 
     @field_validator("knowledge_repo", "knowledge_github_token", mode="before")
     @classmethod
@@ -87,6 +95,11 @@ class KnowledgeSettings(BaseSettings):
     @property
     def knowledge_repo_configured(self) -> bool:
         return self.knowledge_repo is not None
+
+    @property
+    def knowledge_webhook_configured(self) -> bool:
+        """GitHub's webhook is served: a repo to follow and a secret to check deliveries with."""
+        return self.knowledge_repo is not None and self.knowledge_webhook_secret is not None
 
 
 class TemplatesSettings(KnowledgeSettings):

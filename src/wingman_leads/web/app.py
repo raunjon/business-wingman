@@ -2,8 +2,8 @@
 
 Pages are server-rendered with Jinja; htmx (vendored in ``static/``) adds partial
 updates where a page needs them. Every route except ``/healthz``, ``/login``,
-``/static``, Meta's ``/webhooks/whatsapp`` and the API (``/api/``, which needs an API key
-instead) needs a logged-in session.
+``/static``, Meta's ``/webhooks/whatsapp``, GitHub's ``/webhooks/github`` and the API
+(``/api/``, which needs an API key instead) needs a logged-in session.
 """
 
 import hashlib
@@ -59,6 +59,7 @@ from wingman_leads.web import (
     conversion_page,
     dashboard,
     events,
+    github_webhook,
     knowledge_page,
     leads_page,
     overview_page,
@@ -227,9 +228,10 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
             # Only refetches when settings.yaml sets offerings_url; otherwise each pass is a no-op.
             refresher = RefreshThread(deps.holder, deps.settings.offerings_refresh_seconds)
             refresher.start()
-            if deps.holder.repo is not None:
-                # Checks the repo's base branch for a new commit (BW-111).
-                syncer = SyncThread(deps.holder, deps.settings.knowledge_sync_seconds)
+            # Checks the repo's base branch for a new commit (BW-111), and syncs soon after
+            # GitHub's webhook wakes it (BW-112).
+            syncer = app.state.knowledge_syncer
+            if syncer is not None:
                 syncer.start()
         app.state.worker = worker
         try:
@@ -251,6 +253,13 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.deps = deps
+    app.state.knowledge_syncer = (
+        SyncThread(deps.holder, deps.settings.knowledge_sync_seconds)
+        if deps.holder.repo is not None
+        else None
+    )
+    # The last signed delivery from GitHub's webhook, for the Knowledge page.
+    app.state.github_delivery = None
     app.state.setup_runner = setup_page.SetupRunner()
     deps.changes.watch(deps.session_factory)
     app.state.stream_timing = events.StreamTiming()
@@ -288,6 +297,10 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(knowledge_page.router)
     app.include_router(setup_page.router)
     app.include_router(template_drafts.router)
+    # GitHub's webhook for the knowledge repo (BW-112): public, signed, and only there when a
+    # repo and its webhook secret are set.
+    if deps.settings.knowledge_webhook_configured and deps.holder.repo is not None:
+        app.include_router(github_webhook.router)
     # Meta's webhook: public (Meta has no session), and only there when WhatsApp is set up.
     if deps.settings.whatsapp_configured:
         app.include_router(webhooks.router)
