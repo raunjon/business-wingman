@@ -28,7 +28,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import KnowledgeDraft, KnowledgePull
-from wingman_leads.knowledge.github import Author, GitHubError, GitHubUnreachable, PullRequest
+from wingman_leads.knowledge.github import (
+    Author,
+    GitHubError,
+    GitHubRejected,
+    GitHubUnreachable,
+    PullRequest,
+)
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE, file_version
 from wingman_leads.knowledge.models import KnowledgeError
 
@@ -379,10 +385,17 @@ class DraftStore:
 
     def read_for_change(self, kind: str, name: str) -> tuple[bytes | None, str]:
         """`name` as a change of `kind` should start from: as it is on that kind's open PR
-        branch (so a second run keeps what the first changed), else the live file."""
+        branch (so a second run keeps what the first changed), else the live file. A PR that
+        merged is finished first (live, then the change starts a new PR), and an open one is
+        read at its head on GitHub now, with any commit a reviewer pushed."""
+        self.follow()
         with self._sessions() as session:
             pull = _open_kind(session, kind)
-            head = pull.head_commit if pull is not None and pull.state == "open" else None
+            number = pull.number if pull is not None and pull.state == "open" else None
+        head = None
+        if number is not None:
+            pr = self._writer.get_pull(number)
+            head = pr.head_commit if pr.state == "open" else None
         if head is not None:
             content = self._writer.files_at(head, self._folder, [name]).get(name)
         else:
@@ -426,6 +439,21 @@ class DraftStore:
                         ok=False, pull=_pull_view(pull), errors=[PUBLISH_PENDING], code="pending"
                     )
                 existing = _pull_view(pull) if pull is not None else None
+                if existing is not None:
+                    # GitHub's word, not the row's: a PR may have merged (its branch then
+                    # takes no more commits) or taken a reviewer's commit since follow().
+                    try:
+                        pr = self._writer.get_pull(existing.number)
+                    except GitHubError as exc:
+                        return PublishResult(ok=False, errors=[str(exc)], code="github")
+                    if pr.state != "open":
+                        return PublishResult(
+                            ok=False, errors=[CHANGED_SINCE_OPENED], code="changed"
+                        )
+                    if pr.head_commit != existing.head_commit:
+                        pull.head_commit = pr.head_commit
+                        session.commit()
+                        existing = _pull_view(pull)
                 needed = _open_kind(session, after) if after is not None else None
                 needed = _pull_view(needed) if needed and needed.state == "open" else None
             overlay, start_from, built_on = dict(live), base, None
@@ -471,14 +499,21 @@ class DraftStore:
     def _update_change(
         self, pull: PullView, name: str, content: bytes, message: str
     ) -> PublishResult:
+        from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
+
         try:
             head = self._writer.commit_files(
                 pull.head_commit, self._folder, {name: content}, message, self._author
             )
-            self._writer.set_branch(pull.branch, head)
+            # A fast-forward only: a commit pushed meanwhile, or a branch deleted on merge,
+            # refuses the update instead of being overwritten or recreated.
+            self._writer.advance_branch(pull.branch, head)
         except GitHubUnreachable as exc:
             log.warning("knowledge change not committed: %s", exc)
             return PublishResult(ok=False, errors=[UNKNOWN_OUTCOME, str(exc)], code="github")
+        except GitHubRejected as exc:
+            log.warning("knowledge change %s: branch moved, not committed: %s", pull.kind, exc)
+            return PublishResult(ok=False, errors=[CHANGED_SINCE_OPENED], code="changed")
         except GitHubError as exc:
             log.warning("knowledge change not committed: %s", exc)
             return PublishResult(ok=False, errors=[str(exc)], code="github")
@@ -495,17 +530,21 @@ class DraftStore:
         self, kind: str, base: str, name: str, content: bytes, title: str, why: str, message: str
     ) -> PublishResult:
         now = utcnow()
-        branch = f"wingman/{kind}-{now:%Y%m%d-%H%M}"
+        stamp = f"wingman/{kind}-{now:%Y%m%d-%H%M}"
         with self._sessions() as session:
             stored = KnowledgePull(
                 kind=kind,
-                branch=branch,
+                branch=stamp,
                 title=title[:200],
                 state="opening",
                 created_at=now,
                 updated_at=now,
             )
             session.add(stored)
+            session.flush()
+            # The row's id keeps it unique: two changes in one minute, or a new PR after one
+            # merged, never share a branch (follow() finds a PR by its branch).
+            branch = stored.branch = f"{stamp}-{stored.id}"
             session.commit()
             pull_id = stored.id
         body = "\n".join(

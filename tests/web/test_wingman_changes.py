@@ -24,7 +24,7 @@ from wingman_leads.setup_agent import submission
 
 KEY = "wk_test_0123456789abcdef0123456789abcdef"
 AUTH = {"Authorization": f"Bearer {KEY}"}
-BRANCH = re.compile(r"wingman/templates_refresh-\d{8}-\d{4}")
+BRANCH = re.compile(r"wingman/templates_refresh-\d{8}-\d{4}-\d+")
 
 
 def files_of(folder: Path) -> dict[str, bytes]:
@@ -261,3 +261,88 @@ def test_a_setup_run_opens_no_refresh_pr(tmp_path):
         assert "EventCo closes on a call." in world.client.get("/setup").text
     finally:
         world.engine.dispose()
+
+
+def _refresh_again(world, name):
+    world.client.app.state.deps.templates_source.templates.append(hello(name=name))
+    return world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+
+
+def test_a_change_after_its_pr_merged_opens_a_new_pr(setup):
+    """Codex P1: a PR merged before Wingman noticed must not take another commit (its branch
+    recreated, the change never merged): the next change finishes the merge and opens anew."""
+    world, github, live = setup
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    first = pulls(world)[0].branch
+    merge = github.merge(101)
+
+    r = _refresh_again(world, "goodbye")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["pull"]["number"] == 102
+    assert first not in github.refs  # not recreated
+    assert [p.state for p in pulls(world)] == ["merged", "open"]
+    assert world.holder.live_commit == merge
+    assert b"name: goodbye" in github.branch_files(github.pulls[102]["head"])["templates.yaml"]
+
+
+def test_a_merge_between_reading_and_writing_is_refused(setup):
+    world, github, _ = setup
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    branch = pulls(world)[0].branch
+    content, opened = world.holder.read_change_file("templates_refresh", "templates.yaml")
+    github.merge(101)
+
+    result = world.holder.write_change(
+        "templates_refresh", "templates.yaml", content + b"\n", opened, "t", "why"
+    )
+
+    assert not result.ok
+    assert branch not in github.refs and len(github.pulls) == 1
+
+
+def test_a_reviewers_commit_on_the_pr_is_kept(setup):
+    """Codex P1: a commit pushed to Wingman's PR on GitHub isn't overwritten by the next
+    change, whether it lands before the change reads the branch or while it writes."""
+    world, github, _ = setup
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    branch = pulls(world)[0].branch
+    files = github.branch_files(branch)
+    github.push("r" * 40, {**files, "faqs.yaml": files["faqs.yaml"] + b"\n# reviewed\n"}, branch)
+
+    assert _refresh_again(world, "goodbye").status_code == 200
+    after = github.branch_files(branch)
+    assert after["faqs.yaml"].endswith(b"# reviewed\n")
+    assert b"name: goodbye" in after["templates.yaml"]
+
+    # A push after the change read the branch: the write commits on top of it.
+    content, opened = world.holder.read_change_file("templates_refresh", "templates.yaml")
+    files = github.branch_files(branch)
+    github.push("s" * 40, {**files, "business.md": files["business.md"] + b"\nMore.\n"}, branch)
+    result = world.holder.write_change(
+        "templates_refresh", "templates.yaml", content + b"\n", opened, "t", "why"
+    )
+    assert result.ok, result.errors
+    assert github.branch_files(branch)["business.md"].endswith(b"More.\n")
+    assert github.parents[github.refs[branch]] == "s" * 40
+
+
+def test_a_push_racing_the_write_is_not_overwritten(setup):
+    world, github, _ = setup
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    branch = pulls(world)[0].branch
+    content, opened = world.holder.read_change_file("templates_refresh", "templates.yaml")
+    real = world.holder.drafts._writer.commit_files
+
+    def push_meanwhile(*args, **kwargs):
+        made = real(*args, **kwargs)
+        files = github.branch_files(branch)
+        github.push("t" * 40, {**files, "faqs.yaml": files["faqs.yaml"] + b"\n#x\n"}, branch)
+        return made
+
+    world.holder.drafts._writer.commit_files = push_meanwhile
+    result = world.holder.write_change(
+        "templates_refresh", "templates.yaml", content + b"\n", opened, "t", "why"
+    )
+    assert not result.ok
+    assert github.refs[branch] == "t" * 40
