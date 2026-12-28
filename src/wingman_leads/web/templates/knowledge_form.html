@@ -87,6 +87,11 @@
   {% if unavailable %}
   <p class="error">{{ unavailable }}, so it can't be shown as a form.
     <a href="/knowledge/edit?file={{ file }}">Edit it as text</a> instead.</p>
+  {% elif sent %}
+  <p id="offerings-sent">
+    The offerings are sent by your system (<code>PUT /api/offerings</code>), and those replace
+    <code>offerings.yaml</code>, so they are changed there, not here.
+  </p>
   {% elif from_api %}
   <p>
     The offerings come from <code>{{ from_api }}</code> (<code>offerings_url</code> in

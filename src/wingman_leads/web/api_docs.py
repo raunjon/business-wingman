@@ -34,8 +34,9 @@ AREAS: list[tuple[str, str, tuple[str, ...]]] = [
     ),
     (
         "Knowledge",
-        "The knowledge files: read, change, versions, reload and the template list.",
-        ("/api/knowledge",),
+        "The knowledge files: read, change, versions, reload and the template list; the "
+        "offerings your system sends.",
+        ("/api/knowledge", "/api/offerings"),
     ),
     (
         "Setup",

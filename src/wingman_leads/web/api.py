@@ -11,10 +11,12 @@ stage proposes are under `/api/leads/{ref}/brief` and `/api/leads/{ref}/template
 (web/lead_actions_api.py).
 
 The knowledge files are read and saved, and its versions restored, under `/api/knowledge`
-(web/knowledge_api.py), with the editor's checks. The setup agent's runs and proposals, and
-template drafts, are under `/api/setup` (web/setup_api.py); how Wingman behaves (modes, drafting,
-the reply wait) under `/api/settings` (web/settings_api.py); where replies to relay leads and
-events go, and their secrets, under `/api/integration` (web/integration_api.py, BW-129); the
+(web/knowledge_api.py), with the editor's checks; the business's own offerings are sent with
+`PUT /api/offerings` (web/offerings_api.py), replacing the folder's. The setup agent's runs
+and proposals, and template drafts, are under `/api/setup` (web/setup_api.py); how Wingman
+behaves (modes, drafting, the reply wait) under `/api/settings` (web/settings_api.py); where
+replies to relay leads and events go, and their secrets, under `/api/integration`
+(web/integration_api.py, BW-129); the
 Overview's numbers and outgoing event deliveries under `/api/metrics` and `/api/events`
 (web/metrics_api.py).
 What happened to a lead in that system (a payment, a cancellation, one of the path's own events)
@@ -1078,6 +1080,7 @@ def _routers() -> list[APIRouter]:
         _usage(),
         _lead_actions(),
         _knowledge(),
+        _offerings(),
         _setup(),
         _settings(),
         _integration(),
@@ -1118,6 +1121,13 @@ def _knowledge() -> APIRouter:
     from wingman_leads.web.knowledge_api import router as knowledge
 
     return knowledge
+
+
+def _offerings() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.offerings_api import router as offerings
+
+    return offerings
 
 
 def _setup() -> APIRouter:
@@ -1250,10 +1260,11 @@ _EVENT_TYPES = {
     "knowledge.changed": (
         "A new version of the knowledge went live: saved in the editor or through "
         "`PUT /api/knowledge/files/{name}`, reloaded, restored, or the folder changed while "
-        "Wingman was down, or the offerings at `offerings_url` changed. `data.version` (the "
+        "Wingman was down, the offerings at `offerings_url` changed, or your system sent "
+        "offerings (`PUT /api/offerings`) or forgot them (`DELETE`). `data.version` (the "
         "knowledge version id drafts record), `data.files` (the files that changed; empty when "
-        "only the fetched offerings did) and `data.how` (`save`, `reload`, `restore`, `start`, "
-        "`refresh` or `sync`). `lead` is null."
+        "only the offerings did) and `data.how` (`save`, `reload`, `restore`, `start`, "
+        "`refresh`, `sync` or `sent`). `lead` is null."
     ),
     "knowledge.synced": (
         "With `KNOWLEDGE_REPO` set, the knowledge was synced from a new commit on the repo's "

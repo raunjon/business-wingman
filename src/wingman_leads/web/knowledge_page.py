@@ -140,6 +140,8 @@ def _render_editor(
             "changed": failed is not None and failed.errors == [CHANGED_SINCE_OPENED],
             # Offerings fetched from an API aren't a file here: they change at the API.
             "from_api": api_url if file == OFFERINGS_FILE and api_url else None,
+            # Nor are offerings the business's own system sends (BW-130).
+            "sent": file == OFFERINGS_FILE and holder.offerings_sent is not None,
         },
         status_code=status_code,
     )
@@ -269,6 +271,7 @@ def _render_form(
             "changed": failed is not None and failed.errors == [CHANGED_SINCE_OPENED],
             "unavailable": unavailable,
             "from_api": api_url if spec.file == OFFERINGS_FILE and api_url else None,
+            "sent": spec.file == OFFERINGS_FILE and holder.offerings_sent is not None,
         },
         status_code=status_code,
     )
@@ -439,6 +442,7 @@ def _render_knowledge(
             "path_steps": _path_steps(k),
             "path_notices": path_notices(k),
             "ad_offerings": {o.id: o.name for o in k.offerings},
+            "sent_offerings": request.app.state.deps.holder.offerings_sent,
             "signals_file": SIGNALS_FILE in live_files,
             "rules_file": RULES_FILE in live_files,
             "repo": request.app.state.deps.holder.repo_status,

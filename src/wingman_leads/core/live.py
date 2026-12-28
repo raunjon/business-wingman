@@ -28,6 +28,7 @@ from wingman_leads.db.models import (
     LeadOutcome,
     LeadStage,
     Message,
+    SentOfferings,
     SetupProposal,
     TemplateDraft,
     TemplateSend,
@@ -76,6 +77,9 @@ class Cursor:
     knowledge_pull: int = 0
     # When your system last set where replies and events go (BW-129), the same way.
     integration: int = 0
+    # When offerings were last sent over the API (BW-130), the same way; 0 with none kept. A
+    # list sent or forgotten redraws the Settings and Knowledge pages.
+    sent_offerings: int = 0
 
     def encode(self) -> str:
         return ".".join(str(part) for part in astuple(self))
@@ -116,6 +120,7 @@ def cursor(session: Session) -> Cursor:
             type_coerce(
                 select(func.max(IntegrationSetting.updated_at)).scalar_subquery(), UTCDateTime
             ),
+            type_coerce(select(func.max(SentOfferings.sent_at)).scalar_subquery(), UTCDateTime),
         )
     ).one()
     (
@@ -133,6 +138,7 @@ def cursor(session: Session) -> Cursor:
         knowledge_draft,
         knowledge_pull,
         integration,
+        sent_offerings,
     ) = row
     return Cursor(
         *(int(n or 0) for n in numbers),
@@ -146,6 +152,7 @@ def cursor(session: Session) -> Cursor:
         _micros(knowledge_draft),
         _micros(knowledge_pull),
         _micros(integration),
+        _micros(sent_offerings),
     )
 
 

@@ -290,6 +290,9 @@ def _render(
             "max_wait": MAX_SECONDS,
             "wait_saved": request.query_params.get("saved") == "wait",
             "offerings": deps.holder.offerings_status,
+            # Offerings the business's own system sent (BW-130), replacing the folder's.
+            "sent_offerings": deps.holder.offerings_sent,
+            "sent_problems": deps.holder.sent_problems,
             "refresh_seconds": deps.settings.offerings_refresh_seconds,
             "whatsapp": whatsapp,
             "events": events,
