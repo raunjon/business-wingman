@@ -49,6 +49,10 @@ Key = tuple[str, str]  # (name, language)
 _DECIDING = threading.Lock()
 
 
+TEMPLATES_KIND = "setup_templates"
+PATH_KIND = "setup_path"
+
+
 @dataclass(frozen=True)
 class Change:
     id: str  # "template:<name>:<language>", or "path"
@@ -76,6 +80,10 @@ class Outcome:
     errors: list[str] = field(default_factory=list)
     # The change the errors are about, when they are about one.
     change: str | None = None
+    # In repo mode, the pull requests an approval opened or updated (BW-116).
+    pulls: list = field(default_factory=list)
+    # "github" when GitHub refused or didn't answer (repo mode).
+    code: str | None = None
 
 
 def template_id(key: Key) -> str:
@@ -214,30 +222,59 @@ def _approve(
         return refused
     wanted = [c for c in changes(row) if c.id in ids and c.state == OPEN]
     templates = [c for c in wanted if c.is_template]
+    pulls = []
     if templates:
-        content, version = holder.read_file(TEMPLATES_FILE)
-        opened = expected(row)[TEMPLATES_FILE]
-        if version != opened:
+        version = holder.read_file(TEMPLATES_FILE)[1]
+        if version != expected(row)[TEMPLATES_FILE]:
             return Outcome(ok=False, errors=[OUT_OF_DATE])
+        # In repo mode, an earlier approval's open PR is built on, not replaced (BW-116).
+        content, opened = holder.read_change_file(TEMPLATES_KIND, TEMPLATES_FILE)
         proposed = {(t.name, t.language): t for t in _templates(row.files[TEMPLATES_FILE]["after"])}
         try:
             current = load_templates(content) if content is not None else []
         except KnowledgeError as exc:
             return Outcome(ok=False, errors=exc.errors, change=_one(templates))
         new = to_yaml(_relabel(current, proposed, {c.key for c in templates}))
-        result = holder.save(TEMPLATES_FILE, new, opened)
+        result = holder.write_change(
+            TEMPLATES_KIND,
+            TEMPLATES_FILE,
+            new,
+            opened,
+            "template purposes and sources from the setup agent",
+            f"The owner approved the setup agent's proposal #{row.id} for "
+            + ", ".join(c.id for c in templates)
+            + ": each template's purpose and variable sources.",
+        )
         if not result.ok:
-            return Outcome(ok=False, errors=result.errors, change=_one(templates))
-        _record(session, row, templates, APPROVED, now, {TEMPLATES_FILE: new}, result.version)
+            return Outcome(ok=False, errors=result.errors, change=_one(templates), code=result.code)
+        # In repo mode nothing is live yet: the files on disk are still the expected ones.
+        written = {TEMPLATES_FILE: new} if result.pull is None else None
+        _record(session, row, templates, APPROVED, now, written, result.version)
+        pulls += [result.pull] if result.pull is not None else []
     path = next((c for c in wanted if not c.is_template), None)
     if path is not None:
         opened = expected(row)[PATH_FILE]
+        if holder.repo is not None:
+            if holder.read_file(PATH_FILE)[1] != opened:
+                return Outcome(ok=False, errors=[OUT_OF_DATE])
+            opened = holder.read_change_file(PATH_KIND, PATH_FILE)[1]
         new = row.files[PATH_FILE]["after"].encode("utf-8")
-        result = holder.save(PATH_FILE, new, opened)
+        result = holder.write_change(
+            PATH_KIND,
+            PATH_FILE,
+            new,
+            opened,
+            "conversion path from the setup agent",
+            f"The owner approved the setup agent's proposal #{row.id} for the conversion "
+            "path (path.yaml).",
+            after=TEMPLATES_KIND,
+        )
         if not result.ok:
-            return Outcome(ok=False, errors=result.errors, change=PATH)
-        _record(session, row, [path], APPROVED, now, {PATH_FILE: new}, result.version)
-    return Outcome(ok=True)
+            return Outcome(ok=False, errors=result.errors, change=PATH, code=result.code)
+        written = {PATH_FILE: new} if result.pull is None else None
+        _record(session, row, [path], APPROVED, now, written, result.version)
+        pulls += [result.pull] if result.pull is not None else []
+    return Outcome(ok=True, pulls=pulls)
 
 
 def reject(

@@ -1,0 +1,263 @@
+"""Wingman's own knowledge changes in repo mode (BW-116): a templates refresh, a setup approval and
+Meta's decision on a submitted template each open their own pull request, apart from the owner's
+draft, and go live only when it is merged."""
+
+import re
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+from github_fake import REPO, TOKEN, GitHub
+from setup_world import PROPOSAL, response, save_proposal, tool_use, unlabelled_folder
+from sqlalchemy import select
+from test_setup_page import StubClient
+from test_templates_page import FakeSource, hello
+from world import EVENTCO, World
+
+from wingman_leads.db.models import Event, KnowledgeDraft, KnowledgePull
+from wingman_leads.knowledge.github import GitHubClient
+from wingman_leads.knowledge.holder import KnowledgeHolder, KnowledgeRepo
+from wingman_leads.knowledge.loader import FILES
+from wingman_leads.setup_agent import submission
+
+KEY = "wk_test_0123456789abcdef0123456789abcdef"
+AUTH = {"Authorization": f"Bearer {KEY}"}
+BRANCH = re.compile(r"wingman/templates_refresh-\d{8}-\d{4}")
+
+
+def files_of(folder: Path) -> dict[str, bytes]:
+    return {n: (folder / n).read_bytes() for n in FILES if (folder / n).exists()}
+
+
+def make(tmp_path: Path, source_folder: Path, *, source=None, **kwargs):
+    github = GitHub(files_of(source_folder))
+    live = tmp_path / "live"
+    shutil.copytree(source_folder, live)
+    client = GitHubClient(REPO, TOKEN, client=httpx.Client(transport=httpx.MockTransport(github)))
+    holder = KnowledgeHolder(live, repo=KnowledgeRepo(client))
+    w = World(
+        tmp_path,
+        holder=holder,
+        api_key=KEY,
+        events=True,
+        templates_source=source or FakeSource(),
+        **kwargs,
+    )
+    w.login()
+    return w, github, live
+
+
+@pytest.fixture
+def setup(tmp_path):
+    w, github, live = make(tmp_path, EVENTCO, source=FakeSource(hello()))
+    yield w, github, live
+    w.engine.dispose()
+
+
+def pulls(world) -> list[KnowledgePull]:
+    with world.factory() as s:
+        return list(s.scalars(select(KnowledgePull).order_by(KnowledgePull.id)))
+
+
+def published(world) -> list[dict]:
+    with world.factory() as s:
+        return [
+            e.payload["data"]
+            for e in s.scalars(select(Event).order_by(Event.id))
+            if e.type == "knowledge.published"
+        ]
+
+
+def test_a_refresh_opens_its_own_pr_and_leaves_live_alone(setup):
+    world, github, live = setup
+    version, on_disk = world.holder.current.version, (live / "templates.yaml").read_bytes()
+
+    r = world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["version"] == version and body["pull"]["number"] == 101
+    [pull] = pulls(world)
+    assert pull.kind == "templates_refresh" and BRANCH.fullmatch(pull.branch)
+    pr = github.pulls[101]
+    assert (pr["head"], pr["base"]) == (pull.branch, "master")
+    assert "templates.yaml" in pr["body"] and "WhatsApp" in pr["body"]
+    # Only templates.yaml changed on the branch.
+    branch_files = github.branch_files(pull.branch)
+    changed = [n for n in FILES if branch_files.get(n) != github.branch_files("master").get(n)]
+    assert changed == ["templates.yaml"] and b"name: hello" in branch_files["templates.yaml"]
+    assert world.holder.current.version == version
+    assert (live / "templates.yaml").read_bytes() == on_disk
+    with world.factory() as s:
+        assert s.scalars(select(KnowledgeDraft)).first() is None  # apart from the draft
+
+
+def test_the_page_says_which_pr_it_opened_and_lists_it(setup):
+    world, github, _ = setup
+    page = world.client.post("/knowledge/templates/refresh")
+    assert page.status_code == 200
+    assert 'id="refresh-pr"' in page.text and "PR #101" in page.text
+    knowledge = world.client.get("/knowledge").text
+    assert 'id="wingman-changes"' in knowledge and "templates refreshed from WhatsApp" in knowledge
+    assert 'href="https://github.com/acme/knowledge/pull/101"' in knowledge
+
+
+def test_a_second_refresh_adds_to_the_open_pr(setup):
+    world, github, _ = setup
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    [pull] = pulls(world)
+    first = github.refs[pull.branch]
+    world.client.app.state.deps.templates_source.templates.append(hello(name="goodbye"))
+
+    r = world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+
+    assert r.status_code == 200 and r.json()["pull"]["number"] == 101
+    assert len(github.pulls) == 1 and len(pulls(world)) == 1
+    head = github.refs[pull.branch]
+    assert head != first and github.parents[head] == first
+    assert b"name: goodbye" in github.branch_files(pull.branch)["templates.yaml"]
+    assert b"name: hello" in github.branch_files(pull.branch)["templates.yaml"]
+
+
+def test_a_change_that_fails_its_checks_opens_nothing(setup):
+    world, github, _ = setup
+    _, opened = world.holder.read_change_file("templates_refresh", "templates.yaml")
+    result = world.holder.write_change(
+        "templates_refresh", "templates.yaml", b"- name: [broken", opened, "t", "why"
+    )
+    assert not result.ok and result.errors
+    assert pulls(world) == [] and github.pulls == {}
+    assert [w for w in github.writes if w[1] != "/git/blobs"] == []
+
+
+def test_a_merge_goes_live_by_the_sync_and_rebases_the_draft(setup):
+    world, github, live = setup
+    text = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
+    world.client.put(
+        "/api/knowledge/files/faqs.yaml",
+        headers=AUTH,
+        json={
+            "text": text["text"].replace("limited street parking", "Paid parking", 1),
+            "revision": text["revision"],
+        },
+    )
+    world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    merge = github.merge(101)
+
+    world.holder.sync()
+    world.holder.drafts.follow()
+
+    assert world.holder.live_commit == merge
+    assert b"name: hello" in (live / "templates.yaml").read_bytes()
+    with world.factory() as s:
+        row = s.scalars(select(KnowledgeDraft)).first()
+    assert row is not None and row.base_commit == merge and row.changed == ["faqs.yaml"]
+    assert [p.state for p in pulls(world)] == ["merged"]
+    [event] = published(world)
+    assert event["kind"] == "templates_refresh" and event["commit"] == merge
+
+
+def test_a_github_failure_leaves_no_record_pointing_at_nothing(setup):
+    world, github, _ = setup
+    github.fail_writes = 403
+    r = world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "github_failed"
+    assert pulls(world) == []
+
+    github.fail_writes = None
+    github.timeout_writes = True
+    r = world.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+    assert r.status_code == 502
+    assert [p.state for p in pulls(world)] == ["opening"]
+    github.timeout_writes = False
+    world.holder.drafts.follow()  # GitHub never saw it: the reservation goes
+    assert pulls(world) == []
+    assert world.client.post("/api/knowledge/templates/refresh", headers=AUTH).status_code == 200
+    assert [p.state for p in pulls(world)] == ["open"]
+
+
+def test_a_timeout_on_create_is_found_by_branch(setup):
+    world, github, _ = setup
+    github.timeout_after_pull = True
+    assert world.client.post("/api/knowledge/templates/refresh", headers=AUTH).status_code == 502
+    world.holder.drafts.follow()
+    assert [(p.state, p.number) for p in pulls(world)] == [("open", 101)]
+    assert len(github.pulls) == 1
+
+
+def test_a_setup_approval_opens_a_pr_per_kind(tmp_path):
+    folder = unlabelled_folder(tmp_path / "src")
+    world, github, live = make(tmp_path, folder)
+    try:
+        pid = save_proposal(world, live)
+        version = world.holder.current.version
+
+        r = world.client.post(f"/api/setup/proposals/{pid}/approve-all", headers=AUTH)
+
+        assert r.status_code == 200, r.text
+        kinds = sorted(p["number"] for p in r.json()["pulls"])
+        assert kinds == [101, 102]
+        assert sorted(p.kind for p in pulls(world)) == ["setup_path", "setup_templates"]
+        by_kind = {p.kind: p for p in pulls(world)}
+        assert "path.yaml" in github.branch_files(by_kind["setup_path"].branch)
+        templates = github.branch_files(by_kind["setup_templates"].branch)["templates.yaml"]
+        assert templates != github.branch_files("master")["templates.yaml"]
+        assert "path.yaml" not in github.branch_files(by_kind["setup_templates"].branch)
+        assert world.holder.current.version == version and not (live / "path.yaml").exists()
+        page = world.client.get("/setup").text
+        assert 'id="setup-pulls"' in page and "PR #101" in page
+    finally:
+        world.engine.dispose()
+
+
+def test_meta_s_decision_opens_a_template_submission_pr(setup):
+    world, github, live = setup
+    before = (live / "templates.yaml").read_bytes()
+    update = submission.TemplateUpdate(
+        meta_id=None, name="event_welcome", language="en", status="paused"
+    )
+    with world.factory() as session:
+        submission.apply(session, world.holder, update, datetime(2026, 12, 28, tzinfo=UTC))
+
+    [pull] = pulls(world)
+    assert pull.kind == "template_submission" and pull.state == "open"
+    assert b"status: paused" in github.branch_files(pull.branch)["templates.yaml"]
+    assert (live / "templates.yaml").read_bytes() == before
+
+
+def test_without_a_repo_each_writer_saves_live(tmp_path):
+    folder = tmp_path / "knowledge"
+    shutil.copytree(EVENTCO, folder)
+    w = World(
+        tmp_path,
+        holder=KnowledgeHolder(folder),
+        api_key=KEY,
+        templates_source=FakeSource(hello()),
+    )
+    w.login()
+    try:
+        version = w.holder.current.version
+        r = w.client.post("/api/knowledge/templates/refresh", headers=AUTH)
+        assert r.status_code == 200 and r.json()["pull"] is None
+        assert r.json()["version"] != version
+        assert b"name: hello" in (folder / "templates.yaml").read_bytes()
+        assert "wingman-changes" not in w.client.get("/knowledge").text
+    finally:
+        w.engine.dispose()
+
+
+def test_a_setup_run_opens_no_refresh_pr(tmp_path):
+    """A run only proposes: in repo mode it reads templates.yaml as it is, as `wingman setup`
+    does, rather than opening a refresh pull request every time it runs."""
+    claude = StubClient(response(tool_use("record_proposal", PROPOSAL, "t1")))
+    source = FakeSource(hello())
+    world, github, _ = make(tmp_path, EVENTCO, source=source, claude=claude)
+    try:
+        assert world.client.post("/setup/run").status_code == 303
+        world.client.app.state.setup_runner.join(timeout=10)
+        assert pulls(world) == [] and github.pulls == {} and source.calls == 0
+        assert "EventCo closes on a call." in world.client.get("/setup").text
+    finally:
+        world.engine.dispose()

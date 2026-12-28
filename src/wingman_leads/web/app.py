@@ -183,6 +183,24 @@ def make_holder(settings: Settings) -> KnowledgeHolder:
     return KnowledgeHolder(settings.knowledge_dir, api, knowledge_repo(settings))
 
 
+def make_draft_store(
+    settings: Settings, holder: KnowledgeHolder, session_factory: sessionmaker[Session]
+) -> DraftStore:
+    """The owner's draft and Wingman's own pull requests, in repo mode (BW-113, BW-115, BW-116);
+    the app and the CLI build it the same way."""
+    return DraftStore(
+        holder,
+        session_factory,
+        holder.repo.reader,
+        branch=settings.knowledge_draft_branch,
+        folder=holder.repo.path,
+        author=Author(settings.knowledge_commit_name, settings.knowledge_commit_email),
+        base_branch=holder.repo.branch,
+        labels=[x.strip() for x in settings.knowledge_pr_labels.split(",")],
+        link=settings.public_base_url,
+    )
+
+
 def knowledge_repo(settings: Settings) -> KnowledgeRepo | None:
     """Where the knowledge comes from in repo mode (BW-111); None without KNOWLEDGE_REPO."""
     if not settings.knowledge_repo_configured:
@@ -251,21 +269,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     deps.holder.keep_versions(VersionLog(deps.session_factory))
     if deps.holder.repo is not None:
         # In repo mode the owner's edits go to a draft branch, not live (BW-113).
-        deps.holder.keep_drafts(
-            DraftStore(
-                deps.holder,
-                deps.session_factory,
-                deps.holder.repo.reader,
-                branch=deps.settings.knowledge_draft_branch,
-                folder=deps.holder.repo.path,
-                author=Author(
-                    deps.settings.knowledge_commit_name, deps.settings.knowledge_commit_email
-                ),
-                base_branch=deps.holder.repo.branch,
-                labels=[x.strip() for x in deps.settings.knowledge_pr_labels.split(",")],
-                link=deps.settings.public_base_url,
-            )
-        )
+        deps.holder.keep_drafts(make_draft_store(deps.settings, deps.holder, deps.session_factory))
 
     app = FastAPI(
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan

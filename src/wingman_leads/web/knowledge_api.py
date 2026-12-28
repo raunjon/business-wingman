@@ -228,6 +228,12 @@ class RefreshResult(Changed):
     skipped: list[str] = Field(description="On the account, but Wingman couldn't read them.")
     incomplete: bool = Field(description="WhatsApp's list stopped early; none marked missing.")
     summary: list[str] = Field(description="What it did, a line per kind of change.")
+    pull: PullOut | None = Field(
+        default=None,
+        description="With `KNOWLEDGE_REPO` set: the pull request the refresh opened (or, while "
+        "one is open, added a commit to). `version` is then the unchanged live version: the "
+        "refresh goes live when the PR is merged.",
+    )
 
 
 _REFUSED = {
@@ -628,9 +634,16 @@ def reload(request: Request) -> Changed:
             "templates with.",
         },
         422: _REFUSED[422],
-        502: {"model": ErrorBody, "description": "`fetch_failed`: WhatsApp didn't list them."},
+        502: {
+            "model": ErrorBody,
+            "description": "`fetch_failed`: WhatsApp didn't list them; `github_failed`: "
+            "(repo mode) GitHub refused or didn't answer.",
+        },
     },
     summary="Read the templates from WhatsApp into templates.yaml",
+    description="With a knowledge folder the merged file is saved and live at once. With "
+    "`KNOWLEDGE_REPO` set it opens its own pull request (kind `templates_refresh`), or adds a "
+    "commit to the one still open, and goes live when that is merged.",
 )
 def refresh_templates(request: Request) -> RefreshResult:
     deps = request.app.state.deps
@@ -640,6 +653,12 @@ def refresh_templates(request: Request) -> RefreshResult:
     if not outcome.ok:
         if any(e in FETCH_FAILURES.values() for e in outcome.errors):
             raise ApiError(502, "fetch_failed", " ".join(outcome.errors))
+        if outcome.code == "github":
+            raise ApiError(502, "github_failed", " ".join(outcome.errors))
+        if outcome.code == "pending":
+            raise ApiError(409, "pending", outcome.errors[0])
+        if outcome.errors == [CHANGED_SINCE_OPENED]:
+            raise ApiError(409, "changed_since", CHANGED_SINCE_OPENED)
         _invalid(outcome.errors)
     report = outcome.report
     return RefreshResult(
@@ -651,6 +670,7 @@ def refresh_templates(request: Request) -> RefreshResult:
         skipped=list(report.skipped),
         incomplete=report.incomplete,
         summary=report.summary(),
+        pull=_pull_out(outcome.pull),
     )
 
 

@@ -109,6 +109,9 @@ class ReloadResult:
     # Why it was refused, when that isn't the checks: "from_repo" (a save or restore while the
     # knowledge follows a repo) or "github" (GitHub couldn't be read).
     code: str | None = None
+    # In repo mode, the pull request a change by Wingman itself opened or updated (BW-116):
+    # a `drafts.PullView`. The live version is then unchanged until it is merged.
+    pull: object | None = None
 
 
 class RepoReader(Protocol):
@@ -353,6 +356,43 @@ class KnowledgeHolder:
                     "%s saved from the dashboard: version %s -> %s", name, before, result.version
                 )
             return result
+
+    def read_change_file(self, kind: str, name: str) -> tuple[bytes | None, str]:
+        """`name` as a change Wingman makes by itself (`kind`) should start from: the live file,
+        or in repo mode that kind's open pull request's version of it (BW-116)."""
+        if self._repo is not None and self._drafts is not None:
+            try:
+                return self._drafts.read_for_change(kind, name)
+            except GitHubError as exc:
+                # The write then compares against the branch itself and refuses a mismatch.
+                log.warning("%s not read from its pull request: %s", name, exc)
+        return self.read_file(name)
+
+    def write_change(
+        self,
+        kind: str,
+        name: str,
+        content: bytes,
+        opened: str,
+        title: str,
+        why: str,
+        after: str | None = None,
+    ) -> ReloadResult:
+        """A change Wingman makes by itself (a templates refresh, the setup agent, a template
+        submission). With a folder it is a save, live at once; in repo mode it opens (or
+        updates) that kind's own pull request and goes live when that is merged (BW-116)."""
+        if self._repo is None:
+            return self.save(name, content, opened)
+        if self._drafts is None:
+            return self._refused([from_repo_message(self._repo.name)], code="from_repo")
+        try:
+            outcome = self._drafts.propose(kind, name, content, opened, title, why, after)
+        except GitHubError as exc:
+            return self._refused([str(exc)], code="github")
+        if not outcome.ok:
+            errors = outcome.errors
+            return self._refused(errors, code=outcome.code if outcome.code != "changed" else None)
+        return ReloadResult(ok=True, version=self._current.version, pull=outcome.pull)
 
     def _refused(self, errors: list[str], code: str | None = None) -> ReloadResult:
         return ReloadResult(ok=False, version=self._current.version, errors=errors, code=code)

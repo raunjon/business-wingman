@@ -375,6 +375,195 @@ class DraftStore:
         if pr.state == "merged":
             self._merged(pull_id, pr)
 
+    # -- Wingman's own changes (BW-116) ---------------------------------------------------------
+
+    def read_for_change(self, kind: str, name: str) -> tuple[bytes | None, str]:
+        """`name` as a change of `kind` should start from: as it is on that kind's open PR
+        branch (so a second run keeps what the first changed), else the live file."""
+        with self._sessions() as session:
+            pull = _open_kind(session, kind)
+            head = pull.head_commit if pull is not None and pull.state == "open" else None
+        if head is not None:
+            content = self._writer.files_at(head, self._folder, [name]).get(name)
+        else:
+            _, live = self._holder.live_snapshot()
+            content = live.get(name)
+        return content, file_version(content)
+
+    def propose(
+        self,
+        kind: str,
+        name: str,
+        content: bytes,
+        opened: str,
+        title: str,
+        why: str,
+        after: str | None = None,
+    ) -> PublishResult:
+        """A change Wingman makes by itself (`kind`, e.g. "templates_refresh"), as its own pull
+        request apart from the owner's draft: checked on the live files first (a failing check
+        opens nothing), then committed on a branch `wingman/<kind>-<yyyymmdd-hhmm>` from the
+        base and opened as a PR. While that kind's PR is open, a run commits on its branch
+        instead (the PR updates). `opened` is the `file_version` the caller started from, as
+        `read_for_change` gave it: a stale one is refused. The PR row is reserved before
+        GitHub is asked, as for publishing.
+
+        `after`: a kind this change needs (the setup agent's path needs its template sources).
+        While that kind's PR is open, a new branch starts from its head and the checks see its
+        files, so this PR carries both and merging it alone never breaks the live knowledge."""
+        from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
+
+        if name not in FILES:
+            return PublishResult(ok=False, errors=[f"{name!r} is not one of the knowledge files"])
+        with self._lock:
+            base, live = self._holder.live_snapshot()
+            if base is None:
+                return PublishResult(ok=False, errors=[NOT_SYNCED], code="github")
+            with self._sessions() as session:
+                pull = _open_kind(session, kind)
+                if pull is not None and pull.state == "opening":
+                    return PublishResult(
+                        ok=False, pull=_pull_view(pull), errors=[PUBLISH_PENDING], code="pending"
+                    )
+                existing = _pull_view(pull) if pull is not None else None
+                needed = _open_kind(session, after) if after is not None else None
+                needed = _pull_view(needed) if needed and needed.state == "open" else None
+            overlay, start_from, built_on = dict(live), base, None
+            try:
+                if existing is None and needed is not None:
+                    overlay = {
+                        **{n: c for n, c in live.items() if n not in FILES},
+                        **self._writer.files_at(needed.head_commit, self._folder, FILES),
+                    }
+                    start_from, built_on = needed.head_commit, needed
+                elif existing is not None:
+                    # Its branch has what it was built on; check against it.
+                    overlay = {
+                        **{n: c for n, c in live.items() if n not in FILES},
+                        **self._writer.files_at(existing.head_commit, self._folder, FILES),
+                    }
+                if existing is not None:
+                    # Only this file can move on the branch; the rest stays as committed.
+                    current = self._writer.files_at(existing.head_commit, self._folder, [name])
+                    start = current.get(name)
+                else:
+                    start = live.get(name)
+            except GitHubError as exc:
+                return PublishResult(ok=False, errors=[str(exc)], code="github")
+            if file_version(start) != opened:
+                return PublishResult(ok=False, errors=[CHANGED_SINCE_OPENED], code="changed")
+            if start == content:
+                return PublishResult(ok=True, pull=existing)
+            try:
+                self._holder.check_set({**overlay, name: content})
+            except KnowledgeError as exc:
+                return PublishResult(ok=False, errors=exc.errors)
+            message = f"Knowledge: {title}"
+            if existing is not None:
+                return self._update_change(existing, name, content, message)
+            if built_on is not None:
+                why += (
+                    f"\n\nBuilt on PR #{built_on.number} ({built_on.title}), which it needs: "
+                    "merging this one brings both."
+                )
+            return self._open_change(kind, start_from, name, content, title, why, message)
+
+    def _update_change(
+        self, pull: PullView, name: str, content: bytes, message: str
+    ) -> PublishResult:
+        try:
+            head = self._writer.commit_files(
+                pull.head_commit, self._folder, {name: content}, message, self._author
+            )
+            self._writer.set_branch(pull.branch, head)
+        except GitHubUnreachable as exc:
+            log.warning("knowledge change not committed: %s", exc)
+            return PublishResult(ok=False, errors=[UNKNOWN_OUTCOME, str(exc)], code="github")
+        except GitHubError as exc:
+            log.warning("knowledge change not committed: %s", exc)
+            return PublishResult(ok=False, errors=[str(exc)], code="github")
+        with self._sessions() as session:
+            stored = session.get(KnowledgePull, pull.id)
+            stored.head_commit = head
+            stored.updated_at = utcnow()
+            session.commit()
+            view = _pull_view(stored)
+        log.info("knowledge change %s: PR #%s updated (%s)", pull.kind, pull.number, head[:7])
+        return PublishResult(ok=True, pull=view)
+
+    def _open_change(
+        self, kind: str, base: str, name: str, content: bytes, title: str, why: str, message: str
+    ) -> PublishResult:
+        now = utcnow()
+        branch = f"wingman/{kind}-{now:%Y%m%d-%H%M}"
+        with self._sessions() as session:
+            stored = KnowledgePull(
+                kind=kind,
+                branch=branch,
+                title=title[:200],
+                state="opening",
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(stored)
+            session.commit()
+            pull_id = stored.id
+        body = "\n".join(
+            [
+                why,
+                "",
+                f"Changed: `{name}`",
+                "Checks: passed",
+                *([f"Wingman: {self._link.rstrip('/')}/knowledge"] if self._link else []),
+            ]
+        )
+        try:
+            head = self._writer.commit_files(
+                base, self._folder, {name: content}, message, self._author
+            )
+            self._writer.set_branch(branch, head)
+            with self._sessions() as session:
+                session.get(KnowledgePull, pull_id).head_commit = head
+                session.commit()
+            opened = self._writer.create_pull(branch, self._base_branch, title[:200], body)
+        except GitHubUnreachable as exc:
+            # Kept as `opening`: follow() looks the PR up by branch, or frees the row.
+            log.warning("knowledge change %s: %s", kind, exc)
+            return PublishResult(ok=False, errors=[PUBLISH_UNKNOWN], code="github")
+        except GitHubError as exc:
+            log.warning("knowledge change %s not opened: %s", kind, exc)
+            with self._sessions() as session:
+                stale = session.get(KnowledgePull, pull_id)
+                if stale is not None:
+                    session.delete(stale)
+                    session.commit()
+            return PublishResult(ok=False, errors=[str(exc)], code="github")
+        with self._sessions() as session:
+            stored = session.get(KnowledgePull, pull_id)
+            _record_pull(stored, opened)
+            session.commit()
+            view = _pull_view(stored)
+        try:
+            self._writer.add_labels(opened.number, self._labels)
+        except GitHubError as exc:
+            log.warning("knowledge PR #%d not labelled: %s", opened.number, exc)
+        log.info("knowledge change %s opened as PR #%d", kind, opened.number)
+        return PublishResult(ok=True, pull=view, created=True)
+
+    def changes(self) -> list[PullView]:
+        """Wingman's own PRs (not the draft's) that are open or opening, then the newest
+        others, for the Knowledge page's list."""
+        with self._sessions() as session:
+            rows = session.scalars(
+                select(KnowledgePull)
+                .where(KnowledgePull.kind != "draft")
+                .order_by(KnowledgePull.id.desc())
+                .limit(20)
+            ).all()
+            views = [_pull_view(r) for r in rows]
+        live = [v for v in views if v.state in ("opening", "open")]
+        return live + [v for v in views if v.state not in ("opening", "open")][:5]
+
     def follow(self) -> None:
         """Check every open (or opening) pull request on GitHub: record its number once found,
         and what became of it. Called after each sync (and soon after GitHub's webhook says a PR
@@ -726,6 +915,15 @@ class DraftStore:
 
     def _refused(self, errors: list[str], code: str | None = None) -> DraftResult:
         return DraftResult(ok=False, version=self._holder.current.version, errors=errors, code=code)
+
+
+def _open_kind(session: Session, kind: str) -> KnowledgePull | None:
+    return session.scalars(
+        select(KnowledgePull)
+        .where(KnowledgePull.kind == kind, KnowledgePull.state.in_(("opening", "open")))
+        .order_by(KnowledgePull.id.desc())
+        .limit(1)
+    ).first()
 
 
 def _open_pull(session: Session, branch: str) -> KnowledgePull | None:
