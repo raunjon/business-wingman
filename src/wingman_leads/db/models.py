@@ -673,6 +673,9 @@ class TemplateDraft(Base):
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # The knowledge version that added it to templates.yaml once approved.
     added_version: Mapped[str | None] = mapped_column(String(64))
+    # In repo mode, the knowledge pull request (`knowledge_pulls.id`) the approved submission
+    # was written into (BW-116): it is in templates.yaml once that merges. A plain column.
+    added_pull_id: Mapped[int | None] = mapped_column()
     # The Meta status and category last sent as `template.status_changed` ("status|category"),
     # so a decision committed before its event was written is still sent on Meta's retry.
     announced: Mapped[str | None] = mapped_column(String(64))

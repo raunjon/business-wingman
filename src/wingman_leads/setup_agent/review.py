@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.db.models import SetupProposal
 from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE
+from wingman_leads.knowledge.github import GitHubConflict, GitHubError
 from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.loader import file_version, load_templates
 from wingman_leads.knowledge.models import ConversionPath, KnowledgeError, Template
@@ -47,6 +48,10 @@ Key = tuple[str, str]  # (name, language)
 # would otherwise each replace the decisions JSON with their own stale copy. Wingman is one process
 # (decision 77), so a lock is enough.
 _DECIDING = threading.Lock()
+
+
+TEMPLATES_KIND = "setup_templates"
+PATH_KIND = "setup_path"
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,10 @@ class Outcome:
     errors: list[str] = field(default_factory=list)
     # The change the errors are about, when they are about one.
     change: str | None = None
+    # In repo mode, the pull requests an approval opened or updated (BW-116).
+    pulls: list = field(default_factory=list)
+    # "github" when GitHub refused or didn't answer (repo mode).
+    code: str | None = None
 
 
 def template_id(key: Key) -> str:
@@ -192,7 +201,18 @@ def expected(row: SetupProposal) -> dict[str, str]:
 
 
 def out_of_date(row: SetupProposal, holder: KnowledgeHolder) -> bool:
-    return any(holder.read_file(name)[1] != version for name, version in expected(row).items())
+    return any(holder.read_file(name)[1] not in _accepted(row, name) for name in expected(row))
+
+
+def _accepted(row: SetupProposal, name: str) -> set[str]:
+    """The versions of `name` the proposal still fits: the one it expects, and in repo mode
+    each one it put in a pull request (BW-116), which is what goes live when that merges."""
+    pending = {
+        d["pending"][name]
+        for d in (row.decisions or {}).values()
+        if name in (d.get("pending") or {})
+    }
+    return {expected(row)[name], *pending}
 
 
 def approve(
@@ -214,10 +234,19 @@ def _approve(
         return refused
     wanted = [c for c in changes(row) if c.id in ids and c.state == OPEN]
     templates = [c for c in wanted if c.is_template]
+    pulls = []
     if templates:
-        content, version = holder.read_file(TEMPLATES_FILE)
-        opened = expected(row)[TEMPLATES_FILE]
-        if version != opened:
+        version = holder.read_file(TEMPLATES_FILE)[1]
+        if version not in _accepted(row, TEMPLATES_FILE):
+            return Outcome(ok=False, errors=[OUT_OF_DATE])
+        # In repo mode, an earlier approval's open PR is built on, not replaced (BW-116).
+        try:
+            content, opened = holder.read_change_file(TEMPLATES_KIND, TEMPLATES_FILE)
+        except GitHubError as exc:
+            code = "conflict" if isinstance(exc, GitHubConflict) else "github"
+            return Outcome(ok=False, errors=[str(exc)], change=_one(templates), code=code)
+        if out_of_date(row, holder):
+            # The read finished a merged PR and synced it: the proposal is judged again.
             return Outcome(ok=False, errors=[OUT_OF_DATE])
         proposed = {(t.name, t.language): t for t in _templates(row.files[TEMPLATES_FILE]["after"])}
         try:
@@ -225,19 +254,58 @@ def _approve(
         except KnowledgeError as exc:
             return Outcome(ok=False, errors=exc.errors, change=_one(templates))
         new = to_yaml(_relabel(current, proposed, {c.key for c in templates}))
-        result = holder.save(TEMPLATES_FILE, new, opened)
+        result = holder.write_change(
+            TEMPLATES_KIND,
+            TEMPLATES_FILE,
+            new,
+            opened,
+            "template purposes and sources from the setup agent",
+            f"The owner approved the setup agent's proposal #{row.id} for "
+            + ", ".join(c.id for c in templates)
+            + ": each template's purpose and variable sources.",
+        )
         if not result.ok:
-            return Outcome(ok=False, errors=result.errors, change=_one(templates))
-        _record(session, row, templates, APPROVED, now, {TEMPLATES_FILE: new}, result.version)
+            return Outcome(ok=False, errors=result.errors, change=_one(templates), code=result.code)
+        # In repo mode nothing is live yet: the files on disk are still the expected ones.
+        written = {TEMPLATES_FILE: new} if result.pull is None else None
+        pending = {TEMPLATES_FILE: new} if result.pull is not None else None
+        _record(session, row, templates, APPROVED, now, written, result.version, pending)
+        pulls += [result.pull] if result.pull is not None else []
     path = next((c for c in wanted if not c.is_template), None)
     if path is not None:
         opened = expected(row)[PATH_FILE]
+        if holder.repo is not None:
+            if holder.read_file(PATH_FILE)[1] not in _accepted(row, PATH_FILE):
+                return Outcome(ok=False, errors=[OUT_OF_DATE])
+            try:
+                opened = holder.read_change_file(PATH_KIND, PATH_FILE, after=TEMPLATES_KIND)[1]
+            except GitHubError as exc:
+                code = "conflict" if isinstance(exc, GitHubConflict) else "github"
+                return Outcome(ok=False, errors=[str(exc)], change=PATH, code=code)
+            # The read may have finished a merged PR and synced it: judge the proposal again
+            # on what is live now, or its whole path.yaml would undo what that merge brought.
+            # An open path PR's path.yaml must be one this proposal put there (or the live one
+            # it was made on): the proposal writes the whole file, so any other would be lost.
+            if out_of_date(row, holder) or opened not in _accepted(row, PATH_FILE):
+                return Outcome(ok=False, errors=[OUT_OF_DATE])
         new = row.files[PATH_FILE]["after"].encode("utf-8")
-        result = holder.save(PATH_FILE, new, opened)
+        result = holder.write_change(
+            PATH_KIND,
+            PATH_FILE,
+            new,
+            opened,
+            "conversion path from the setup agent",
+            f"The owner approved the setup agent's proposal #{row.id} for the conversion "
+            "path (path.yaml).",
+            after=TEMPLATES_KIND,
+        )
         if not result.ok:
-            return Outcome(ok=False, errors=result.errors, change=PATH)
-        _record(session, row, [path], APPROVED, now, {PATH_FILE: new}, result.version)
-    return Outcome(ok=True)
+            return Outcome(ok=False, errors=result.errors, change=PATH, code=result.code)
+        written = {PATH_FILE: new} if result.pull is None else None
+        pending = {PATH_FILE: new} if result.pull is not None else None
+        _record(session, row, [path], APPROVED, now, written, result.version, pending)
+        pulls += [result.pull] if result.pull is not None else []
+    return Outcome(ok=True, pulls=pulls)
 
 
 def reject(
@@ -278,12 +346,16 @@ def _record(
     now: datetime,
     written: dict[str, bytes] | None = None,
     version: str | None = None,
+    pending: dict[str, bytes] | None = None,
 ) -> None:
-    """Keep the decisions (and, for an approval, the files it wrote) on the proposal. New dicts,
-    so the JSON columns are seen as changed."""
+    """Keep the decisions (and, for an approval, the files it wrote, or in repo mode the
+    files it put in a pull request) on the proposal. New dicts, so the JSON columns are seen
+    as changed."""
     decisions = dict(row.decisions or {})
     for c in decided:
         decisions[c.id] = {"state": state, "at": now.isoformat(), "version": version}
+        if pending:
+            decisions[c.id]["pending"] = {n: file_version(b) for n, b in pending.items()}
     row.decisions = decisions
     if written:
         row.seen = {**expected(row), **{n: file_version(b) for n, b in written.items()}}

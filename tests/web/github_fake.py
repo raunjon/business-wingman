@@ -19,6 +19,8 @@ class GitHub:
     def __init__(self, files: dict[str, bytes]):
         self.commits: dict[str, dict[str, bytes]] = {}
         self.parents: dict[str, str | None] = {}
+        # A merge commit's second parent (Wingman catching its PR branch up with the base).
+        self.second_parents: dict[str, str] = {}
         self.refs: dict[str, str] = {}
         self.blobs: dict[str, bytes] = {}
         self.trees: dict[str, tuple[str, list[dict]]] = {}
@@ -44,7 +46,7 @@ class GitHub:
         self.commits[sha] = dict(files)
         self.refs[branch] = sha
 
-    def merge(self, number: int, *, delete_branch: bool = True) -> str:
+    def merge(self, number: int, *, delete_branch: bool = False) -> str:
         """Merge PR `number` as GitHub's merge button would: a new commit on the base with the
         head branch's files."""
         pull = self.pulls[number]
@@ -134,11 +136,46 @@ class GitHub:
             return self._write(request, path)
         return self._read(path)
 
+    def _merge_into(self, branch: str, commit: str) -> httpx.Response:
+        """GitHub's merges API: a three-way merge of `commit` into `branch`, file by file and
+        line by line (git merge-file), as a merge commit; 409 on a conflict."""
+        ours = self.refs.get(branch)
+        if ours is None:
+            return httpx.Response(404)
+        if commit in self._ancestors(ours):
+            return httpx.Response(204)
+        of_ours = set(self._ancestors(ours))
+        parted = next(c for c in self._ancestors(commit) if c in of_ours)
+        was, mine, theirs = self.commits[parted], self.commits[ours], self.commits[commit]
+        files = {}
+        for name in sorted({*was, *mine, *theirs}):
+            a, o, t = was.get(name), mine.get(name), theirs.get(name)
+            if o == a:
+                pick = t
+            elif t in (a, o):
+                pick = o
+            else:
+                pick = _merge_file(a or b"", o or b"", t or b"")
+                if pick is None:
+                    return httpx.Response(409, json={"message": "Merge conflict"})
+            if pick is not None:
+                files[name] = pick
+        sha = f"g{next(self._ids):039d}"
+        self.commits[sha] = files
+        self.parents[sha] = ours
+        self.second_parents[sha] = commit
+        self.refs[branch] = sha
+        return httpx.Response(201, json={"sha": sha})
+
     def _ancestors(self, sha: str | None) -> list[str]:
-        out = []
-        while sha is not None:
+        """`sha` and every commit it descends from, nearest first (both parents of a merge)."""
+        out, queue = [], [sha] if sha is not None else []
+        while queue:
+            sha = queue.pop(0)
+            if sha in out:
+                continue
             out.append(sha)
-            sha = self.parents.get(sha)
+            queue += [p for p in (self.parents.get(sha), self.second_parents.get(sha)) if p]
         return out
 
     def _read(self, path: str) -> httpx.Response:
@@ -189,7 +226,7 @@ class GitHub:
             return httpx.Response(201, json={"sha": tree})
         if request.method == "POST" and path == "/git/commits":
             base, entries = self.trees[body["tree"]]
-            assert body["parents"] == [base], "a commit's tree is built on its parent"
+            assert body["parents"][0] == base, "a commit's tree is built on its first parent"
             files = dict(self.commits[base])
             for entry in entries:
                 assert entry["path"].startswith(FOLDER)
@@ -201,12 +238,18 @@ class GitHub:
             sha = f"{next(self._ids):040d}"
             self.commits[sha] = files
             self.parents[sha] = base
+            if len(body["parents"]) > 1:
+                self.second_parents[sha] = body["parents"][1]
             self.messages[sha] = (body["message"], body["author"])
             return httpx.Response(201, json={"sha": sha})
+        if request.method == "POST" and path == "/merges":
+            return self._merge_into(body["base"], body["head"])
         if request.method == "PATCH" and path.startswith("/git/refs/heads/"):
             branch = path.removeprefix("/git/refs/heads/")
             if branch not in self.refs:
                 return httpx.Response(422, json={"message": "Reference does not exist"})
+            if not body.get("force") and self.refs[branch] not in self._ancestors(body["sha"]):
+                return httpx.Response(422, json={"message": "Update is not a fast forward"})
             self.refs[branch] = body["sha"]
             return httpx.Response(200, json={"object": {"sha": body["sha"]}})
         if request.method == "POST" and path == "/git/refs":
@@ -221,3 +264,19 @@ class GitHub:
                 return httpx.Response(422, json={"message": "Reference does not exist"})
             return httpx.Response(204)
         return httpx.Response(404)
+
+
+def _merge_file(base: bytes, ours: bytes, theirs: bytes) -> bytes | None:
+    """git's own line-by-line three-way merge of one file; None on a conflict."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as folder:
+        paths = []
+        for label, content in (("ours", ours), ("base", base), ("theirs", theirs)):
+            path = Path(folder) / label
+            path.write_bytes(content)
+            paths.append(str(path))
+        done = subprocess.run(["git", "merge-file", "-p", *paths], capture_output=True)
+    return done.stdout if done.returncode == 0 else None

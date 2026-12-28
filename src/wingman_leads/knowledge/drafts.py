@@ -20,7 +20,7 @@ import difflib
 import logging
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from sqlalchemy import select
@@ -28,7 +28,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import KnowledgeDraft, KnowledgePull
-from wingman_leads.knowledge.github import Author, GitHubError, GitHubUnreachable, PullRequest
+from wingman_leads.knowledge.github import (
+    Author,
+    GitHubConflict,
+    GitHubError,
+    GitHubRejected,
+    GitHubUnreachable,
+    PullRequest,
+)
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE, file_version
 from wingman_leads.knowledge.models import KnowledgeError
 
@@ -54,6 +61,10 @@ PUBLISH_PENDING = (
 PR_MERGED = (
     "The draft's pull request was merged on GitHub just now, so nothing was saved: Wingman is "
     "making it live. Open the file again in a moment; your edit then starts a new draft."
+)
+CHANGE_UNKNOWN = (
+    "GitHub didn't answer in time, so it isn't known whether the change reached its pull "
+    "request. Run it again: Wingman reads the pull request first."
 )
 UNKNOWN_OUTCOME = (
     "GitHub didn't answer in time, so it isn't known whether the edit reached the draft branch. "
@@ -374,6 +385,294 @@ class DraftStore:
             return
         if pr.state == "merged":
             self._merged(pull_id, pr)
+
+    # -- Wingman's own changes (BW-116) ---------------------------------------------------------
+
+    def read_for_change(
+        self, kind: str, name: str, after: str | None = None
+    ) -> tuple[bytes | None, str]:
+        """`name` as a change of `kind` should start from: as it is on that kind's open PR
+        branch (so a second run keeps what the first changed), else the live file. A PR that
+        merged is finished first (it goes live, and the change starts a new PR). An open one is
+        first brought up to date on GitHub with what went live since it opened (or with the
+        newest head of the `after` PR it is built on), as GitHub's Update branch would, then
+        read at its head, with any commit a reviewer pushed."""
+        self.follow()
+        try:
+            return self._read_for_change(kind, name, after)
+        except GitHubConflict as exc:
+            raise GitHubConflict(_conflict_message(exc.args[0] if exc.args else "")) from None
+
+    def _read_for_change(self, kind: str, name: str, after: str | None) -> tuple[bytes | None, str]:
+        with self._lock:
+            base, live = self._holder.live_snapshot()
+            with self._sessions() as session:
+                pull = _open_kind(session, kind)
+                existing = _pull_view(pull) if pull is not None and pull.state == "open" else None
+            head = None
+            if existing is not None and base is not None:
+                head = self._caught_up(existing, base, after)
+            elif after is not None and base is not None:
+                # A new PR will start from the PR it is built on, brought up to date.
+                with self._sessions() as session:
+                    needed = _open_kind(session, after)
+                    needed = _pull_view(needed) if needed and needed.state == "open" else None
+                if needed is not None:
+                    head = self._caught_up(needed, base, None)
+            if head is not None:
+                content = self._writer.files_at(head, self._folder, [name]).get(name)
+            else:
+                content = live.get(name)
+        return content, file_version(content)
+
+    def _caught_up(self, pull: PullView, base: str, after: str | None) -> str | None:
+        """The head of `pull`'s branch once it has what went live (`base`), or the newest head
+        of the open `after` PR it is built on, which brings that too: merged on GitHub (its
+        merges API, a real git merge of the whole repository) when the branch lacks it, so the
+        PR's own changes, a reviewer's commits and every other file are kept. None when the
+        PR is no longer open on GitHub. Raises `GitHubConflict` if the merge conflicts."""
+        pr = self._writer.get_pull(pull.number)
+        if pr.state != "open" or pr.head_commit is None:
+            return None
+        target = base
+        if after is not None:
+            with self._sessions() as session:
+                needed = _open_kind(session, after)
+                needed = _pull_view(needed) if needed and needed.state == "open" else None
+            if needed is not None:
+                # The PR it is built on, itself brought up to date with live first, so its
+                # head brings both.
+                dependency = self._caught_up(needed, base, None)
+                if dependency is not None:
+                    target = dependency
+        head = pr.head_commit
+        if self._writer.merge_base(target, head) != target:
+            merged = self._writer.merge_into(
+                pull.branch, target, f"Knowledge: bring {pull.branch} up to date"
+            )
+            head = merged or self._writer.get_pull(pull.number).head_commit or head
+            log.info("knowledge change %s: PR #%s brought up to date", pull.kind, pull.number)
+        with self._sessions() as session:
+            stored = session.get(KnowledgePull, pull.id)
+            if stored is not None and stored.head_commit != head:
+                stored.head_commit = head
+                stored.updated_at = utcnow()
+                session.commit()
+        return head
+
+    def propose(
+        self,
+        kind: str,
+        name: str,
+        content: bytes,
+        opened: str,
+        title: str,
+        why: str,
+        after: str | None = None,
+    ) -> PublishResult:
+        """A change Wingman makes by itself (`kind`, e.g. "templates_refresh"), as its own pull
+        request apart from the owner's draft: checked first (a failing check opens nothing),
+        then committed on a branch `wingman/<kind>-<yyyymmdd-hhmm>-<n>` from the base and
+        opened as a PR. While that kind's PR is open, a run commits on its branch instead (the
+        PR updates), after bringing it up to date (`_caught_up`). `opened` is the
+        `file_version` the caller started from, as `read_for_change` gave it: a stale one is
+        refused. The PR row is reserved before GitHub is asked, as for publishing.
+
+        `after`: a kind this change needs (the setup agent's path needs its template sources).
+        While that kind's PR is open, a new branch starts from its head, an open one takes in
+        its newest head, and the checks see its files, so this PR carries both and merging it
+        alone never breaks the live knowledge."""
+        from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
+
+        if name not in FILES:
+            return PublishResult(ok=False, errors=[f"{name!r} is not one of the knowledge files"])
+        with self._lock:
+            base, live = self._holder.live_snapshot()
+            if base is None:
+                return PublishResult(ok=False, errors=[NOT_SYNCED], code="github")
+            with self._sessions() as session:
+                pull = _open_kind(session, kind)
+                if pull is not None and pull.state == "opening":
+                    return PublishResult(
+                        ok=False, pull=_pull_view(pull), errors=[PUBLISH_PENDING], code="pending"
+                    )
+                existing = _pull_view(pull) if pull is not None else None
+                needed = _open_kind(session, after) if after is not None else None
+                needed = _pull_view(needed) if needed and needed.state == "open" else None
+            others = {n: c for n, c in live.items() if n not in FILES}
+            overlay, start_from, built_on = dict(live), base, None
+            try:
+                if existing is not None:
+                    # GitHub's word, not the row's: the PR may have merged (its branch then
+                    # takes no more commits) or taken a reviewer's commit.
+                    head = self._caught_up(existing, base, after)
+                    if head is None:
+                        # Merged (or closed) on GitHub but not yet followed: a merge that
+                        # doesn't pass the checks stays not live, and says so here.
+                        if self._writer.get_pull(existing.number).state == "merged":
+                            return PublishResult(
+                                ok=False,
+                                errors=[
+                                    f"PR #{existing.number} has merged but isn't live yet: it "
+                                    "goes live at the next sync if its knowledge passes the "
+                                    "checks. Try again once it is."
+                                ],
+                                code="changed",
+                            )
+                        return PublishResult(
+                            ok=False, errors=[CHANGED_SINCE_OPENED], code="changed"
+                        )
+                    existing = replace(existing, head_commit=head)
+                    overlay = {**others, **self._writer.files_at(head, self._folder, FILES)}
+                elif needed is not None:
+                    # Started from the PR it is built on, brought up to date with live first
+                    # (as the read was), so the checks see what merging this PR would bring.
+                    dependency = self._caught_up(needed, base, None)
+                    if dependency is not None:
+                        start_from, built_on = dependency, needed
+                        files = self._writer.files_at(start_from, self._folder, FILES)
+                        overlay = {**others, **files}
+            except GitHubConflict as exc:
+                stuck = existing if existing is not None else needed
+                return PublishResult(
+                    ok=False, pull=stuck, errors=[_conflict_message(str(exc))], code="conflict"
+                )
+            except GitHubError as exc:
+                return PublishResult(ok=False, errors=[str(exc)], code="github")
+            start = overlay.get(name)
+            if file_version(start) != opened:
+                return PublishResult(ok=False, errors=[CHANGED_SINCE_OPENED], code="changed")
+            if start == content:
+                return PublishResult(ok=True, pull=existing)
+            try:
+                self._holder.check_set({**overlay, name: content})
+            except KnowledgeError as exc:
+                return PublishResult(ok=False, errors=exc.errors)
+            message = f"Knowledge: {title}"
+            if existing is not None:
+                return self._update_change(existing, name, content, message)
+            if built_on is not None:
+                why += (
+                    f"\n\nBuilt on PR #{built_on.number} ({built_on.title}), which it needs: "
+                    "merging this one brings both."
+                )
+            return self._open_change(kind, start_from, name, content, title, why, message)
+
+    def _update_change(
+        self, pull: PullView, name: str, content: bytes, message: str
+    ) -> PublishResult:
+        """Commit `content` as `name` on the PR's branch, at its head."""
+        from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
+
+        try:
+            head = self._writer.commit_files(
+                pull.head_commit, self._folder, {name: content}, message, self._author
+            )
+            # A fast-forward only: a commit pushed meanwhile, or a branch deleted on merge,
+            # refuses the update instead of being overwritten or recreated.
+            self._writer.advance_branch(pull.branch, head)
+            # GitHub keeps a merged PR's branch unless told otherwise, so the fast-forward can
+            # land on a PR that merged while this was written: then the commit is in nothing.
+            after = self._writer.get_pull(pull.number)
+            if after.state != "open" and not (
+                after.state == "merged" and after.head_commit == head
+            ):
+                log.warning("knowledge change %s: PR #%s closed meanwhile", pull.kind, pull.number)
+                return PublishResult(ok=False, errors=[CHANGED_SINCE_OPENED], code="changed")
+        except GitHubUnreachable as exc:
+            log.warning("knowledge change not committed: %s", exc)
+            return PublishResult(ok=False, errors=[CHANGE_UNKNOWN, str(exc)], code="github")
+        except GitHubRejected as exc:
+            log.warning("knowledge change %s: branch moved, not committed: %s", pull.kind, exc)
+            return PublishResult(ok=False, errors=[CHANGED_SINCE_OPENED], code="changed")
+        except GitHubError as exc:
+            log.warning("knowledge change not committed: %s", exc)
+            return PublishResult(ok=False, errors=[str(exc)], code="github")
+        with self._sessions() as session:
+            stored = session.get(KnowledgePull, pull.id)
+            stored.head_commit = head
+            stored.updated_at = utcnow()
+            session.commit()
+            view = _pull_view(stored)
+        log.info("knowledge change %s: PR #%s updated (%s)", pull.kind, pull.number, head[:7])
+        return PublishResult(ok=True, pull=view)
+
+    def _open_change(
+        self, kind: str, base: str, name: str, content: bytes, title: str, why: str, message: str
+    ) -> PublishResult:
+        now = utcnow()
+        stamp = f"wingman/{kind}-{now:%Y%m%d-%H%M}"
+        with self._sessions() as session:
+            stored = KnowledgePull(
+                kind=kind,
+                branch=stamp,
+                title=title[:200],
+                state="opening",
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(stored)
+            session.flush()
+            # The row's id keeps it unique: two changes in one minute, or a new PR after one
+            # merged, never share a branch (follow() finds a PR by its branch).
+            branch = stored.branch = f"{stamp}-{stored.id}"
+            session.commit()
+            pull_id = stored.id
+        body = "\n".join(
+            [
+                why,
+                "",
+                f"Changed: `{name}`",
+                "Checks: passed",
+                *([f"Wingman: {self._link.rstrip('/')}/knowledge"] if self._link else []),
+            ]
+        )
+        try:
+            head = self._writer.commit_files(
+                base, self._folder, {name: content}, message, self._author
+            )
+            self._writer.set_branch(branch, head)
+            with self._sessions() as session:
+                session.get(KnowledgePull, pull_id).head_commit = head
+                session.commit()
+            opened = self._writer.create_pull(branch, self._base_branch, title[:200], body)
+        except GitHubUnreachable as exc:
+            # Kept as `opening`: follow() looks the PR up by branch, or frees the row.
+            log.warning("knowledge change %s: %s", kind, exc)
+            return PublishResult(ok=False, errors=[PUBLISH_UNKNOWN], code="github")
+        except GitHubError as exc:
+            log.warning("knowledge change %s not opened: %s", kind, exc)
+            with self._sessions() as session:
+                stale = session.get(KnowledgePull, pull_id)
+                if stale is not None:
+                    session.delete(stale)
+                    session.commit()
+            return PublishResult(ok=False, errors=[str(exc)], code="github")
+        with self._sessions() as session:
+            stored = session.get(KnowledgePull, pull_id)
+            _record_pull(stored, opened)
+            session.commit()
+            view = _pull_view(stored)
+        try:
+            self._writer.add_labels(opened.number, self._labels)
+        except GitHubError as exc:
+            log.warning("knowledge PR #%d not labelled: %s", opened.number, exc)
+        log.info("knowledge change %s opened as PR #%d", kind, opened.number)
+        return PublishResult(ok=True, pull=view, created=True)
+
+    def changes(self) -> list[PullView]:
+        """Wingman's own PRs (not the draft's) that are open or opening, then the newest
+        others, for the Knowledge page's list."""
+        with self._sessions() as session:
+            rows = session.scalars(
+                select(KnowledgePull)
+                .where(KnowledgePull.kind != "draft")
+                .order_by(KnowledgePull.id.desc())
+                .limit(20)
+            ).all()
+            views = [_pull_view(r) for r in rows]
+        live = [v for v in views if v.state in ("opening", "open")]
+        return live + [v for v in views if v.state not in ("opening", "open")][:5]
 
     def follow(self) -> None:
         """Check every open (or opening) pull request on GitHub: record its number once found,
@@ -726,6 +1025,26 @@ class DraftStore:
 
     def _refused(self, errors: list[str], code: str | None = None) -> DraftResult:
         return DraftResult(ok=False, version=self._holder.current.version, errors=errors, code=code)
+
+
+def _conflict_message(what: str) -> str:
+    """What to do about a Wingman PR GitHub can't bring up to date (`what`: GitHub's words,
+    naming the branch)."""
+    if what.startswith("A pull request of Wingman's"):
+        return what
+    return (
+        f"A pull request of Wingman's can't take in what changed since it was opened ({what}). "
+        "Merge or close it on GitHub, then try again."
+    )
+
+
+def _open_kind(session: Session, kind: str) -> KnowledgePull | None:
+    return session.scalars(
+        select(KnowledgePull)
+        .where(KnowledgePull.kind == kind, KnowledgePull.state.in_(("opening", "open")))
+        .order_by(KnowledgePull.id.desc())
+        .limit(1)
+    ).first()
 
 
 def _open_pull(session: Session, branch: str) -> KnowledgePull | None:

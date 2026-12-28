@@ -116,6 +116,23 @@
   <p class="muted small" id="last-published">Last published: <a href="{{ published.url }}" rel="noopener noreferrer">PR #{{ published.number }}</a>, merged {{ published.updated_at.strftime("%d %b %H:%M UTC") }}.</p>
   {% endif %}
   {% endif %}
+  {% if changes %}
+  <h3 id="wingman-changes-heading">Open changes from Wingman</h3>
+  <p class="muted small">Changes Wingman made by itself (a templates refresh, the setup agent, Meta's decisions on submitted templates), each in its own pull request. They go live when merged on GitHub.</p>
+  <table class="table" id="wingman-changes" aria-labelledby="wingman-changes-heading">
+    <thead><tr><th>Change</th><th>Pull request</th><th>State</th><th>Opened</th></tr></thead>
+    <tbody>
+    {% for c in changes %}
+      <tr>
+        <td>{{ c.title }} <span class="muted small">({{ c.kind | replace("_", " ") }})</span></td>
+        <td>{% if c.url %}<a href="{{ c.url }}" rel="noopener noreferrer">#{{ c.number }}</a>{% else %}being opened{% endif %}</td>
+        <td>{{ "closed without merging" if c.state == "closed" else c.state }}</td>
+        <td>{{ c.created_at.strftime("%d %b %H:%M UTC") }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
   {% if publish_failed %}
   <div class="error" role="alert" id="publish-failed"><p><strong>Not published.</strong> {{ publish_failed | join(" ") }}</p></div>
   {% endif %}
