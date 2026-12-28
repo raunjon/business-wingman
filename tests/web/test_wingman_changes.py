@@ -420,3 +420,42 @@ def test_a_stale_proposal_is_refused_after_the_read_syncs_a_merge(tmp_path):
         assert len(github.pulls) == 1
     finally:
         world.engine.dispose()
+
+
+def test_an_open_path_pr_takes_its_templates_prs_latest_head(tmp_path):
+    """Codex P2: with both setup PRs open, an update to the path PR is checked and committed
+    with the templates PR's newest changes (which the path may need), in a merge commit."""
+    folder = unlabelled_folder(tmp_path / "src")
+    world, github, live = make(tmp_path, folder)
+    try:
+        pid = save_proposal(world, live)
+        assert (
+            world.client.post(f"/api/setup/proposals/{pid}/approve-all", headers=AUTH).status_code
+            == 200
+        )
+        by_kind = {p.kind: p for p in pulls(world)}
+        content, opened = world.holder.read_change_file("setup_templates", "templates.yaml")
+        more = _with_template({"templates.yaml": content}, "newone")["templates.yaml"]
+        assert world.holder.write_change(
+            "setup_templates", "templates.yaml", more, opened, "t", "why"
+        ).ok
+        templates_head = github.refs[by_kind["setup_templates"].branch]
+
+        path, opened = world.holder.read_change_file("setup_path", "path.yaml")
+        result = world.holder.write_change(
+            "setup_path",
+            "path.yaml",
+            path + b"\n# again\n",
+            opened,
+            "t",
+            "why",
+            after="setup_templates",
+        )
+
+        assert result.ok, result.errors
+        branch = by_kind["setup_path"].branch
+        assert b"name: newone" in github.branch_files(branch)["templates.yaml"]
+        assert github.branch_files(branch)["path.yaml"].endswith(b"# again\n")
+        assert templates_head in github._ancestors(github.refs[branch])
+    finally:
+        world.engine.dispose()

@@ -408,10 +408,11 @@ class DraftStore:
     def _caught_up(
         self, head: str, base: str, live: Mapping[str, bytes]
     ) -> tuple[dict[str, bytes], dict[str, bytes | None]]:
-        """A PR branch's files caught up with the live base: what went live since the two
-        parted is taken in, the PR's own changes are kept (templates.yaml merged template by
-        template). Returns those files and the changes a merge commit on `head` must make;
-        no changes when the base hasn't moved under the branch."""
+        """A PR branch's files caught up with `base` (the live commit, with `live` its files,
+        or the head of a PR it is built on): what `base` gained since the two parted is taken
+        in, the PR's own changes are kept (templates.yaml merged template by template). Returns
+        those files and the changes a merge commit on `head` must make; no changes when `base`
+        hasn't moved under the branch."""
         if self._writer.merge_base(base, head) == base:
             return self._writer.files_at(head, self._folder, FILES), {}
         parted = self._writer.files_at(self._writer.merge_base(base, head), self._folder, FILES)
@@ -495,8 +496,16 @@ class DraftStore:
                     start_from, built_on = needed.head_commit, needed
                 elif existing is not None:
                     # Its branch, caught up with what went live since it opened (so a change
-                    # sees templates added meanwhile), with the PR's own changes kept.
-                    files, catch_up = self._caught_up(existing.head_commit, base, live)
+                    # sees templates added meanwhile), with the PR's own changes kept; or,
+                    # while the PR it is built on is open, with that PR's newest head, which
+                    # it needs (and which brings what it caught up with).
+                    target = needed.head_commit if needed is not None else base
+                    target_files = (
+                        self._writer.files_at(needed.head_commit, self._folder, FILES)
+                        if needed is not None
+                        else live
+                    )
+                    files, catch_up = self._caught_up(existing.head_commit, target, target_files)
                     overlay = {**others, **files}
                 start = overlay.get(name) if existing is not None else live.get(name)
             except GitHubError as exc:
@@ -512,7 +521,7 @@ class DraftStore:
             message = f"Knowledge: {title}"
             if existing is not None:
                 return self._update_change(
-                    existing, {**catch_up, name: content}, message, base if catch_up else None
+                    existing, {**catch_up, name: content}, message, target if catch_up else None
                 )
             if built_on is not None:
                 why += (
