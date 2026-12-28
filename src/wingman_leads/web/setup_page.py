@@ -132,7 +132,9 @@ class SetupRunner:
 
 def _run_job(deps, api_key_id: int | None = None) -> Callable[[RunState], int]:
     def job(state: RunState) -> int:
-        if deps.templates_source is not None:
+        # In repo mode a refresh is a pull request of its own (BW-116): a run, which only
+        # proposes, reads templates.yaml as it is rather than opening one each time.
+        if deps.templates_source is not None and deps.holder.repo is None:
             outcome = refresh_holder(deps.holder, deps.templates_source)
             if not outcome.ok:
                 log.warning("setup: templates not refreshed: %s", "; ".join(outcome.errors))
@@ -227,6 +229,8 @@ def _decide(request: Request, pid: int, action, change: str | None, every: str |
         outcome = action(session, row, deps.holder, ids, deps.clock())
     if outcome.ok:
         return RedirectResponse("/setup", status_code=303)
+    if outcome.code == "github":
+        return _render(request, pid, failed=outcome, status_code=502)
     status = 409 if set(outcome.errors) & _CONFLICTS else 422
     return _render(request, pid, failed=outcome, status_code=status)
 
@@ -277,6 +281,13 @@ def _render(
             "drafted": {d.row.purpose: d.row.id for d in drafts},
             "cost_note": COST_NOTE,
             "can_submit": template_drafts.can_submit(deps),
+            # In repo mode, the approvals' own pull requests (BW-116).
+            "setup_pulls": [
+                p
+                for p in (deps.holder.drafts.changes() if deps.holder.drafts else [])
+                if p.kind in (review.TEMPLATES_KIND, review.PATH_KIND)
+                and p.state in ("opening", "open")
+            ],
         }
         return request.app.state.templates.TemplateResponse(
             request, "setup.html", context, status_code=status_code

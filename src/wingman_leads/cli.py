@@ -24,12 +24,12 @@ from wingman_leads.knowledge.check import check_knowledge, path_notices
 from wingman_leads.knowledge.holder import from_repo_message
 from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
-from wingman_leads.knowledge.templates_refresh import refresh_folder
+from wingman_leads.knowledge.templates_refresh import refresh_folder, refresh_holder
 from wingman_leads.settings import KnowledgeSettings, Settings, TemplatesSettings, get_settings
 from wingman_leads.setup_agent.agent import run_setup
 from wingman_leads.setup_agent.service import fetch_offerings
 from wingman_leads.setup_agent.store import describe, save_run
-from wingman_leads.web.app import build_deps, create_app, make_holder
+from wingman_leads.web.app import build_deps, create_app, make_draft_store, make_holder
 
 app = typer.Typer(help="Wingman: an AI that works your WhatsApp leads.", no_args_is_help=True)
 templates_app = typer.Typer(help="The WhatsApp account's message templates.", no_args_is_help=True)
@@ -102,14 +102,9 @@ def refresh_templates(
         names = sorted({str(error["loc"][0]).upper() for error in exc.errors() if error["loc"]})
         typer.echo(f"Settings are invalid: {', '.join(names)}. Fix them in .env.")
         raise typer.Exit(code=1) from None
-    if folder is None and settings.knowledge_repo is not None:
-        # BW-111: the folder follows the repo, so a write here would be replaced by the next sync.
-        typer.echo(
-            f"{from_repo_message(settings.knowledge_repo)}. To write a local copy, pass a folder."
-        )
-        raise typer.Exit(code=1)
+    repo_mode = folder is None and settings.knowledge_repo is not None
     folder = folder if folder is not None else settings.knowledge_dir
-    if not folder.is_dir():
+    if not repo_mode and not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
     if not settings.templates_configured:
         typer.echo(NO_TEMPLATE_CREDENTIALS)
@@ -121,6 +116,11 @@ def refresh_templates(
         version=settings.whatsapp_graph_version,
         client=httpx.Client(),
     )
+    if repo_mode:
+        # BW-116: the folder follows the repo, so the refresh opens its own pull request (or adds
+        # to the one still open) like the dashboard's; pass a folder to write a local copy.
+        _refresh_through_repo(source)
+        return
     try:
         report = refresh_folder(folder, source)
     except TemplatesFetchError as exc:
@@ -132,6 +132,33 @@ def refresh_templates(
     for line in report.summary():
         typer.echo(line)
     typer.echo("Reload Wingman (Settings > Reload) if it is running, so it uses them.")
+
+
+def _refresh_through_repo(source) -> None:
+    settings = _settings()
+    if not settings.knowledge_dir.exists():
+        settings.knowledge_dir.mkdir(parents=True)  # filled from the repo
+    upgrade_to_head(settings.database_url)
+    try:
+        holder = make_holder(settings)
+    except KnowledgeError as exc:
+        _fail(settings.knowledge_dir, exc.errors)
+    sessions = make_session_factory(
+        make_engine(settings.database_url), events=settings.events_configured
+    )
+    holder.keep_drafts(make_draft_store(settings, holder, sessions))
+    outcome = refresh_holder(holder, source)
+    if not outcome.ok:
+        typer.echo("Templates were not refreshed: " + " ".join(outcome.errors))
+        raise typer.Exit(code=1)
+    pull = outcome.pull
+    if pull is not None and pull.number is not None:
+        typer.echo(f"Opened PR #{pull.number} on {settings.knowledge_repo}: {pull.url}")
+    elif pull is not None:
+        typer.echo("A pull request is being opened; Wingman looks it up on its next check.")
+    for line in outcome.report.summary():
+        typer.echo(line)
+    typer.echo("It goes live when the pull request is merged on GitHub.")
 
 
 @app.command()

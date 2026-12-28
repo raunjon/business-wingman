@@ -26,7 +26,7 @@ What becomes an event:
 - a change to the knowledge draft: saved, restored into, rebased, conflicted or discarded
   (`knowledge/drafts.py`, BW-113) → `knowledge.draft_changed`;
 - a pull request Wingman opened on the knowledge repo merged on GitHub and went live
-  (`knowledge/drafts.py`, BW-115) → `knowledge.published`;
+  (`knowledge/drafts.py`, BW-115; Wingman's own changes, BW-116) → `knowledge.published`;
 - a setup run that finished (`web/setup_page.py`, `setup_agent/store.py`) →
   `setup.proposal_ready`;
 - Meta's decision on a submitted template draft (`setup_agent/submission.py`) →

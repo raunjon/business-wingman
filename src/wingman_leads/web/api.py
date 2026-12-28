@@ -1263,8 +1263,10 @@ _EVENT_TYPES = {
         "With `KNOWLEDGE_REPO` set, a pull request Wingman opened on the knowledge repo was "
         "merged on GitHub and its knowledge is live (BW-115); the draft it published is "
         "cleared. `data.pr` (its number), `data.url`, `data.kind` (`draft` for the owner's "
-        "draft), `data.commit` (the merge commit on the base branch) and `data.version` (the "
-        "knowledge version now live). Sent once per PR. `lead` is null."
+        "draft; `templates_refresh`, `setup_templates`, `setup_path` or `template_submission` "
+        "for a change Wingman made itself, BW-116), `data.commit` (the merge commit on the "
+        "base branch) and `data.version` (the knowledge version now live). "
+        "Sent once per PR. `lead` is null."
     ),
 }
 

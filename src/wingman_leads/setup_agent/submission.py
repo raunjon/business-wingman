@@ -92,6 +92,9 @@ class Decision:
     reason: str | None
 
 
+SUBMISSION_KIND = "template_submission"
+
+
 def submit(
     session: Session, row: TemplateDraft, source, now: datetime, revision: int | None = None
 ) -> list[str]:
@@ -349,7 +352,7 @@ def _on_file(
 
 def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDraft | None):
     """One attempt: the holder's result, or None when the file needs no change."""
-    content, version = holder.read_file(TEMPLATES_FILE)
+    content, version = holder.read_change_file(SUBMISSION_KIND, TEMPLATES_FILE)
     templates = load_templates(content or b"")
     name = update.name or ((row.draft or {}).get("name") if row else None)
     language = update.language or ((row.draft or {}).get("language") if row else None)
@@ -381,7 +384,17 @@ def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDr
         changed = True
     if not changed:
         return None
-    return holder.save(TEMPLATES_FILE, to_yaml(templates), version)
+    label = f"{name} ({language})" if name else "a submitted template"
+    return holder.write_change(
+        SUBMISSION_KIND,
+        TEMPLATES_FILE,
+        to_yaml(templates),
+        version,
+        f"Meta's decision on {label}",
+        f"Meta decided on {label}, a template submitted from Wingman: templates.yaml takes "
+        f"its status ({update.status or 'unchanged'}) and, once approved, the template as it "
+        "was submitted.",
+    )
 
 
 def tell(notifier, base_url: str, decisions: list[Decision]) -> None:

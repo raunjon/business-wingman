@@ -10,7 +10,11 @@
 
 {% if outcome and outcome.ok %}
 <div class="success-box" role="status">
+  {% if outcome.pull %}
+  <p id="refresh-pr">Read from WhatsApp. {% if outcome.pull.number %}Opened <a href="{{ outcome.pull.url }}" rel="noopener noreferrer">PR #{{ outcome.pull.number }}</a>{% else %}A pull request is being opened{% endif %}: it goes live when it's merged on GitHub. Version {{ outcome.version }} stays live until then.</p>
+  {% else %}
   <p>Read from WhatsApp. Version {{ outcome.version }} is live.</p>
+  {% endif %}
   <ul>
     {% for line in summary %}<li>{{ line }}</li>{% endfor %}
   </ul>

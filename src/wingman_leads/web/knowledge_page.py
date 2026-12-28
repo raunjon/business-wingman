@@ -391,6 +391,11 @@ def _knowledge_state(request: Request, draft=None) -> str:
     pull = holder.drafts.pull() if draft is not None else None
     if pull is not None:
         mark += f"-pr{pull.number}-{pull.state}-{pull.updated_at.timestamp()}"
+    if holder.drafts is not None:
+        # Wingman's own pull requests (BW-116): opened, updated, merged or closed.
+        mark += "".join(
+            f"-{c.id}{c.state}{c.updated_at.timestamp()}" for c in holder.drafts.changes()
+        )
     return f"{holder.current.version}.{holder.live_commit or 'folder'}.{mark}"
 
 
@@ -445,6 +450,7 @@ def _render_knowledge(
             "publish_title": publish_title,
             "pull": holder.drafts.pull() if draft is not None else None,
             "published": holder.drafts.last_published() if drafting and draft is None else None,
+            "changes": holder.drafts.changes() if drafting else [],
             "state": _knowledge_state(request, draft),
         },
         status_code=status_code,
@@ -522,11 +528,14 @@ async def refresh_templates(request: Request) -> Response:
         )
     # Reads every page from Meta, then saves under the holder's lock: off the event loop.
     outcome = await run_in_threadpool(refresh_holder, deps.holder, deps.templates_source)
-    # 502 when WhatsApp didn't list them; 422 when the merged file didn't pass the checks.
+    # 502 when WhatsApp didn't list them (or GitHub failed); 422 when the merged file didn't
+    # pass the checks.
     if outcome.ok:
         status = 200
-    elif any(e in FETCH_FAILURES.values() for e in outcome.errors):
+    elif any(e in FETCH_FAILURES.values() for e in outcome.errors) or outcome.code == "github":
         status = 502
+    elif outcome.code == "pending" or outcome.errors == [CHANGED_SINCE_OPENED]:
+        status = 409
     else:
         status = 422
     return _render_templates(request, outcome, status_code=status)

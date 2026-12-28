@@ -33,6 +33,7 @@ from wingman_leads.setup_agent.drafter import PURPOSES, draft_template, existing
 from wingman_leads.setup_agent.drafts import COST_NOTE, Draft, check_draft, meta_payload
 from wingman_leads.web import setup_page
 from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
+from wingman_leads.web.knowledge_api import PullOut, _pull_out
 from wingman_leads.web.template_drafts import _files, can_submit
 
 router = APIRouter(prefix=f"{PREFIX}/setup")
@@ -85,6 +86,12 @@ class ProposalOut(BaseModel):
     items: list[Item]
     missing: list[Missing] = Field(description="The templates the path still needs.")
     problems: list[str]
+    pulls: list[PullOut] = Field(
+        default_factory=list,
+        description="With `KNOWLEDGE_REPO` set, in an approval's answer: the pull requests it "
+        "opened or added to (kinds `setup_templates` and `setup_path`). The approved files go "
+        "live when those are merged.",
+    )
 
 
 class RunOut(BaseModel):
@@ -227,6 +234,8 @@ def _decide(request: Request, pid: int, action, ids: list[str] | None) -> Propos
         outcome = action(session, row, deps.holder, ids, deps.clock())
         if not outcome.ok:
             errors = set(outcome.errors)
+            if outcome.code == "github":
+                raise ApiError(502, "github_failed", " ".join(outcome.errors))
             if review.NOT_LATEST in errors:
                 raise ApiError(409, "not_latest", review.NOT_LATEST)
             if errors & {review.OUT_OF_DATE, CHANGED_SINCE_OPENED}:
@@ -238,7 +247,9 @@ def _decide(request: Request, pid: int, action, ids: list[str] | None) -> Propos
                 extra={"problems": outcome.errors, "item": outcome.change},
             )
         session.refresh(row)
-        return _proposal(session, deps, row)
+        out = _proposal(session, deps, row)
+        out.pulls = [_pull_out(p) for p in outcome.pulls]
+        return out
 
 
 def _run(request: Request, run: setup_page.RunState) -> RunOut:
