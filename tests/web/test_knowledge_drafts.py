@@ -418,3 +418,13 @@ def test_an_existing_draft_keeps_its_branch_when_the_setting_changes(world, gith
     assert draft_row(world).branch == DRAFT
     assert world.client.delete("/api/knowledge/draft", headers=AUTH).status_code == 204
     assert DRAFT not in github.refs
+
+
+def test_a_refused_branch_delete_keeps_the_draft(world, github):
+    put(world, "faqs.yaml", edited((EVENTCO / "faqs.yaml").read_bytes(), *PARKING))
+    github.fail_writes = 422  # GitHub refuses the delete (not because the branch is gone)
+
+    r = world.client.delete("/api/knowledge/draft", headers=AUTH)
+
+    assert r.status_code == 502
+    assert DRAFT in github.refs and draft_row(world) is not None

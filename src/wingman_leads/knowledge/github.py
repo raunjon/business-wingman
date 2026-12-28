@@ -163,11 +163,15 @@ class GitHubClient:
             )
 
     def delete_branch(self, branch: str) -> None:
-        """Delete `branch`; one already gone is fine."""
+        """Delete `branch`; one already gone is fine. GitHub also answers 422 for refusals
+        that leave the branch in place, so a 422 counts as gone only if the branch is."""
         try:
             self._call("DELETE", f"/git/refs/heads/{quote(branch, safe='/')}", f"branch {branch}")
-        except (GitHubNotFound, GitHubRejected):
+        except GitHubNotFound:
             pass
+        except GitHubRejected:
+            if self.branch_head(branch) is not None:
+                raise
 
     def files_at(self, commit: str, folder: str, names: Iterable[str]) -> dict[str, bytes]:
         """The files called one of `names` directly in `folder` at `commit` (others are left

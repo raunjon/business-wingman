@@ -232,3 +232,18 @@ def test_a_refused_write_names_no_token():
     with pytest.raises(GitHubForbidden) as caught:
         writer(refuse).set_branch("wingman/draft", "c" * 40)
     assert TOKEN not in str(caught.value)
+
+
+def test_a_refused_delete_of_a_branch_that_still_exists_is_raised():
+    from wingman_leads.knowledge.github import GitHubRejected
+
+    def github(request):
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        if request.method == "DELETE":
+            return httpx.Response(422, json={"message": "Validation failed"})
+        if path == "/git/ref/heads/wingman/draft":
+            return httpx.Response(200, json={"object": {"sha": "c" * 40}})
+        return httpx.Response(500)
+
+    with pytest.raises(GitHubRejected):
+        writer(github).delete_branch("wingman/draft")
