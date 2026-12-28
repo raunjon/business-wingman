@@ -117,9 +117,12 @@ class GitHubClient:
         changes: Mapping[str, bytes | None],
         message: str,
         author: Author,
+        merged: str | None = None,
     ) -> str:
         """Make one commit on top of `parent` that sets each of `changes` in `folder` (None:
-        delete it), through the Git Data API; returns its sha. No branch moves."""
+        delete it), through the Git Data API; returns its sha. No branch moves. With `merged`,
+        the commit is a merge: `merged` is its second parent (the tree is still `parent`'s
+        with `changes`, so `changes` must bring in what `merged` added)."""
         base_tree = _field(
             self._call("GET", f"/git/commits/{parent}", f"commit {parent[:7]}"), "tree", "sha"
         )
@@ -146,7 +149,7 @@ class GitHubClient:
             {
                 "message": message,
                 "tree": _sha(tree, self.repo),
-                "parents": [parent],
+                "parents": [parent] if merged is None else [parent, merged],
                 "author": {"name": author.name, "email": author.email},
             },
         )

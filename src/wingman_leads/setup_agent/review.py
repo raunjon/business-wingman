@@ -229,6 +229,9 @@ def _approve(
             return Outcome(ok=False, errors=[OUT_OF_DATE])
         # In repo mode, an earlier approval's open PR is built on, not replaced (BW-116).
         content, opened = holder.read_change_file(TEMPLATES_KIND, TEMPLATES_FILE)
+        if out_of_date(row, holder):
+            # The read finished a merged PR and synced it: the proposal is judged again.
+            return Outcome(ok=False, errors=[OUT_OF_DATE])
         proposed = {(t.name, t.language): t for t in _templates(row.files[TEMPLATES_FILE]["after"])}
         try:
             current = load_templates(content) if content is not None else []
@@ -258,6 +261,10 @@ def _approve(
             if holder.read_file(PATH_FILE)[1] != opened:
                 return Outcome(ok=False, errors=[OUT_OF_DATE])
             opened = holder.read_change_file(PATH_KIND, PATH_FILE)[1]
+            # The read may have finished a merged PR and synced it: judge the proposal again
+            # on what is live now, or its whole path.yaml would undo what that merge brought.
+            if out_of_date(row, holder):
+                return Outcome(ok=False, errors=[OUT_OF_DATE])
         new = row.files[PATH_FILE]["after"].encode("utf-8")
         result = holder.write_change(
             PATH_KIND,

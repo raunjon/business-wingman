@@ -346,3 +346,77 @@ def test_a_push_racing_the_write_is_not_overwritten(setup):
     )
     assert not result.ok
     assert github.refs[branch] == "t" * 40
+
+
+def _with_template(files: dict[str, bytes], name: str) -> dict[str, bytes]:
+    from wingman_leads.knowledge.loader import load_templates
+    from wingman_leads.knowledge.templates_refresh import to_yaml
+
+    templates = load_templates(files["templates.yaml"])
+    return {**files, "templates.yaml": to_yaml([*templates, hello(name=name)])}
+
+
+def test_an_open_pr_catches_up_with_templates_that_went_live_since(setup):
+    """Codex P2: a change built on an open PR's branch must see templates that went live after
+    the PR opened, or Meta's update for one is dropped; the branch takes the base in a merge
+    commit, keeping the PR's own change."""
+    world, github, live = setup
+    when = datetime(2026, 12, 28, tzinfo=UTC)
+    with world.factory() as session:
+        submission.apply(
+            session,
+            world.holder,
+            submission.TemplateUpdate(
+                meta_id=None, name="event_welcome", language="en", status="paused"
+            ),
+            when,
+        )
+    [pull] = pulls(world)
+    old_head = github.refs[pull.branch]
+    github.push("n" * 40, _with_template(github.branch_files("master"), "newone"))
+    world.holder.sync()
+    assert b"name: newone" in (live / "templates.yaml").read_bytes()
+
+    with world.factory() as session:
+        submission.apply(
+            session,
+            world.holder,
+            submission.TemplateUpdate(meta_id=None, name="newone", language="en", status="paused"),
+            when,
+        )
+
+    assert [p.state for p in pulls(world)] == ["open"] and len(github.pulls) == 1
+    text = github.branch_files(pull.branch)["templates.yaml"].decode()
+    from wingman_leads.knowledge.loader import load_templates
+
+    status = {t.name: t.status for t in load_templates(text.encode())}
+    assert status["newone"] == "paused" and status["event_welcome"] == "paused"
+    assert "n" * 40 in github._ancestors(github.refs[pull.branch])
+    assert old_head in github._ancestors(github.refs[pull.branch])
+
+
+def test_a_stale_proposal_is_refused_after_the_read_syncs_a_merge(tmp_path):
+    """Codex P2: a merge the approval's read syncs (here a path change that went live with
+    it) makes the proposal out of date; the refreshed revision must not let it through."""
+    folder = unlabelled_folder(tmp_path / "src")
+    world, github, live = make(tmp_path, folder)
+    try:
+        pid = save_proposal(world, live)
+        items = world.client.get(f"/api/setup/proposals/{pid}", headers=AUTH).json()["items"]
+        for item in [i["id"] for i in items if i["id"] != "path"]:
+            one = world.client.post(
+                f"/api/setup/proposals/{pid}/items/{item}/approve", headers=AUTH
+            )
+            assert one.status_code == 200, one.text
+        merged = github.branch_files(github.pulls[101]["head"])
+        path = (EVENTCO / "path.yaml").read_bytes()
+        github.merge(101)
+        github.push("p" * 40, {**merged, "path.yaml": path})
+
+        r = world.client.post(f"/api/setup/proposals/{pid}/items/path/approve", headers=AUTH)
+
+        assert r.status_code == 409, r.text
+        assert r.json()["error"]["code"] == "out_of_date"
+        assert len(github.pulls) == 1
+    finally:
+        world.engine.dispose()

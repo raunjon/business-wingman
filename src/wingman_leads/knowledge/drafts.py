@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import KnowledgeDraft, KnowledgePull
+from wingman_leads.knowledge.check import TEMPLATES_FILE
 from wingman_leads.knowledge.github import (
     Author,
     GitHubError,
@@ -37,6 +38,7 @@ from wingman_leads.knowledge.github import (
 )
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE, file_version
 from wingman_leads.knowledge.models import KnowledgeError
+from wingman_leads.knowledge.templates_merge import merge_templates
 
 log = logging.getLogger(__name__)
 
@@ -396,12 +398,40 @@ class DraftStore:
         if number is not None:
             pr = self._writer.get_pull(number)
             head = pr.head_commit if pr.state == "open" else None
-        if head is not None:
-            content = self._writer.files_at(head, self._folder, [name]).get(name)
+        base, live = self._holder.live_snapshot()
+        if head is not None and base is not None:
+            content = self._caught_up(head, base, live)[0].get(name)
         else:
-            _, live = self._holder.live_snapshot()
             content = live.get(name)
         return content, file_version(content)
+
+    def _caught_up(
+        self, head: str, base: str, live: Mapping[str, bytes]
+    ) -> tuple[dict[str, bytes], dict[str, bytes | None]]:
+        """A PR branch's files caught up with the live base: what went live since the two
+        parted is taken in, the PR's own changes are kept (templates.yaml merged template by
+        template). Returns those files and the changes a merge commit on `head` must make;
+        no changes when the base hasn't moved under the branch."""
+        if self._writer.merge_base(base, head) == base:
+            return self._writer.files_at(head, self._folder, FILES), {}
+        parted = self._writer.files_at(self._writer.merge_base(base, head), self._folder, FILES)
+        ours = self._writer.files_at(head, self._folder, FILES)
+        theirs = {n: c for n, c in live.items() if n in FILES}
+        files: dict[str, bytes] = {}
+        for name in FILES:
+            was, mine, now = parted.get(name), ours.get(name), theirs.get(name)
+            if mine == was:
+                pick = now
+            elif now == was or now == mine:
+                pick = mine
+            elif name == TEMPLATES_FILE:
+                pick = merge_templates(was, mine, now) or mine
+            else:
+                pick = mine  # both changed it: the change under review wins
+            if pick is not None:
+                files[name] = pick
+        changes = {n: files.get(n) for n in FILES if files.get(n) != ours.get(n)}
+        return files, changes
 
     def propose(
         self,
@@ -456,26 +486,19 @@ class DraftStore:
                         existing = _pull_view(pull)
                 needed = _open_kind(session, after) if after is not None else None
                 needed = _pull_view(needed) if needed and needed.state == "open" else None
-            overlay, start_from, built_on = dict(live), base, None
+            overlay, start_from, built_on, catch_up = dict(live), base, None, {}
+            others = {n: c for n, c in live.items() if n not in FILES}
             try:
                 if existing is None and needed is not None:
-                    overlay = {
-                        **{n: c for n, c in live.items() if n not in FILES},
-                        **self._writer.files_at(needed.head_commit, self._folder, FILES),
-                    }
+                    # Checked as the PR it is built on would be once caught up with live.
+                    overlay = {**others, **self._caught_up(needed.head_commit, base, live)[0]}
                     start_from, built_on = needed.head_commit, needed
                 elif existing is not None:
-                    # Its branch has what it was built on; check against it.
-                    overlay = {
-                        **{n: c for n, c in live.items() if n not in FILES},
-                        **self._writer.files_at(existing.head_commit, self._folder, FILES),
-                    }
-                if existing is not None:
-                    # Only this file can move on the branch; the rest stays as committed.
-                    current = self._writer.files_at(existing.head_commit, self._folder, [name])
-                    start = current.get(name)
-                else:
-                    start = live.get(name)
+                    # Its branch, caught up with what went live since it opened (so a change
+                    # sees templates added meanwhile), with the PR's own changes kept.
+                    files, catch_up = self._caught_up(existing.head_commit, base, live)
+                    overlay = {**others, **files}
+                start = overlay.get(name) if existing is not None else live.get(name)
             except GitHubError as exc:
                 return PublishResult(ok=False, errors=[str(exc)], code="github")
             if file_version(start) != opened:
@@ -488,7 +511,9 @@ class DraftStore:
                 return PublishResult(ok=False, errors=exc.errors)
             message = f"Knowledge: {title}"
             if existing is not None:
-                return self._update_change(existing, name, content, message)
+                return self._update_change(
+                    existing, {**catch_up, name: content}, message, base if catch_up else None
+                )
             if built_on is not None:
                 why += (
                     f"\n\nBuilt on PR #{built_on.number} ({built_on.title}), which it needs: "
@@ -497,13 +522,19 @@ class DraftStore:
             return self._open_change(kind, start_from, name, content, title, why, message)
 
     def _update_change(
-        self, pull: PullView, name: str, content: bytes, message: str
+        self,
+        pull: PullView,
+        changes: Mapping[str, bytes | None],
+        message: str,
+        merged: str | None,
     ) -> PublishResult:
+        """Commit `changes` on the PR's branch; with `merged` (the live base), as a merge
+        commit that catches the branch up with it."""
         from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
 
         try:
             head = self._writer.commit_files(
-                pull.head_commit, self._folder, {name: content}, message, self._author
+                pull.head_commit, self._folder, changes, message, self._author, merged=merged
             )
             # A fast-forward only: a commit pushed meanwhile, or a branch deleted on merge,
             # refuses the update instead of being overwritten or recreated.

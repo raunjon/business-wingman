@@ -19,6 +19,8 @@ class GitHub:
     def __init__(self, files: dict[str, bytes]):
         self.commits: dict[str, dict[str, bytes]] = {}
         self.parents: dict[str, str | None] = {}
+        # A merge commit's second parent (Wingman catching its PR branch up with the base).
+        self.second_parents: dict[str, str] = {}
         self.refs: dict[str, str] = {}
         self.blobs: dict[str, bytes] = {}
         self.trees: dict[str, tuple[str, list[dict]]] = {}
@@ -135,10 +137,14 @@ class GitHub:
         return self._read(path)
 
     def _ancestors(self, sha: str | None) -> list[str]:
-        out = []
-        while sha is not None:
+        """`sha` and every commit it descends from, nearest first (both parents of a merge)."""
+        out, queue = [], [sha] if sha is not None else []
+        while queue:
+            sha = queue.pop(0)
+            if sha in out:
+                continue
             out.append(sha)
-            sha = self.parents.get(sha)
+            queue += [p for p in (self.parents.get(sha), self.second_parents.get(sha)) if p]
         return out
 
     def _read(self, path: str) -> httpx.Response:
@@ -189,7 +195,7 @@ class GitHub:
             return httpx.Response(201, json={"sha": tree})
         if request.method == "POST" and path == "/git/commits":
             base, entries = self.trees[body["tree"]]
-            assert body["parents"] == [base], "a commit's tree is built on its parent"
+            assert body["parents"][0] == base, "a commit's tree is built on its first parent"
             files = dict(self.commits[base])
             for entry in entries:
                 assert entry["path"].startswith(FOLDER)
@@ -201,6 +207,8 @@ class GitHub:
             sha = f"{next(self._ids):040d}"
             self.commits[sha] = files
             self.parents[sha] = base
+            if len(body["parents"]) > 1:
+                self.second_parents[sha] = body["parents"][1]
             self.messages[sha] = (body["message"], body["author"])
             return httpx.Response(201, json={"sha": sha})
         if request.method == "PATCH" and path.startswith("/git/refs/heads/"):
