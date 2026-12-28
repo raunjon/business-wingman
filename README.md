@@ -4,7 +4,7 @@
 
 Wingman is an open-source, self-hosted lead assistant for businesses that sell over WhatsApp. It drafts replies from your own knowledge files, cites the entry behind every fact, and checks every price, date and link before anything goes out. A person approves each reply until that kind of question has earned automatic sending.
 
-> Status: phases 1 to 5 of 8 are done: real WhatsApp, the setup agent, the conversion path and an API for everything the dashboard does. Next is keeping the knowledge in a GitHub repo, with dashboard edits published as pull requests ([Coming next](#coming-next)). Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
+> Status: phases 1 to 6 of 8 are done: real WhatsApp, the setup agent, the conversion path, an API for everything the dashboard does, and knowledge kept in a GitHub repo, where every change is a pull request ([Knowledge in a GitHub repo](#knowledge-in-a-github-repo)). Next are evals, metrics and learning from what converted ([Coming next](#coming-next)). Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
 
 | Simulator: you play the lead | Lead page: the conversation, the draft and your choices |
 |---|---|
@@ -114,6 +114,17 @@ Your own system can do the same with the API key, with the same checks. `GET /ap
 With docker compose the knowledge folder is mounted writable so the editor can save into it. The app runs as user id 10001: on Linux, let it write the folder (`sudo chown -R 10001 knowledge`), or saves are refused with "could not be written". Docker Desktop on macOS and Windows needs nothing.
 
 ### Knowledge in a GitHub repo
+
+Keep the knowledge in a GitHub repo and every change is a pull request you review and merge; a merge goes live. To set it up:
+
+1. **Make a private repo** with a `knowledge/` folder holding your knowledge files (start from `examples/eventco`), on a base branch such as `master`. Run `wingman check knowledge` on it first: a commit that fails the checks never goes live.
+2. **Make a [fine-grained token](https://github.com/settings/personal-access-tokens)** for that one repo with **Contents: Read and write** and **Pull requests: Read and write**.
+3. **Set** `KNOWLEDGE_REPO=owner/name` and `KNOWLEDGE_GITHUB_TOKEN` in `.env` (and `KNOWLEDGE_BRANCH`, `KNOWLEDGE_PATH` if yours differ), then restart. Wingman reads the branch, checks it and makes it live; the Knowledge page shows the live commit.
+4. **Add a webhook** (optional, for seconds instead of the 5-minute check): payload URL `PUBLIC_BASE_URL` + `/webhooks/github`, content type `application/json`, the events **Pushes** and **Pull requests**, and a long random secret that you also set as `KNOWLEDGE_WEBHOOK_SECRET`.
+5. **Edit, try, publish, merge.** Edits on the Knowledge page (or `PUT /api/knowledge/files/{name}`) go to a draft branch, not to leads. **Try the draft** shows the reply Wingman would draft from it beside the live one. **Publish as a pull request** opens the PR; review and merge it on GitHub, and it goes live.
+6. **Wingman's own changes** (a templates **Refresh**, approving the setup agent's proposals, Meta's decision on a template you submitted) each open a PR of their own, listed under **Open changes from Wingman**; they go live when you merge them.
+
+If a commit on the base branch fails the checks, the previous version keeps serving and the Knowledge page says why; fix it with another commit. If one of Wingman's PRs can't take in what went live since it was opened, the change is refused as a conflict (`409 conflict`) until you merge or close that PR on GitHub. The details:
 
 To keep the knowledge in a GitHub repo, so every change is a commit you can review, set `KNOWLEDGE_REPO` (`owner/name`) and `KNOWLEDGE_GITHUB_TOKEN` in `.env`. The token is a [fine-grained token](https://github.com/settings/personal-access-tokens) for that one repo with **Contents: Read and write** and **Pull requests: Read and write** (Wingman commits your edits to a draft branch and publishes it as a pull request; it never pushes to the base branch or merges); it is never shown on a page, sent in an API answer or event, or logged. Wingman reads the files in `KNOWLEDGE_PATH` (`knowledge` by default) on the base branch `KNOWLEDGE_BRANCH` (`master`) through GitHub's API: no git or checkout is needed.
 
@@ -600,7 +611,7 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 3. ~~**Setup agent:** reading your WhatsApp templates, proposing your conversion path, reviewing and applying it on the Setup page, drafting the templates you are missing and submitting them to WhatsApp.~~ Done (see [Setup agent](#setup-agent-a-proposed-path-from-your-templates)).
 4. ~~**Conversion path:** interest levels, moving leads along the path, facts every lead must see, a call list and briefs for hand-offs, sending the path's templates, and conversion tracking.~~ Done (see [Conversion path](#conversion-path) and [Insights](#insights-what-wingman-notices-about-each-lead)).
 5. ~~**APIs for outside systems:** everything the dashboard does, through the API (one lead's details and its offering, call briefs, template proposals, knowledge, the setup agent and template drafts, settings and numbers), with an API key per system and a record of each key's calls and Claude spend.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
-6. **Knowledge in a GitHub repo:** the knowledge folder follows a repo's base branch; a dashboard edit is a draft you can try against a lead, **Publish** opens a pull request, and a merge goes live. Wingman's own changes (templates refresh, the setup agent) open pull requests of their own.
+6. ~~**Knowledge in a GitHub repo:** the knowledge folder follows a repo's base branch; a dashboard edit is a draft you can try against a lead, **Publish** opens a pull request, and a merge goes live. Wingman's own changes (templates refresh, the setup agent) open pull requests of their own.~~ Done (see [Knowledge in a GitHub repo](#knowledge-in-a-github-repo)).
 7. **Evals, metrics and learning** from what converted.
 8. **MCP server**, so you can ask Claude "who's warm today?", built on the same API.
 
