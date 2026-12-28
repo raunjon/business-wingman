@@ -656,16 +656,33 @@ class RefreshThread(threading.Thread):
 
 
 class SyncThread(threading.Thread):
-    """Calls `holder.sync()` every `interval` seconds until `stop()` (repo mode). Never raises."""
+    """Calls `holder.sync()` every `interval` seconds until `stop()` (repo mode), and soon after
+    `wake()` (GitHub's webhook, BW-112). Never raises.
 
-    def __init__(self, holder: KnowledgeHolder, interval: float):
+    A wake waits until no other wake has come for `settle` seconds, so a burst of pushes runs one
+    sync after the last of them instead of one per push."""
+
+    def __init__(self, holder: KnowledgeHolder, interval: float, settle: float = 1.0):
         super().__init__(name="wingman-knowledge-sync", daemon=True)
         self._holder = holder
         self._interval = interval
+        self._settle = settle
         self._stopping = threading.Event()
+        self._woken = threading.Event()
+
+    def wake(self) -> None:
+        """Sync soon. Returns at once; never waits for the sync."""
+        self._woken.set()
 
     def run(self) -> None:
-        while not self._stopping.wait(self._interval):
+        while not self._stopping.is_set():
+            if self._woken.wait(self._interval):
+                # Woken: let a burst settle, then sync once.
+                while self._woken.is_set() and not self._stopping.is_set():
+                    self._woken.clear()
+                    self._stopping.wait(self._settle)
+            if self._stopping.is_set():
+                return
             try:
                 self._holder.sync()
             except Exception as error:
@@ -673,5 +690,6 @@ class SyncThread(threading.Thread):
 
     def stop(self, timeout: float = 10) -> None:
         self._stopping.set()
+        self._woken.set()
         if self.is_alive():
             self.join(timeout)
