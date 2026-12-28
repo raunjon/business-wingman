@@ -3,6 +3,10 @@
 The copy is a consistent snapshot made with SQLite's backup API while the source stays in use;
 the source is opened read-only and never written. The copy is then a file of its own: the
 preview's migrations, worker and drafts touch only it.
+
+What the source's own system set over the API (where replies and events go, and their secrets:
+`integration_settings`, BW-129) is removed from the copy, so a preview never posts to that
+system or signs with its secrets.
 """
 
 import os
@@ -45,12 +49,22 @@ def copy_database(source: Path, target: Path) -> str:
             to_db = sqlite3.connect(partial)
             try:
                 from_db.backup(to_db)
+                _drop_integration(to_db)
             finally:
                 to_db.close()
             os.replace(partial, target)
         finally:
             partial.unlink(missing_ok=True)
     return revision
+
+
+def _drop_integration(db: sqlite3.Connection) -> None:
+    """Clears the copied integration settings (a source from before 0034 has no such table)."""
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'integration_settings'"
+    ).fetchone():
+        db.execute("DELETE FROM integration_settings")
+        db.commit()
 
 
 def _read_only(path: Path) -> sqlite3.Connection:

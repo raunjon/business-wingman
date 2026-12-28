@@ -34,6 +34,7 @@ from wingman_leads.channels.whatsapp_templates import MetaTemplates
 from wingman_leads.core.changes import ChangeFeed
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.event_sender import EventSender, EventThread
+from wingman_leads.core.integration import Integration
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.opening import ClaudeOpener, FakeOpener, OpeningWriter
 from wingman_leads.core.worker import WorkerThread
@@ -99,13 +100,19 @@ class AppDeps:
     claude: Any = None
     # Writes the brief's suggested opening line (BW-80).
     opener: OpeningWriter = field(default_factory=FakeOpener)
+    # Where relay replies and events go (BW-129), read by the relay channel, the event sender
+    # and the events hook. None: `create_app` makes one from the settings, which only the API
+    # and the event sender then see.
+    integration: Integration | None = None
 
 
 def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> AppDeps:
     """Everything a running Wingman needs, from its settings. Loading the knowledge raises
     ``KnowledgeError`` if the folder has problems; pass an already loaded ``holder`` to skip."""
+    # Loaded from the database by `create_app`, once the tables exist.
+    integration = Integration(settings)
     session_factory = make_session_factory(
-        make_engine(settings.database_url), events=settings.events_configured
+        make_engine(settings.database_url), events=integration.events_enabled
     )
     holder = holder if holder is not None else make_holder(settings, session_factory)
     client = None
@@ -125,7 +132,9 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         notifier: Notifier = NtfyNotifier(settings.ntfy_url, settings.ntfy_topic, httpx.Client())
     else:
         notifier = NullNotifier()
-    core = MessagingCore(make_channels(settings), lambda: holder.current.settings.debounce_seconds)
+    core = MessagingCore(
+        make_channels(settings, integration), lambda: holder.current.settings.debounce_seconds
+    )
     return AppDeps(
         settings=settings,
         holder=holder,
@@ -136,6 +145,7 @@ def build_deps(settings: Settings, holder: KnowledgeHolder | None = None) -> App
         templates_source=make_templates_source(settings),
         claude=client,
         opener=opener,
+        integration=integration,
     )
 
 
@@ -152,18 +162,11 @@ def make_templates_source(settings: Settings) -> TemplateSource | None:
     )
 
 
-def make_channels(settings: Settings) -> dict[str, Channel]:
+def make_channels(settings: Settings, integration: Integration) -> dict[str, Channel]:
     """The simulator and the relay (leads passed in through the messaging API) always; the
-    WhatsApp Cloud API when its token and phone number id are set."""
-    relay = (
-        RelayChannel(
-            settings.relay_send_url,
-            settings.relay_secret.get_secret_value(),
-            client=httpx.Client(),
-        )
-        if settings.relay_configured
-        else RelayChannel(None, None)
-    )
+    WhatsApp Cloud API when its token and phone number id are set. The relay's address and
+    secret are read from `integration` on each send (BW-129)."""
+    relay = RelayChannel(client=httpx.Client(), target=integration.relay)
     channels: dict[str, Channel] = {"simulator": SimulatorChannel(), "relay": relay}
     if settings.whatsapp_configured:
         channels["whatsapp_cloud"] = WhatsAppCloudChannel(
@@ -185,9 +188,8 @@ def make_holder(
         token=api_token(settings.offerings_api_token), saved_copy=settings.offerings_saved_copy
     )
     if session_factory is None:
-        session_factory = make_session_factory(
-            make_engine(settings.database_url), events=settings.events_configured
-        )
+        # Only read here; `create_app` writes through the app's own sessions (events on or off).
+        session_factory = make_session_factory(make_engine(settings.database_url))
     return KnowledgeHolder(
         settings.knowledge_dir,
         api,
@@ -242,13 +244,11 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         worker = refresher = sender = syncer = None
-        if start_worker and deps.settings.events_configured:
+        if start_worker:
+            # Always running: with no events URL a pass sends nothing, and one set over the API
+            # is used from the next pass.
             sender = EventThread(
-                EventSender(
-                    deps.settings.events_url,
-                    deps.settings.events_secret.get_secret_value(),
-                    client=httpx.Client(),
-                ),
+                EventSender(client=httpx.Client(), target=integration.events),
                 deps.session_factory,
                 deps.clock,
                 deps.settings.events_interval_seconds,
@@ -278,12 +278,13 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
             if worker is not None:
                 worker.stop()
 
+    integration = (deps.integration or Integration(deps.settings)).load(deps.session_factory)
     # Each set of knowledge files that goes live is kept, so it can be seen and restored.
     deps.holder.keep_versions(VersionLog(deps.session_factory))
-    # Offerings sent over the API (BW-130) are kept in the database; a holder built without the
-    # store (a test's) gets it here.
-    if not deps.holder.keeps_sent:
-        deps.holder.keep_sent(SentOfferingsStore(deps.session_factory))
+    # Offerings sent over the API (BW-130) are kept in the database, through the app's sessions
+    # so their `knowledge.changed` is written whenever events are on (BW-129 can switch them on
+    # at any time). A holder built without a store (a test's) reads the kept list here.
+    deps.holder.keep_sent(SentOfferingsStore(deps.session_factory))
     if deps.holder.repo is not None:
         # In repo mode the owner's edits go to a draft branch, not live (BW-113).
         deps.holder.keep_drafts(make_draft_store(deps.settings, deps.holder, deps.session_factory))
@@ -292,6 +293,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.deps = deps
+    app.state.integration = integration
     app.state.knowledge_syncer = (
         SyncThread(deps.holder, deps.settings.knowledge_sync_seconds)
         if deps.holder.repo is not None

@@ -345,3 +345,40 @@ def test_the_offerings_routes_need_a_key(world):
     assert world.client.get("/api/offerings").status_code == 401
     assert world.client.put("/api/offerings", json={"offerings": [EV2]}).status_code == 401
     assert world.client.delete("/api/offerings").status_code == 401
+
+
+def test_a_kept_list_that_didnt_go_live_is_forgotten_by_delete(tmp_path, world, folder):
+    """Codex on #119: a list that failed at start must not come back after DELETE."""
+    send(world, SENT)
+    store = SentOfferingsStore(world.factory)
+    path = folder / "path.yaml"
+    original = path.read_bytes()
+    path.write_bytes(original.replace(b"offering: ev1", b"offering: ev9"))  # fits neither
+    (folder / "offerings.yaml").write_bytes(
+        (folder / "offerings.yaml").read_bytes().replace(b"id: ev1", b"id: ev9")
+    )
+    restarted = KnowledgeHolder(folder, sent=store)
+    assert restarted.offerings_source == "file" and restarted.sent_problems
+
+    assert restarted.clear_offerings().ok
+
+    assert store.load() is None and restarted.sent_problems == []
+    path.write_bytes(original)
+    shutil.copy(EVENTCO / "offerings.yaml", folder / "offerings.yaml")
+    assert KnowledgeHolder(folder, sent=store).offerings_source == "file"
+
+
+def test_a_repo_start_that_falls_back_to_the_folder_keeps_the_sent_list(tmp_path, folder):
+    """Codex on #119: a broken file in the repo mustn't cost the folder its sent offerings."""
+    w = World(tmp_path, holder=KnowledgeHolder(folder), api_key=KEY)
+    send(w, SENT)
+    (folder / "offerings.yaml").unlink()  # the folder relies on the sent list
+    files = {n: (EVENTCO / n).read_bytes() for n in FILES if (EVENTCO / n).exists()}
+    repo = FakeRepo({**files, "faqs.yaml": b"- id: [broken\n"})
+
+    holder = KnowledgeHolder(folder, repo=KnowledgeRepo(repo), sent=SentOfferingsStore(w.factory))
+
+    assert holder.live_commit is None  # started on the folder
+    assert holder.offerings_source == "api"
+    assert [o.id for o in holder.current.offerings] == ["ev1", "ev2", "ev0"]
+    w.engine.dispose()

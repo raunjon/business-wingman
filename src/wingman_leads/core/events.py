@@ -1,8 +1,9 @@
 """Events for the business's own system, written in the same transaction as the change.
 
-With EVENTS_URL set, sessions from `make_session_factory(..., events=True)` watch what they
-flush. At commit the net change becomes events, added to the `events` outbox before the
-transaction commits, so an event is never lost and never written for a change that rolled back.
+With an events URL set (in `.env`, or by your system over the API: core/integration.py),
+sessions from `make_session_factory(..., events=...)` watch what they flush. At commit the net
+change becomes events, added to the `events` outbox before the transaction commits, so an event
+is never lost and never written for a change that rolled back.
 `core.event_sender` posts them later.
 
 What becomes an event:
@@ -43,6 +44,7 @@ Payloads carry no knowledge-file content (no citations, no check details) and no
 """
 
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -89,16 +91,19 @@ _RANK = {
 }
 
 
-def watch(factory: sessionmaker) -> None:
-    """Make every session from `factory` write events."""
-    factory.kw.setdefault("info", {})[_ENABLED] = True
+def watch(factory: sessionmaker, on: Callable[[], bool] | None = None) -> None:
+    """Make every session from `factory` write events: always, or with `on`, whenever it says
+    so at commit time (there is somewhere to send them, core/integration.py)."""
+    factory.kw.setdefault("info", {})[_ENABLED] = True if on is None else on
     sa_event.listen(factory, "after_flush", _after_flush)
     sa_event.listen(factory, "before_commit", _before_commit)
+    sa_event.listen(factory, "after_commit", _after_commit)
     sa_event.listen(factory, "after_soft_rollback", _after_rollback)
 
 
 def enabled(session: Session) -> bool:
-    return bool(session.info.get(_ENABLED))
+    on = session.info.get(_ENABLED)
+    return bool(on() if callable(on) else on)
 
 
 def emit(session: Session, type: str, lead: Lead, data: dict[str, Any], at: datetime) -> None:
@@ -196,7 +201,16 @@ def _before_commit(session: Session) -> None:
 
 
 def _forget(session: Session) -> None:
+    # Also after every outermost commit (`_after_commit`): one made with events off (BW-129:
+    # they can be turned on at any time) flushes after `_before_commit`, and what it touched
+    # must not become events at a later commit of the same session.
     session.info.pop(_SEEN, None)
+
+
+def _after_commit(session: Session) -> None:
+    # Also fired when a savepoint is released, which leaves the outer transaction going.
+    if not session.in_nested_transaction():
+        _forget(session)
 
 
 def _after_rollback(session: Session, previous_transaction) -> None:

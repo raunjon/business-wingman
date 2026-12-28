@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.db.base import UTCDateTime
 from wingman_leads.db.models import (
     Draft,
+    IntegrationSetting,
     KnowledgeDraft,
     KnowledgePull,
     Lead,
@@ -74,6 +75,8 @@ class Cursor:
     # The knowledge pull requests' last change (BW-115), the same way: publishing, and GitHub
     # reporting a PR merged or closed, redraw the Draft panel.
     knowledge_pull: int = 0
+    # When your system last set where replies and events go (BW-129), the same way.
+    integration: int = 0
     # When offerings were last sent over the API (BW-130), the same way; 0 with none kept. A
     # list sent or forgotten redraws the Settings and Knowledge pages.
     sent_offerings: int = 0
@@ -114,6 +117,9 @@ def cursor(session: Session) -> Cursor:
             select(func.sum(TemplateSend.revision)).scalar_subquery(),
             type_coerce(select(func.max(KnowledgeDraft.updated_at)).scalar_subquery(), UTCDateTime),
             type_coerce(select(func.max(KnowledgePull.updated_at)).scalar_subquery(), UTCDateTime),
+            type_coerce(
+                select(func.max(IntegrationSetting.updated_at)).scalar_subquery(), UTCDateTime
+            ),
             type_coerce(select(func.max(SentOfferings.sent_at)).scalar_subquery(), UTCDateTime),
         )
     ).one()
@@ -131,6 +137,7 @@ def cursor(session: Session) -> Cursor:
         sends,
         knowledge_draft,
         knowledge_pull,
+        integration,
         sent_offerings,
     ) = row
     return Cursor(
@@ -144,6 +151,7 @@ def cursor(session: Session) -> Cursor:
         int(sends or 0),
         _micros(knowledge_draft),
         _micros(knowledge_pull),
+        _micros(integration),
         _micros(sent_offerings),
     )
 

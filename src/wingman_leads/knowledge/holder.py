@@ -246,10 +246,14 @@ class KnowledgeHolder:
         return self._current
 
     def keep_sent(self, store: SentOfferingsStore) -> None:
-        """Keep sent offerings in `store` from now on, and make the ones it holds live, if they
-        pass with the live files (the app's way in when the holder was built without one)."""
+        """Keep sent offerings in `store` from now on. A holder built without a store also makes
+        the ones it holds live, if they pass with the live files; one built with a store read
+        them at start, and only changes where it writes."""
         with self._lock:
+            had_store = self._sent_store is not None
             self._sent_store = store
+            if had_store:
+                return
             sent = store.load()
             if sent is None:
                 return
@@ -314,6 +318,14 @@ class KnowledgeHolder:
             raise RuntimeError("clear_offerings() needs a SentOfferingsStore")
         with self._lock:
             if self._sent is None:
+                # A list kept but not live (it didn't pass at start) is forgotten too, or a
+                # restart with files it fits again would bring it back.
+                try:
+                    self._sent_store.clear(datetime.now(UTC), None)
+                except Exception as error:
+                    log.error("sent offerings not forgotten: %s", type(error).__name__)
+                    return self._refused([SENT_NOT_KEPT])
+                self.sent_problems = []
                 return ReloadResult(ok=True, version=self._current.version)
             files = self._files
             url = offerings_url(files)
@@ -852,13 +864,23 @@ class KnowledgeHolder:
 
     def _start(self, files: FolderFiles | None = None) -> tuple[Knowledge, FolderFiles]:
         files = files if files is not None else read_folder(self.folder)
-        if self._sent is not None:
-            try:
-                return _checked(files, None, sent=self._sent.body), files
-            except KnowledgeError as exc:
-                # The folder's offerings start instead; the next list sent replaces them.
-                self._sent = None
-                self._sent_not_live(exc.errors)
+        if self._sent is None:
+            return self._start_own(files)
+        try:
+            return _checked(files, None, sent=self._sent.body), files
+        except KnowledgeError as exc:
+            sent_errors = exc.errors
+        # The files' own offerings start instead, if they pass (the next list sent replaces
+        # them). The sent list is dropped only then: a repo start whose files fail for another
+        # reason falls back to the folder, which must still be tried with it.
+        started = self._start_own(files)
+        self._sent = None
+        self._sent_not_live(sent_errors)
+        return started
+
+    def _start_own(self, files: FolderFiles) -> tuple[Knowledge, FolderFiles]:
+        """Start `files` with their own offerings: offerings.yaml, or fetched from
+        offerings_url (or its saved copy)."""
         url = offerings_url(files)
         if url is None:
             return _checked(files, None), files

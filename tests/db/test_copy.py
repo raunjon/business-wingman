@@ -100,3 +100,23 @@ def test_the_command_says_what_happened(staging, tmp_path):
     assert copied.exit_code == 0 and "Copied" in copied.output
     # 3: nothing copied, for a reason the caller can live with (the preview starts empty).
     assert skipped.exit_code == 3 and "Not copied" in skipped.output
+
+
+def test_the_copy_leaves_out_what_the_source_system_set_over_the_api(staging, tmp_path):
+    # BW-129: staging's relay and events targets and secrets must not reach a preview.
+    with sqlite3.connect(staging) as connection:
+        connection.execute(
+            "INSERT INTO integration_settings (id, relay_send_url, relay_secret, events_url,"
+            " events_secret, updated_at, updated_by) VALUES (1, 'https://real.example/send',"
+            " 'r' || hex(randomblob(20)), 'https://real.example/events',"
+            " 'e' || hex(randomblob(20)), '2026-12-28 10:00:00', 'operator')"
+        )
+    target = tmp_path / "wingman.db"
+
+    copy_database(staging, target)
+
+    with sqlite3.connect(target) as connection:
+        assert connection.execute("SELECT count(*) FROM integration_settings").fetchone() == (0,)
+    with sqlite3.connect(staging) as connection:
+        assert connection.execute("SELECT count(*) FROM integration_settings").fetchone() == (1,)
+    assert names(target) == ["Asha"]

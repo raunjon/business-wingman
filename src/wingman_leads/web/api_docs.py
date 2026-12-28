@@ -49,6 +49,11 @@ AREAS: list[tuple[str, str, tuple[str, ...]]] = [
         ("/api/settings",),
     ),
     (
+        "Your system",
+        "Where replies to relay leads and events go, and the secrets that sign them.",
+        ("/api/integration",),
+    ),
+    (
         "Metrics",
         "The Overview's numbers and the outgoing events (EVENTS_URL) still waiting or dead.",
         ("/api/metrics", "/api/events"),
