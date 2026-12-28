@@ -382,3 +382,33 @@ def test_knowledge_drafts_table_comes_and_goes_with_0029(tmp_path):
         assert "knowledge_drafts" not in tables
         assert conn.execute(text("SELECT count(*) FROM knowledge_versions")).scalar() == 1
     engine.dispose()
+
+
+def test_claude_calls_keep_their_rows_and_take_draft_tries_after_0030(tmp_path):
+    """0030 (BW-114) adds the `draft_try` kind of Claude call."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0029")
+    engine = create_engine(url)
+    insert = (
+        "INSERT INTO claude_calls (id, kind, model, input_tokens, output_tokens,"
+        " cache_read_tokens, cache_write_tokens, at, day) VALUES"
+        " (:id, :kind, 'claude-haiku-5-5', 10, 1, 0, 0, '2026-12-28', '2026-12-28')"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(insert), {"id": 1, "kind": "draft"})
+        with pytest.raises(Exception):  # noqa: B017 - the old CHECK refuses `draft_try`
+            with conn.begin_nested():
+                conn.execute(text(insert), {"id": 9, "kind": "draft_try"})
+
+    command.upgrade(config, "head")
+    with engine.begin() as conn:
+        conn.execute(text(insert), {"id": 2, "kind": "draft_try"})
+        kinds = dict(conn.execute(text("SELECT id, kind FROM claude_calls")).all())
+    assert kinds == {1: "draft", 2: "draft_try"}
+
+    command.downgrade(config, "0029")
+    with engine.connect() as conn:
+        kinds = dict(conn.execute(text("SELECT id, kind FROM claude_calls")).all())
+    assert kinds == {1: "draft", 2: "draft"}
+    engine.dispose()

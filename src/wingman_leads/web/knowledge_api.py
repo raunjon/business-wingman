@@ -24,6 +24,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
+from wingman_leads.core import draft_try
 from wingman_leads.knowledge.drafts import NOT_SYNCED
 from wingman_leads.knowledge.github import commit_url
 from wingman_leads.knowledge.holder import (
@@ -359,6 +360,36 @@ def restore(request: Request, version_id: int) -> Changed:
     return _changed(holder.edit_restore(kept.files), _drafting(holder))
 
 
+class TryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lead_id: int | None = Field(
+        default=None, description="Draft a reply to this lead's conversation."
+    )
+    message: str | None = Field(
+        default=None,
+        max_length=draft_try.MAX_MESSAGE,
+        description="Or a message from a new lead (used when `lead_id` is not given).",
+    )
+
+
+class TrySide(BaseModel):
+    version: str = Field(description="The knowledge version this side was drafted from.")
+    reply: str | None = Field(description="The drafted reply; null when none was drafted.")
+    citations: list[str] = Field(description="The entry ids the reply cites.")
+    needs_person: bool = Field(
+        description="A person would have to answer: the model said so, or a check failed."
+    )
+    reasons: list[str] = Field(description="Why a person would have to answer.")
+    error: str | None = Field(description="Why no reply was drafted.")
+    model: str
+
+
+class TryOut(BaseModel):
+    live: TrySide
+    draft: TrySide
+
+
 _NO_DRAFT = {
     404: {
         "model": ErrorBody,
@@ -413,6 +444,53 @@ def discard_draft(request: Request) -> Response:
     if not result.ok:
         raise ApiError(502, "github_failed", result.errors[0])
     return Response(status_code=204)
+
+
+@router.post(
+    "/draft/try",
+    response_model=TryOut,
+    responses={
+        **_AUTH,
+        404: {
+            "model": ErrorBody,
+            "description": "`no_draft`, `not_from_repo`, or `unknown_lead`.",
+        },
+        409: {
+            "model": ErrorBody,
+            "description": "`draft_failing`: the draft doesn't pass the checks (`error.problems`).",
+        },
+        422: {
+            "model": ErrorBody,
+            "description": "`no_input`: neither `lead_id` nor `message`; `empty_lead`: the "
+            "lead has no messages.",
+        },
+    },
+    summary="Try the draft: its reply beside the live one",
+    description="Drafts a reply to a lead's conversation, or to one message, from the live "
+    "knowledge and from the draft, with the same drafter and inputs a real draft gets. "
+    "Nothing is sent or saved; the two Claude calls are counted against this key.",
+)
+def try_the_draft(request: Request, body: TryBody) -> TryOut:
+    deps = request.app.state.deps
+    _draft_store(deps.holder)
+    try:
+        result = draft_try.try_draft(
+            deps.holder,
+            deps.session_factory,
+            deps.drafter,
+            deps.clock(),
+            lead_id=body.lead_id,
+            message=body.message if body.lead_id is None else None,
+            api_key_id=request.state.api_key.id,
+        )
+    except draft_try.TryRefused as refused:
+        status = {"draft_failing": 409, "no_input": 422, "empty_lead": 422}.get(refused.code, 404)
+        extra = {"problems": refused.problems} if refused.problems else None
+        raise ApiError(status, refused.code, refused.message, extra=extra) from None
+    return TryOut(
+        live=TrySide(**vars(result.live)),
+        draft=TrySide(**vars(result.draft)),
+    )
 
 
 def _drafting(holder) -> bool:

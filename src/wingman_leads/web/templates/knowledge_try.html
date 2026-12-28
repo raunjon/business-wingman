@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Try the draft · Wingman{% endblock %}
+{% macro side(title, s) -%}
+<section class="card panel try-side" aria-labelledby="{{ title | lower }}-heading">
+  <h2 id="{{ title | lower }}-heading">{{ title }} <code>{{ s.version }}</code></h2>
+  {% if s.reply %}
+  <blockquote class="try-reply">{{ s.reply }}</blockquote>
+  {% else %}
+  <p class="muted">No reply was drafted.</p>
+  {% endif %}
+  <dl class="facts">
+    <dt>Cites</dt><dd>{% if s.citations %}{% for c in s.citations %}<code>{{ c }}</code>{% if not loop.last %}, {% endif %}{% endfor %}{% else %}nothing{% endif %}</dd>
+    <dt>Needs a person</dt><dd>{% if s.needs_person %}yes{% else %}no{% endif %}</dd>
+  </dl>
+  {% if s.reasons %}<ul class="muted small">{% for r in s.reasons %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
+</section>
+{%- endmacro %}
+{% block content %}
+<p><a href="/knowledge#knowledge-draft" class="back">&larr; Knowledge</a></p>
+<h1>Try the draft</h1>
+<p>
+  The reply Wingman would draft from the draft knowledge, beside the one from the live
+  knowledge. Nothing is sent or saved.
+  {% if fake %}The drafter is the fake one, so this costs nothing.{% else %}This makes two Claude calls, counted as Wingman's own spend.{% endif %}
+</p>
+
+<form method="post" action="/knowledge/draft/try" class="card panel">
+  <label for="lead_id">A lead's conversation</label>
+  <select id="lead_id" name="lead_id">
+    <option value="">None: use the message below</option>
+    {% for l in leads %}
+    <option value="{{ l.id }}"{% if l.id == lead_id %} selected{% endif %}>{{ l.display_name or l.external_id }} (#{{ l.id }})</option>
+    {% endfor %}
+  </select>
+  <label for="message">Or a message from a new lead</label>
+  <textarea id="message" name="message" rows="3" maxlength="4000">{{ message }}</textarea>
+  <p><button type="submit" class="button">Try it</button></p>
+</form>
+
+{% if refused %}
+<div class="error" role="alert" id="try-refused">
+  <p><strong>Not tried.</strong> {{ refused.message }}</p>
+  {% if refused.problems %}<ul>{% for p in refused.problems %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}
+</div>
+{% endif %}
+
+{% if result %}
+<div class="try-sides" id="try-result">
+  {{ side("Live", result.live) }}
+  {{ side("Draft", result.draft) }}
+</div>
+{% endif %}
+{% endblock %}
