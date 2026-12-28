@@ -313,16 +313,18 @@ class DraftStore:
                             code="pending",
                         )
                     return PublishResult(ok=True, pull=_pull_view(existing))
-                if not row.problems:
-                    # The row's problems are from its last write: with offerings_url the draft
-                    # can stop passing with no commit at all (the API dropped an offering).
-                    _, live = self._holder.live_snapshot()
-                    try:
-                        self._holder.check_set(_overlay(live, row.files))
-                    except KnowledgeError as exc:
-                        row.problems = list(exc.errors)
-                        row.updated_at = utcnow()
-                        session.commit()
+                # The row's problems are from its last write: with offerings_url the draft can
+                # stop passing with no commit at all (the API dropped an offering), or pass
+                # again (the API is back). Check it now, either way.
+                _, live = self._holder.live_snapshot()
+                try:
+                    problems = self._holder.check_set(_overlay(live, row.files)) and []
+                except KnowledgeError as exc:
+                    problems = list(exc.errors)
+                if problems != list(row.problems):
+                    row.problems = problems
+                    row.updated_at = utcnow()
+                    session.commit()
                 if row.problems:
                     return PublishResult(ok=False, errors=list(row.problems), code="draft_failing")
                 if row.state == "conflict":
@@ -727,6 +729,51 @@ class DraftStore:
             lines.append(f"Wingman: {self._link.rstrip('/')}/knowledge")
         return "\n".join(lines)
 
+    def _onto_base(
+        self,
+        row: KnowledgeDraft,
+        base: str,
+        live: Mapping[str, bytes],
+        files: Mapping[str, str | None],
+        conflicted: Sequence[str],
+        changes: Mapping[str, bytes | None],
+        message: str,
+    ) -> str:
+        """A save on a published draft whose base moved: the new head, built on the PR's head
+        with the base merged in by GitHub, then this save. The files that conflicted with the
+        base first take the base's text, so GitHub's merge is clean; the save then puts the
+        draft's text back. Done on a scratch branch, so the PR's branch moves once, by
+        fast-forward (the caller's). Raises `GitHubConflict` if the merge still conflicts."""
+        draft_set = _overlay(live, files)
+        start = row.head_commit
+        if conflicted:
+            start = self._writer.commit_files(
+                start,
+                self._folder,
+                {n: live.get(n) for n in conflicted},
+                "Knowledge: take the base's " + ", ".join(conflicted) + " before resolving",
+                self._author,
+            )
+        scratch = f"wingman/merge-{start[:12]}"
+        self._writer.set_branch(scratch, start)
+        try:
+            merged = self._writer.merge_into(
+                scratch, base, f"Knowledge: bring {row.branch} up to date"
+            )
+            names = [n for n in FILES if n in conflicted or n in changes]
+            return self._writer.commit_files(
+                merged or start,
+                self._folder,
+                {n: draft_set.get(n) for n in names},
+                message,
+                self._author,
+            )
+        finally:
+            try:
+                self._writer.delete_branch(scratch)
+            except GitHubError as exc:
+                log.warning("knowledge draft: scratch branch %s not deleted: %s", scratch, exc)
+
     def _is_published(self, branch: str) -> bool:
         """Whether `branch` has an open (or opening) pull request: others may push to it."""
         with self._sessions() as session:
@@ -935,6 +982,8 @@ class DraftStore:
             return self._refused([PR_MERGED], code="pr_merged")
         files = dict(row.files) if row is not None else {}
         bases = dict(row.bases) if row is not None else {}
+        # What conflicted before this save: a published draft resolving them takes the base in.
+        conflicted = _settle(files, bases, live)[2]
         for name, content in changes.items():
             files[name] = _text(content)
             # The owner's save of a file settles a conflict over it: theirs wins, on this base.
@@ -951,12 +1000,14 @@ class DraftStore:
 
         published = row is not None and self._is_published(row.branch)
         on_base = row is None or row.base_commit == base
+        through_base = published and not on_base and not conflicts
         if published:
             # Others may push to a PR's branch: build on its head and move it by fast-forward
-            # only. A new base comes in by a merge on GitHub (`_reconcile`), never a rebuild.
+            # only. A new base comes in by a merge on GitHub, never a rebuild.
             parent = row.head_commit
             commit_changes = changes
-            base = row.base_commit
+            if not through_base:
+                base = row.base_commit
         elif on_base:
             parent = row.head_commit if row is not None else base
             commit_changes = changes
@@ -970,9 +1021,12 @@ class DraftStore:
             commit_changes = changes
             base = row.base_commit
         try:
-            head = self._writer.commit_files(
-                parent, self._folder, commit_changes, message, self._author
-            )
+            if through_base:
+                head = self._onto_base(row, base, live, files, conflicted, changes, message)
+            else:
+                head = self._writer.commit_files(
+                    parent, self._folder, commit_changes, message, self._author
+                )
             if published:
                 self._writer.advance_branch(row.branch, head)
             else:

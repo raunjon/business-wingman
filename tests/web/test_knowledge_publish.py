@@ -118,18 +118,23 @@ def test_the_owner_titles_the_pr_on_the_page(world, github):
     assert "Publish as a pull request" not in page
 
 
-def test_publish_is_refused_with_no_draft_a_failing_draft_or_a_conflict(world, github):
+def test_publish_is_refused_with_no_draft_a_failing_draft_or_a_conflict(world, github, monkeypatch):
+    from wingman_leads.knowledge.holder import KnowledgeError
+
     r = publish(world)
     assert r.status_code == 404 and r.json()["error"]["code"] == "no_draft"
 
     save(world)
-    with world.factory() as s:
-        row = s.scalars(select(KnowledgeDraft)).first()
-        row.problems = ["faqs.yaml: broken"]
-        s.commit()
+    real = world.holder.check_set
+
+    def failing(raw):
+        raise KnowledgeError(["faqs.yaml: broken"])
+
+    monkeypatch.setattr(world.holder, "check_set", failing)
     r = publish(world)
     assert r.status_code == 409 and r.json()["error"]["code"] == "draft_failing"
     assert r.json()["error"]["problems"] == ["faqs.yaml: broken"]
+    monkeypatch.setattr(world.holder, "check_set", real)
 
     with world.factory() as s:
         row = s.scalars(select(KnowledgeDraft)).first()
@@ -485,3 +490,57 @@ def test_publish_checks_the_draft_again_first(world, github, monkeypatch):
     assert "ev9" in r.json()["error"]["problems"][0]
     assert github.pulls == {} and pulls(world) == []
     assert draft(world).problems == ["path.yaml: offering 'ev9' is not in the offerings"]
+
+
+def test_resolving_a_published_conflict_brings_the_base_into_the_pr(world, github):
+    """Codex on #106: saving a conflicted file of a published draft again commits the
+    resolution with the new base in its history (merged by GitHub), keeping a reviewer's
+    commit, so the PR can be merged."""
+    save(world)
+    publish(world)
+    files = dict(github.branch_files(DRAFT))
+    files["policies.md"] = files["policies.md"].replace(b"48 hours", b"24 hours")
+    github.push("r" * 40, files, branch=DRAFT)
+    base = dict(github.branch_files("master"))
+    base["faqs.yaml"] = base["faqs.yaml"].replace(OLD.encode(), b"No parking at all", 1)
+    base["settings.yaml"] = base["settings.yaml"] + b"# a base change\n"
+    github.push("b" * 40, base)
+    world.holder.sync()
+    assert draft(world).state == "conflict"
+
+    save(world, old="Paid parking", new="Paid valet parking")
+
+    row = draft(world)
+    assert row.state == "open" and row.base_commit == "b" * 40
+    assert row.head_commit == github.refs[DRAFT]
+    ancestry = set(github._ancestors(github.refs[DRAFT]))
+    assert {"r" * 40, "b" * 40} <= ancestry
+    branch = github.branch_files(DRAFT)
+    assert b"Paid valet parking" in branch["faqs.yaml"]
+    assert b"24 hours" in branch["policies.md"]
+    assert b"# a base change" in branch["settings.yaml"]
+    assert not any(ref.startswith("wingman/merge") for ref in github.refs)
+    # Nothing left to merge: the next sync's merge of the base is a no-op.
+    world.holder.sync()
+    assert github.refs[DRAFT] == row.head_commit
+
+
+def test_publish_clears_a_failure_once_the_draft_passes_again(world, github, monkeypatch):
+    """Codex on #106: a check failure stored by Publish (the offerings API was down) is
+    checked again on the next Publish, not trusted."""
+    from wingman_leads.knowledge.holder import KnowledgeError
+
+    save(world)
+    real = world.holder.check_set
+
+    def failing(raw):
+        raise KnowledgeError(["offerings: the API did not answer"])
+
+    monkeypatch.setattr(world.holder, "check_set", failing)
+    assert publish(world).status_code == 409
+    monkeypatch.setattr(world.holder, "check_set", real)
+
+    r = publish(world)
+
+    assert r.status_code == 201, r.text
+    assert draft(world).problems == []
