@@ -508,7 +508,7 @@ class LeadEvent(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-KnowledgeHow = Literal["start", "save", "reload", "restore"]
+KnowledgeHow = Literal["start", "save", "reload", "restore", "sync"]
 
 
 class KnowledgeVersion(Base):
@@ -527,6 +527,8 @@ class KnowledgeVersion(Base):
     changed: Mapped[list[str]] = mapped_column(JSON)
     # File name -> text, for the files that existed (offerings.yaml is absent with offerings_url).
     files: Mapped[dict[str, str]] = mapped_column(JSON)
+    # The repo commit the files came from (BW-111): set for `sync`, None for everything else.
+    commit: Mapped[str | None] = mapped_column(String(64))
 
 
 class SetupProposal(Base):

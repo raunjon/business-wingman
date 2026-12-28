@@ -98,6 +98,14 @@ Your own system can do the same with the API key, with the same checks. `GET /ap
 
 With docker compose the knowledge folder is mounted writable so the editor can save into it. The app runs as user id 10001: on Linux, let it write the folder (`sudo chown -R 10001 knowledge`), or saves are refused with "could not be written". Docker Desktop on macOS and Windows needs nothing.
 
+### Knowledge in a GitHub repo
+
+To keep the knowledge in a GitHub repo, so every change is a commit you can review, set `KNOWLEDGE_REPO` (`owner/name`) and `KNOWLEDGE_GITHUB_TOKEN` in `.env`. The token is a [fine-grained token](https://github.com/settings/personal-access-tokens) for that one repo with **Contents: Read** (Wingman only reads for now); it is never shown on a page, sent in an API answer or event, or logged. Wingman reads the files in `KNOWLEDGE_PATH` (`knowledge` by default) on the base branch `KNOWLEDGE_BRANCH` (`master`) through GitHub's API: no git or checkout is needed.
+
+On start, Wingman reads the branch's newest commit, checks it like `wingman check`, writes it to the knowledge folder (`KNOWLEDGE_DIR`, created if missing) and makes it live. It checks for a new commit every `KNOWLEDGE_SYNC_SECONDS` (5 minutes by default) and when you press **Reload**; an unchanged commit fetches nothing. A commit whose files fail the checks never goes live: the previous version keeps serving and the problems show on the knowledge page. If GitHub can't be reached at start (a wrong token, a missing repo, no network), Wingman starts on the folder as it is and says why, then keeps trying. The knowledge page shows the repo, the live commit (linked to GitHub), when it last synced and the last problem; `GET /api/knowledge` gives the same under `repo`. Each commit that goes live is kept as a version (`how` `sync`, with its `commit`) and sends `knowledge.synced`.
+
+While the knowledge follows a repo, change it there: the editor, restores and Wingman's own writes (the templates refresh, the setup agent, and `wingman templates refresh` or `wingman setup` without a folder argument) are refused with "knowledge comes from owner/name; change it there" (`409 from_repo` on the API), and a file edited by hand in the folder is replaced by the next commit. Leave `KNOWLEDGE_REPO` empty to keep using the folder alone.
+
 ### Offerings from your own system
 
 If your events, prices or stock already live in another system, serve the offerings from it as JSON instead of keeping `offerings.yaml` up to date. Delete `offerings.yaml` and add the address to `settings.yaml`:
@@ -496,7 +504,8 @@ Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 c
 | `lead.converted` | The lead converted: the confirmation template was sent, or it was marked converted | `conversion`: `offering_id`, `how` (`sent`, `reported`, `desk` or `api`), `message_id`, `converted_at` |
 | `lead.interest_changed` | How interested the lead looks changes (warm, cool, cold) | `interest`: `level`, `reasons`, `rules_version`, `at`; `previous`: `level`, `reasons` (null the first time) |
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
-| `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, or new offerings at `offerings_url`. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the fetched offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`) |
+| `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, new offerings at `offerings_url`, or a sync from the knowledge repo. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the fetched offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`, `sync`) |
+| `knowledge.synced` | With `KNOWLEDGE_REPO` set, the knowledge was synced from a new commit on the repo's base branch (sent after `knowledge.changed` when files changed). `lead` is null | `commit` (the commit now live), `version` |
 | `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`), `target`, `before`, `after`, `by` (the key's name, or `dashboard`), `forced` |
 | `setup.proposal_ready` | A setup run finished (from the Setup page or `POST /api/setup/runs`). `lead` is null | `run_id`, `proposal_id` (null when it failed before proposing), `error`, `cost_usd` |
 | `template.status_changed` | Meta reviewed a submitted template draft, or changed its category; an approved one is in templates.yaml by then. `lead` is null | `draft_id`, `name`, `language`, `meta_id`, `status`, `reason`, `category`, `recategorised` |
@@ -541,6 +550,11 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `AUTO_READY_MIN_UNEDITED_RATE` | `0.9` | ...and sent at least this share of them unedited. |
 | `OFFERINGS_API_TOKEN` | | Sent as a bearer token when `settings.yaml` sets `offerings_url`. |
 | `OFFERINGS_REFRESH_SECONDS` | `300` | How often offerings from `offerings_url` are fetched again. |
+| `KNOWLEDGE_REPO` | | A GitHub repo (`owner/name`) the knowledge follows; see [Knowledge in a GitHub repo](#knowledge-in-a-github-repo). Unset: the folder is the knowledge. |
+| `KNOWLEDGE_BRANCH` | `master` | The repo's base branch: what is live. |
+| `KNOWLEDGE_PATH` | `knowledge` | The folder in the repo that holds the knowledge files (empty for the repo's root). |
+| `KNOWLEDGE_GITHUB_TOKEN` | | A fine-grained GitHub token for that one repo, required with `KNOWLEDGE_REPO`. Never shown or logged. |
+| `KNOWLEDGE_SYNC_SECONDS` | `300` | How often the base branch is checked for a new commit. |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | | The WhatsApp Business Account that holds the number and its templates. With `WHATSAPP_ACCESS_TOKEN` alone (no number connected), it lets Wingman read your templates. |
 | `WHATSAPP_GRAPH_VERSION` | `v23.0` | Graph API version for every call. |

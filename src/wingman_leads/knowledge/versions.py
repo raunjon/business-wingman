@@ -1,10 +1,12 @@
 """Knowledge versions (BW-59): the knowledge files as each version went live, kept in the database.
 
 Everyone signs in with one shared password, so a bad edit can't be traced to a person; instead
-every set of files that goes live (from a dashboard save, a Reload or a restore, and the one live
-at start) is kept, newest first, so it can be seen, compared and restored. Only the newest `KEEP`
-are kept. A copy is added only when the files differ from the newest one kept: an offerings
-refresh, or a Reload with nothing changed, adds nothing.
+every set of files that goes live (from a dashboard save, a Reload, a restore or a sync from a
+repo, and the one live at start) is kept, newest first, so it can be seen, compared and
+restored. Only the newest `KEEP` are kept. A copy is added only when the files differ from the
+newest one kept: an offerings refresh, or a Reload with nothing changed, adds nothing. A sync
+(BW-111) is kept, with its commit, whenever the commit is new, even with the same files, and
+sends `knowledge.synced`.
 
 Offerings fetched from `offerings_url` are not kept: only the files are. Restoring a version puts
 its files back and fetches the offerings again.
@@ -32,6 +34,7 @@ class SavedVersion:
     how: KnowledgeHow
     changed: list[str]
     files: dict[str, str]  # file name -> text, only the files that existed
+    commit: str | None = None  # the repo commit, for a `sync`
 
 
 def as_text(raw: Mapping[str, bytes]) -> dict[str, str]:
@@ -49,15 +52,25 @@ class VersionLog:
         self._sessions = session_factory
 
     def record(
-        self, how: KnowledgeHow, raw: Mapping[str, bytes], version: str, at: datetime | None = None
+        self,
+        how: KnowledgeHow,
+        raw: Mapping[str, bytes],
+        version: str,
+        at: datetime | None = None,
+        *,
+        commit: str | None = None,
     ) -> SavedVersion | None:
-        """Keep `raw` as the newest version, unless the newest one kept has the same files."""
+        """Keep `raw` as the newest version, unless the newest one kept has the same files (and,
+        for a sync, the same commit)."""
+        from wingman_leads.core import events  # core imports knowledge
+
         files = as_text(raw)
         with self._sessions() as session:
             newest = session.scalars(
                 select(KnowledgeVersion).order_by(KnowledgeVersion.id.desc()).limit(1)
             ).first()
-            if newest is not None and newest.files == files:
+            same_files = newest is not None and newest.files == files
+            if same_files and (commit is None or newest.commit == commit):
                 return None
             row = KnowledgeVersion(
                 version=version,
@@ -66,16 +79,17 @@ class VersionLog:
                 # The first one kept has nothing before it to compare with.
                 changed=changed_files(newest.files, files) if newest else [],
                 files=files,
+                commit=commit,
             )
             session.add(row)
             session.flush()
-            if newest is not None:
-                # In the same transaction, so a change is sent once and only if it's kept.
-                from wingman_leads.core import events  # core imports knowledge
-
+            # In the same transaction, so each is sent once and only if the version is kept.
+            if newest is not None and not same_files:
                 events.emit_knowledge_changed(
                     session, version, list(row.changed), how, row.went_live_at
                 )
+            if commit is not None:
+                events.emit_knowledge_synced(session, version, commit, row.went_live_at)
             old = session.scalars(
                 select(KnowledgeVersion.id).order_by(KnowledgeVersion.id.desc()).offset(KEEP)
             ).all()
@@ -116,4 +130,5 @@ def _saved(row: KnowledgeVersion) -> SavedVersion:
         how=row.how,
         changed=list(row.changed),
         files=dict(row.files),
+        commit=row.commit,
     )

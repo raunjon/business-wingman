@@ -20,6 +20,13 @@ offerings fetched again, if they come from an API), written only if they pass. W
 ``keep_versions()``, each set of files that goes live (at start, and from a save, a Reload or a
 restore) is handed to the version log; an offerings refresh is not a new version of the files.
 
+With a repo set (BW-111), the folder follows a GitHub repo's base branch: ``sync()`` reads the
+branch's newest commit through the GitHub API (outside the lock), checks it the same way and, if
+it passes, writes it to the folder and makes it live, kept as a ``sync`` version with its commit.
+It runs at start (a GitHub failure then starts on the folder as it is), on Reload and from a
+background thread. In repo mode the knowledge is changed in the repo, so ``save()`` and
+``restore()`` are refused.
+
 Readers take ``holder.current`` once and use that object for the whole draft. The
 swap is a single reference assignment and ``Knowledge`` objects are not changed
 after loading, so a draft in progress keeps one consistent version even if a reload
@@ -37,6 +44,7 @@ from pathlib import Path
 from typing import Protocol
 
 from wingman_leads.knowledge.check import check_knowledge
+from wingman_leads.knowledge.github import GitHubError
 from wingman_leads.knowledge.loader import (
     FILES,
     OFFERINGS_API,
@@ -67,6 +75,11 @@ CHANGED_ON_DISK = (
 )
 
 
+def from_repo_message(repo: str) -> str:
+    """Why a save or restore is refused while the knowledge follows a repo."""
+    return f"knowledge comes from {repo}; change it there"
+
+
 class _ChangedOnDisk(Exception):
     """A file was changed on disk while a dashboard save or restore was being checked."""
 
@@ -78,7 +91,9 @@ class _ChangedOnDisk(Exception):
 class VersionRecorder(Protocol):
     """Where the files of each version that goes live are kept (`versions.VersionLog`)."""
 
-    def record(self, how, raw: Mapping[str, bytes], version: str) -> object: ...
+    def record(
+        self, how, raw: Mapping[str, bytes], version: str, commit: str | None = None
+    ) -> object: ...
 
     def went_live(self, how: str, version: str) -> None:
         """A new version went live with the same files: only the fetched offerings changed."""
@@ -89,6 +104,45 @@ class ReloadResult:
     ok: bool
     version: str  # the live version after the reload: the new one, or the kept one
     errors: list[str] = field(default_factory=list)
+    # Why it was refused, when that isn't the checks: "from_repo" (a save or restore while the
+    # knowledge follows a repo) or "github" (GitHub couldn't be read).
+    code: str | None = None
+
+
+class RepoReader(Protocol):
+    """What a sync needs from GitHub (`github.GitHubClient`)."""
+
+    repo: str
+
+    def head(self, branch: str) -> str: ...
+
+    def files_at(self, commit: str, folder: str, names) -> dict[str, bytes]: ...
+
+
+@dataclass(frozen=True)
+class KnowledgeRepo:
+    """Where the knowledge comes from in repo mode: a folder on a repo's base branch."""
+
+    reader: RepoReader
+    branch: str = "master"
+    path: str = "knowledge"
+
+    @property
+    def name(self) -> str:
+        return self.reader.repo
+
+
+@dataclass(frozen=True)
+class RepoStatus:
+    """How the last sync went, for the Knowledge page and the API. Never holds the token."""
+
+    repo: str
+    branch: str
+    path: str
+    live_commit: str | None  # None: the folder went live without a sync (GitHub failed at start)
+    checked_at: datetime | None  # the last time GitHub was asked
+    synced_at: datetime | None  # the last time the live commit was confirmed as the head
+    problems: list[str] = field(default_factory=list)  # empty when the last sync went well
 
 
 @dataclass(frozen=True)
@@ -111,27 +165,53 @@ def _checked(files: FolderFiles, offerings_json: bytes | None) -> Knowledge:
 
 
 class KnowledgeHolder:
-    def __init__(self, folder: Path, offerings_api: OfferingsApi | None = None):
+    def __init__(
+        self,
+        folder: Path,
+        offerings_api: OfferingsApi | None = None,
+        repo: KnowledgeRepo | None = None,
+    ):
         self.folder = Path(folder)
         self._api = offerings_api if offerings_api is not None else OfferingsApi()
         self._lock = threading.Lock()
+        # Syncs one at a time, so an older head fetched slowly never lands after a newer one.
+        # GitHub is called under this lock, never under `_lock`.
+        self._sync_lock = threading.Lock()
         self.offerings_status: OfferingsStatus | None = None
         self._versions: VersionRecorder | None = None
-        self._current, self._files = self._start()
+        self._repo = repo
+        self._live_commit: str | None = None
+        self.repo_status: RepoStatus | None = None
+        self._start_how = "start"
+        if repo is None:
+            self._current, self._files = self._start()
+        else:
+            self._current, self._files = self._start_from_repo(repo)
+
+    @property
+    def repo(self) -> KnowledgeRepo | None:
+        return self._repo
+
+    @property
+    def live_commit(self) -> str | None:
+        return self._live_commit
 
     def keep_versions(self, recorder: VersionRecorder) -> None:
         """From now on, hand each set of files that goes live to `recorder`, starting with the
         live one."""
         with self._lock:
             self._versions = recorder
-            self._record("start", self._files)
+            self._record(self._start_how, self._files, self._live_commit)
 
     @property
     def current(self) -> Knowledge:
         return self._current
 
     def reload(self) -> ReloadResult:
-        """Read the files again (and fetch the offerings, if they come from an API)."""
+        """Read the files again (and fetch the offerings, if they come from an API). In repo
+        mode, sync from the repo instead."""
+        if self._repo is not None:
+            return self.sync()
         # The lock serialises reloads and refreshes, so a slow one of older content can never
         # swap in after a newer one. Readers never take it.
         with self._lock:
@@ -165,6 +245,8 @@ class KnowledgeHolder:
         has changed since, the save is refused so nobody's edit is silently overwritten."""
         if name not in FILES:
             return self._refused([f"{name!r} is not one of the knowledge files"])
+        if self._repo is not None:
+            return self._refused([from_repo_message(self._repo.name)], code="from_repo")
         with self._lock:
             if name == OFFERINGS_FILE and self.offerings_url is not None:
                 return self._refused([OFFERINGS_FROM_API])
@@ -196,8 +278,8 @@ class KnowledgeHolder:
                 )
             return result
 
-    def _refused(self, errors: list[str]) -> ReloadResult:
-        return ReloadResult(ok=False, version=self._current.version, errors=errors)
+    def _refused(self, errors: list[str], code: str | None = None) -> ReloadResult:
+        return ReloadResult(ok=False, version=self._current.version, errors=errors, code=code)
 
     def restore(self, files: Mapping[str, str]) -> ReloadResult:
         """Make `files` (name -> text, a kept version's files) the folder's files again, if they
@@ -206,6 +288,8 @@ class KnowledgeHolder:
         unknown = sorted(n for n in files if n not in FILES)
         if unknown:
             return self._refused([f"{n!r} is not one of the knowledge files" for n in unknown])
+        if self._repo is not None:
+            return self._refused([from_repo_message(self._repo.name)], code="from_repo")
         raw = {n: files[n].encode("utf-8") for n in FILES if n in files}
         with self._lock:
             live = self._files
@@ -318,6 +402,84 @@ class KnowledgeHolder:
             except OSError as exc:
                 log.error("%s could not be put back after a failed write: %s", name, exc.strerror)
 
+    def sync(self) -> ReloadResult:
+        """Make the repo's base branch live, if it passes the checks (repo mode only).
+
+        GitHub is read before `_lock` is taken; nothing changes locally when it fails or the
+        files fail a check. A head that is already live fetches nothing."""
+        repo = self._repo
+        if repo is None:
+            raise RuntimeError("sync() needs a repo")
+        with self._sync_lock:
+            try:
+                head = repo.reader.head(repo.branch)
+                if head == self._live_commit:
+                    self._repo_checked([], synced=True)
+                    return ReloadResult(ok=True, version=self._current.version)
+                fetched = repo.reader.files_at(head, repo.path, FILES)
+            except GitHubError as exc:
+                log.warning("knowledge not synced: %s", exc)
+                self._repo_checked([str(exc)])
+                return self._refused([str(exc)], code="github")
+            files = self._repo_files(fetched)
+            with self._lock:
+                before = self._current.version
+                result = self._try(
+                    files,
+                    offerings_url(files),
+                    before_live=lambda: self._write_synced(files.raw),
+                    how="sync",
+                    commit=head,
+                )
+                if result.ok:
+                    self._live_commit = head
+                    log.info(
+                        "knowledge synced from %s at %s: version %s -> %s",
+                        repo.name,
+                        head[:7],
+                        before,
+                        result.version,
+                    )
+                else:
+                    log.warning(
+                        "knowledge at %s %s not made live: %s",
+                        repo.name,
+                        head[:7],
+                        "; ".join(result.errors),
+                    )
+                self._repo_checked(result.errors, synced=result.ok)
+                return result
+
+    def _repo_files(self, fetched: Mapping[str, bytes]) -> FolderFiles:
+        return FolderFiles(
+            folder=self.folder,
+            raw={n: fetched[n] for n in FILES if n in fetched},
+            missing=tuple(n for n in FILES if n not in fetched),
+        )
+
+    def _write_synced(self, raw: Mapping[str, bytes]) -> None:
+        """Make the folder hold exactly `raw`: the repo owns it, so what's on disk is replaced
+        (a file the commit doesn't have is removed)."""
+        disk = read_folder(self.folder).raw
+        changes = {n: raw.get(n) for n in FILES if raw.get(n) != disk.get(n)}
+        self._write(changes, {n: file_version(disk.get(n)) for n in changes})
+
+    def _repo_checked(self, problems: list[str], synced: bool = False) -> None:
+        repo = self._repo
+        if repo is None:
+            return
+        now = datetime.now(UTC)
+        previous = self.repo_status
+        self.repo_status = RepoStatus(
+            repo=repo.name,
+            branch=repo.branch,
+            path=repo.path,
+            live_commit=self._live_commit,
+            checked_at=now,
+            synced_at=now if synced else (previous.synced_at if previous else None),
+            problems=list(problems),
+        )
+
     def refresh(self) -> ReloadResult:
         """Fetch the offerings again, keeping the live files. Does nothing without an API."""
         with self._lock:
@@ -332,6 +494,7 @@ class KnowledgeHolder:
         url: str | None,
         before_live: Callable[[], None] | None = None,
         how: str | None = None,
+        commit: str | None = None,
     ) -> ReloadResult:
         """Check `files` (with offerings fetched from `url`) and make them live if they pass.
 
@@ -369,18 +532,20 @@ class KnowledgeHolder:
             self._current = knowledge
             log.info("knowledge version %s is live", knowledge.version)
         self._files = files
-        kept = self._record(how, files) if how is not None else None
+        kept = self._record(how, files, commit) if how is not None else None
         if new_version and kept is None:
             self._went_live(how or "refresh")
         return ReloadResult(ok=True, version=self._current.version)
 
-    def _record(self, how: str, files: FolderFiles) -> object:
+    def _record(self, how: str, files: FolderFiles, commit: str | None = None) -> object:
         """Keep the live files as a version: what the recorder returns, None when nothing new
         was kept. A failure is logged (and counts as kept); the version stays live."""
         if self._versions is None:
             return None
         try:
-            return self._versions.record(how, files.raw, self._current.version)
+            if commit is None:
+                return self._versions.record(how, files.raw, self._current.version)
+            return self._versions.record(how, files.raw, self._current.version, commit=commit)
         except Exception as error:
             log.error("knowledge version not kept: %s", type(error).__name__)
             return error
@@ -394,8 +559,41 @@ class KnowledgeHolder:
         except Exception as error:
             log.error("knowledge change not announced: %s", type(error).__name__)
 
-    def _start(self) -> tuple[Knowledge, FolderFiles]:
-        files = read_folder(self.folder)
+    def _start_from_repo(self, repo: KnowledgeRepo) -> tuple[Knowledge, FolderFiles]:
+        """Start on the base branch when it can be read and passes the checks; otherwise on the
+        folder as it is, with the problem kept for the Knowledge page."""
+        try:
+            head = repo.reader.head(repo.branch)
+            fetched = repo.reader.files_at(head, repo.path, FILES)
+        except GitHubError as exc:
+            log.warning("knowledge not synced at start, starting on the folder: %s", exc)
+            self._repo_checked([str(exc)])
+            return self._start()
+        files = self._repo_files(fetched)
+        try:
+            knowledge, files = self._start(files)
+        except KnowledgeError as exc:
+            log.warning(
+                "knowledge at %s %s fails its checks, starting on the folder", repo.name, head[:7]
+            )
+            self._repo_checked(exc.errors)
+            return self._start()
+        try:
+            self._write_synced(files.raw)
+        except (OSError, _ChangedOnDisk) as exc:
+            reason = exc.strerror if isinstance(exc, OSError) else "it changed while writing"
+            problem = f"the knowledge folder could not be written ({reason})"
+            log.warning("knowledge not synced at start: %s", problem)
+            self._repo_checked([problem])
+            return self._start()
+        self._live_commit = head
+        self._start_how = "sync"
+        self._repo_checked([], synced=True)
+        log.info("knowledge synced from %s at %s on start", repo.name, head[:7])
+        return knowledge, files
+
+    def _start(self, files: FolderFiles | None = None) -> tuple[Knowledge, FolderFiles]:
+        files = files if files is not None else read_folder(self.folder)
         url = offerings_url(files)
         if url is None:
             return _checked(files, None), files
@@ -450,6 +648,28 @@ class RefreshThread(threading.Thread):
                 self._holder.refresh()
             except Exception as error:
                 log.error("offerings refresh failed: %s", type(error).__name__)
+
+    def stop(self, timeout: float = 10) -> None:
+        self._stopping.set()
+        if self.is_alive():
+            self.join(timeout)
+
+
+class SyncThread(threading.Thread):
+    """Calls `holder.sync()` every `interval` seconds until `stop()` (repo mode). Never raises."""
+
+    def __init__(self, holder: KnowledgeHolder, interval: float):
+        super().__init__(name="wingman-knowledge-sync", daemon=True)
+        self._holder = holder
+        self._interval = interval
+        self._stopping = threading.Event()
+
+    def run(self) -> None:
+        while not self._stopping.wait(self._interval):
+            try:
+                self._holder.sync()
+            except Exception as error:
+                log.error("knowledge sync failed: %s", type(error).__name__)
 
     def stop(self, timeout: float = 10) -> None:
         self._stopping.set()
