@@ -197,11 +197,21 @@ def test_ping_and_other_events_are_acknowledged(world, repo, syncer):
     assert (
         deliver(world, "ping", {"zen": "hi", "repository": {"full_name": REPO}}).status_code == 200
     )
-    pr = {"action": "closed", "pull_request": {"merged": True}, "repository": {"full_name": REPO}}
-    assert deliver(world, "pull_request", pr).status_code == 202
     assert deliver(world, "issues", {"repository": {"full_name": REPO}}).status_code == 202
     time.sleep(0.5)
     assert repo.heads == heads
+
+
+def test_a_pull_request_event_wakes_the_check_of_wingman_s_prs(world, repo, syncer):
+    """BW-115: a PR merged or closed on GitHub is checked soon, not at the next poll; the state
+    is read from GitHub's API by the sync thread, never from the body."""
+    heads = repo.heads
+    pr = {"action": "closed", "pull_request": {"merged": True}, "repository": {"full_name": REPO}}
+    r = deliver(world, "pull_request", pr)
+    assert r.status_code == 202 and r.text == "Check queued"
+    wait_for(lambda: repo.heads > heads)
+    other = {**pr, "repository": {"full_name": "someone/else"}}
+    assert deliver(world, "pull_request", other).text == "Ignored: another repo"
 
 
 @pytest.mark.parametrize(

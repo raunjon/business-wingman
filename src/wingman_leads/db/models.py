@@ -569,6 +569,33 @@ class KnowledgeDraft(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+KnowledgePullState = Literal["opening", "open", "merged", "closed"]
+
+
+class KnowledgePull(Base):
+    """A pull request Wingman opened on the knowledge repo (BW-115): the owner's draft
+    (`kind` "draft"), or a change Wingman makes itself (BW-116). The row is reserved
+    (`opening`, no number yet) before GitHub is asked, so an unknown outcome is looked up by
+    branch later instead of opening a second one. `merged` and `closed` rows are history."""
+
+    __tablename__ = "knowledge_pulls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    branch: Mapped[str] = mapped_column(String(255))
+    title: Mapped[str] = mapped_column(String(255))
+    number: Mapped[int | None] = mapped_column()
+    url: Mapped[str | None] = mapped_column(String(500))
+    state: Mapped[KnowledgePullState] = mapped_column(
+        _choice(KnowledgePullState, "knowledge_pull_state")
+    )
+    # The branch's newest commit GitHub reported, and the commit a merge made on the base.
+    head_commit: Mapped[str | None] = mapped_column(String(64))
+    merge_commit: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class SetupProposal(Base):
     """One run of the setup agent (BW-67): what it proposed for templates.yaml and path.yaml, as
     each file's text before and after and the diff between them, with its reasons, the missing

@@ -767,6 +767,9 @@ class SyncThread(threading.Thread):
                 self._holder.sync()
             except Exception as error:
                 log.error("knowledge sync failed: %s", type(error).__name__)
+            if self._holder.drafts is not None:
+                # What became of Wingman's pull requests (BW-115); never raises.
+                self._holder.drafts.follow()
 
     def stop(self, timeout: float = 10) -> None:
         self._stopping.set()

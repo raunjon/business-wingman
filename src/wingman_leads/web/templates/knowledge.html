@@ -83,6 +83,26 @@
 {% endfor %}</pre>
   {% endfor %}
   {% if not draft.problems %}<p><a href="/knowledge/draft/try" class="button button-quiet">Try the draft</a></p>{% endif %}
+  <div id="draft-publish">
+  {% if pull and pull.state == "open" %}
+  <p><strong>Published as <a href="{{ pull.url }}" rel="noopener noreferrer">PR #{{ pull.number }}</a> (open).</strong>
+    Approve and merge it on GitHub to make it live. Edits saved here update the same pull request.</p>
+  {% elif pull and pull.state == "opening" %}
+  <p class="muted"><strong>Publishing:</strong> GitHub didn't answer when the pull request was opened. Wingman is looking it up by branch and will show it here.</p>
+  {% else %}
+  {% if pull and pull.state == "closed" %}
+  <p class="muted" id="draft-pr-closed"><a href="{{ pull.url }}" rel="noopener noreferrer">PR #{{ pull.number }}</a> was closed without merging. The draft is kept: edit it, publish it again as a new pull request, or discard it.</p>
+  {% endif %}
+  {% if not draft.problems and not draft.conflicts %}
+  <form method="post" action="/knowledge/draft/publish" class="publish-form">
+    <label for="publish-title">Pull request title</label>
+    <input id="publish-title" name="title" maxlength="200" value="{{ publish_title }}" placeholder="Knowledge: {{ draft.changed | join(', ') }}">
+    <p class="muted small">Opens a pull request from <code>{{ draft.branch }}</code> into <code>{{ repo.branch }}</code>. It goes live when it's merged on GitHub; Wingman never merges it.</p>
+    <button type="submit" class="button">Publish as a pull request</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  </div>
   <details class="draft-discard">
     <summary class="button button-quiet">Discard the draft</summary>
     <form method="post" action="/knowledge/draft/discard">
@@ -92,6 +112,12 @@
   </details>
   {% else %}
   <p class="muted small" id="draft-empty">No draft: the files are as they are live. Edits saved here start one.</p>
+  {% if published %}
+  <p class="muted small" id="last-published">Last published: <a href="{{ published.url }}" rel="noopener noreferrer">PR #{{ published.number }}</a>, merged {{ published.updated_at.strftime("%d %b %H:%M UTC") }}.</p>
+  {% endif %}
+  {% endif %}
+  {% if publish_failed %}
+  <div class="error" role="alert" id="publish-failed"><p><strong>Not published.</strong> {{ publish_failed | join(" ") }}</p></div>
   {% endif %}
   {% if discard_failed %}
   <div class="error" role="alert"><p><strong>Not discarded.</strong> {{ discard_failed | join(" ") }}</p></div>
