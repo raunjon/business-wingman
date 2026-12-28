@@ -255,6 +255,11 @@ def _describe(name: str, where: str, exc: ValidationError) -> list[str]:
     return lines
 
 
+def settings_of(raw: dict[str, bytes]) -> BusinessSettings | None:
+    """settings.yaml of a set of files, or None when it doesn't parse."""
+    return _load_settings(raw, [])
+
+
 def _load_settings(raw: dict[str, bytes], errors: list[str]) -> BusinessSettings | None:
     name = "settings.yaml"
     ok, data = _parse_yaml(name, raw, errors)

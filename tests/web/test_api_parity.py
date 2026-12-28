@@ -9,7 +9,7 @@ import pytest
 from fastapi.routing import APIRoute
 from world import World
 
-from wingman_leads.web import api, simulator, webhooks
+from wingman_leads.web import api, github_webhook, simulator, webhooks
 
 KEY = "wk_test_0123456789abcdef0123456789abcdef"
 
@@ -50,6 +50,9 @@ MAPPED: dict[tuple[str, str], tuple[str, str]] = {
         "POST",
         "/api/knowledge/versions/{version_id}/restore",
     ),
+    ("POST", "/knowledge/draft/discard"): ("DELETE", "/api/knowledge/draft"),
+    ("POST", "/knowledge/draft/try"): ("POST", "/api/knowledge/draft/try"),
+    ("POST", "/knowledge/draft/publish"): ("POST", "/api/knowledge/draft/publish"),
     # Setup.
     ("POST", "/setup/run"): ("POST", "/api/setup/runs"),
     ("POST", "/setup/{pid}/approve"): (
@@ -94,6 +97,9 @@ DASHBOARD_ONLY: dict[tuple[str, str], str] = {
         "to revoke the business's other keys."
     ),
     ("POST", "/webhooks/whatsapp"): "Meta's webhook into Wingman, not a dashboard action.",
+    ("POST", "/webhooks/github"): "GitHub's webhook into Wingman (BW-112), signed with "
+    "KNOWLEDGE_WEBHOOK_SECRET, not a dashboard action; Reload is the API's way to sync now "
+    "(POST /api/knowledge/reload).",
     ("POST", "/simulator/send"): "The simulator, for trying Wingman out; off in production.",
     ("POST", "/simulator/run-due"): "The simulator, for trying Wingman out; off in production.",
 }
@@ -117,8 +123,9 @@ def _routes(routes) -> list[APIRoute]:
 @pytest.fixture(scope="module")
 def dashboard(tmp_path_factory) -> set[tuple[str, str]]:
     world = World(tmp_path_factory.mktemp("parity"), api_key=KEY)
-    # WhatsApp's webhook and the simulator are only on the app when they are set up.
+    # The webhooks (WhatsApp's, GitHub's) and the simulator are only on the app when set up.
     routes = _routes(world.client.app.routes) + _routes(webhooks.router.routes)
+    routes += _routes(github_webhook.router.routes)
     routes += _routes(simulator.router.routes)
     world.engine.dispose()
     return {

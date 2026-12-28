@@ -25,10 +25,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
+from sqlalchemy import select
 
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
+from wingman_leads.core import draft_try
+from wingman_leads.db.models import Lead
 from wingman_leads.knowledge import forms
 from wingman_leads.knowledge.check import RULES_FILE, SIGNALS_FILE, path_notices
+from wingman_leads.knowledge.github import commit_url
 from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
     CHANGED_SINCE_OPENED,
@@ -39,6 +43,7 @@ from wingman_leads.knowledge.models import Knowledge, Offering, Stage
 from wingman_leads.knowledge.templates_refresh import RefreshOutcome, refresh_holder
 from wingman_leads.knowledge.versions import KEEP, SavedVersion, VersionLog, as_text
 from wingman_leads.setup_agent.submission import meta_reasons
+from wingman_leads.web import github_webhook
 from wingman_leads.web.auth import require_login
 
 router = APIRouter(dependencies=[Depends(require_login)])
@@ -48,10 +53,10 @@ router = APIRouter(dependencies=[Depends(require_login)])
 def edit_page(request: Request, file: str = FILES[0]) -> Response:
     if file not in FILES:
         raise HTTPException(status_code=404)
-    content, opened = request.app.state.deps.holder.read_file(file)
+    content, opened, from_draft = request.app.state.deps.holder.read_for_edit(file)
     text = (content or b"").decode("utf-8", errors="replace")
     saved = request.query_params.get("saved")
-    return _render_editor(request, file, text, opened, saved=saved)
+    return _render_editor(request, file, text, opened, saved=saved, from_draft=from_draft)
 
 
 @router.post("/knowledge/edit")
@@ -65,14 +70,43 @@ def save_file(
         raise HTTPException(status_code=404)
     # Browsers send a textarea's line breaks as CRLF; the files use plain newlines.
     text = content.replace("\r\n", "\n")
-    result = request.app.state.deps.holder.save(file, text.encode("utf-8"), opened)
+    result = request.app.state.deps.holder.edit(file, text.encode("utf-8"), opened)
     if result.ok:
         return RedirectResponse(
             f"/knowledge/edit?file={file}&saved={result.version}", status_code=303
         )
-    # 409 when someone else's save got there first; 422 when the edit itself doesn't pass.
-    status = 409 if result.errors == [CHANGED_SINCE_OPENED] else 422
-    return _render_editor(request, file, text, opened, failed=result, status_code=status)
+    return _render_editor(request, file, text, opened, failed=result, status_code=_status(result))
+
+
+def _drafting(request: Request) -> bool:
+    """Whether edits go to the draft branch (repo mode, BW-113) rather than live."""
+    holder = request.app.state.deps.holder
+    return holder.repo is not None and holder.drafts is not None
+
+
+def _saved(request: Request, saved: str | None) -> str | None:
+    """The `saved=` version to confirm, if it is still the one the edit made: the live version,
+    or in repo mode the draft's."""
+    if saved is None:
+        return None
+    holder = request.app.state.deps.holder
+    if _drafting(request):
+        draft = holder.drafts.view()
+        return saved if draft is not None and draft.version == saved else None
+    return saved if saved == holder.current.version else None
+
+
+def _status(result) -> int:
+    """409 when someone else's save got there first or GitHub's outcome is unknown; 502 when
+    GitHub failed; 422 when the edit itself doesn't pass."""
+    if result.errors == [CHANGED_SINCE_OPENED] or getattr(result, "code", None) in (
+        "pr_merged",
+        "published",
+    ):
+        return 409
+    if getattr(result, "code", None) == "github":
+        return 502
+    return 422
 
 
 def _render_editor(
@@ -83,10 +117,12 @@ def _render_editor(
     *,
     saved: str | None = None,
     failed: ReloadResult | None = None,
+    from_draft: bool = False,
     status_code: int = 200,
 ) -> Response:
     holder = request.app.state.deps.holder
-    api_url = holder.offerings_url
+    # In repo mode, where the draft takes its offerings from (BW-113).
+    api_url = holder.edit_offerings_url
     return request.app.state.templates.TemplateResponse(
         request,
         "knowledge_edit.html",
@@ -97,7 +133,9 @@ def _render_editor(
             "text": text,
             "opened": opened,
             "version": holder.current.version,
-            "saved": saved if saved == holder.current.version else None,
+            "saved": _saved(request, saved),
+            "drafting": _drafting(request),
+            "from_draft": from_draft,
             "failed": failed,
             "changed": failed is not None and failed.errors == [CHANGED_SINCE_OPENED],
             # Offerings fetched from an API aren't a file here: they change at the API.
@@ -110,15 +148,15 @@ def _render_editor(
 @router.get("/knowledge/form")
 def form_page(request: Request, file: str = "offerings.yaml") -> Response:
     spec = _spec(file)
-    content, opened = request.app.state.deps.holder.read_file(file)
+    content, opened, from_draft = request.app.state.deps.holder.read_for_edit(file)
     try:
         rows = forms.rows_of(
-            spec, forms.parse(spec, content), request.app.state.deps.holder.current.settings.zone
+            spec, forms.parse(spec, content), request.app.state.deps.holder.edit_zone
         )
     except forms.FormUnavailable as exc:
-        return _render_form(request, spec, [], opened, unavailable=str(exc))
+        return _render_form(request, spec, [], opened, unavailable=str(exc), from_draft=from_draft)
     saved = request.query_params.get("saved")
-    return _render_form(request, spec, rows, opened, saved=saved)
+    return _render_form(request, spec, rows, opened, saved=saved, from_draft=from_draft)
 
 
 @router.post("/knowledge/form")
@@ -130,12 +168,21 @@ async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
     opened = str(posted.get("opened", ""))
     action = str(posted.get("action", "save"))
     holder = request.app.state.deps.holder
-    content, current = holder.read_file(file)
+    # In repo mode the form edits the draft's copy of the file when the draft changes it.
+    content, current, from_draft = await run_in_threadpool(holder.read_for_edit, file)
     rows = forms.rows_from_form(spec, posted)
     try:
         doc = forms.parse(spec, content)
     except forms.FormUnavailable as exc:
-        return _render_form(request, spec, rows, opened, unavailable=str(exc), status_code=409)
+        return _render_form(
+            request,
+            spec,
+            rows,
+            opened,
+            unavailable=str(exc),
+            from_draft=from_draft,
+            status_code=409,
+        )
 
     if spec.is_list and action != "save":
         verb, _, at = action.partition("-")
@@ -148,7 +195,7 @@ async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
             rows[i - 1], rows[i] = rows[i], rows[i - 1]
         elif verb == "down" and 0 <= i < len(rows) - 1:
             rows[i], rows[i + 1] = rows[i + 1], rows[i]
-        return _render_form(request, spec, rows, opened)
+        return _render_form(request, spec, rows, opened, from_draft=from_draft)
 
     if current != opened:
         # Rows are matched to the file by position: against a file changed since the form opened,
@@ -156,18 +203,30 @@ async def save_form(request: Request, file: str = "offerings.yaml") -> Response:
         stale = ReloadResult(
             ok=False, version=holder.current.version, errors=[CHANGED_SINCE_OPENED]
         )
-        return _render_form(request, spec, rows, opened, failed=stale, status_code=409)
+        return _render_form(
+            request, spec, rows, opened, failed=stale, from_draft=from_draft, status_code=409
+        )
     if not forms.check(spec, rows, doc):
-        return _render_form(request, spec, rows, opened, status_code=422)
-    content = forms.write(spec, rows, doc, holder.current.settings.zone)
+        return _render_form(request, spec, rows, opened, from_draft=from_draft, status_code=422)
+    # The draft's timezone in repo mode: dates are shown and written in the file's own zone.
+    # Reading the draft touches the database: off the event loop.
+    zone = await run_in_threadpool(lambda: holder.edit_zone)
+    content = forms.write(spec, rows, doc, zone)
     # The save may fetch the offerings (offerings_url) under a lock: keep it off the event loop.
-    result = await run_in_threadpool(holder.save, file, content, opened)
+    result = await run_in_threadpool(holder.edit, file, content, opened)
     if result.ok:
         return RedirectResponse(
             f"/knowledge/form?file={file}&saved={result.version}", status_code=303
         )
-    status = 409 if result.errors == [CHANGED_SINCE_OPENED] else 422
-    return _render_form(request, spec, rows, opened, failed=result, status_code=status)
+    return _render_form(
+        request,
+        spec,
+        rows,
+        opened,
+        failed=result,
+        from_draft=from_draft,
+        status_code=_status(result),
+    )
 
 
 def _spec(file: str) -> forms.FormSpec:
@@ -186,10 +245,12 @@ def _render_form(
     saved: str | None = None,
     failed: ReloadResult | None = None,
     unavailable: str | None = None,
+    from_draft: bool = False,
     status_code: int = 200,
 ) -> Response:
     holder = request.app.state.deps.holder
-    api_url = holder.offerings_url
+    # In repo mode, where the draft takes its offerings from (BW-113).
+    api_url = holder.edit_offerings_url
     return request.app.state.templates.TemplateResponse(
         request,
         "knowledge_form.html",
@@ -201,7 +262,9 @@ def _render_form(
             "rows": rows,
             "opened": opened,
             "version": holder.current.version,
-            "saved": saved if saved == holder.current.version else None,
+            "saved": _saved(request, saved),
+            "drafting": _drafting(request),
+            "from_draft": from_draft,
             "failed": failed,
             "changed": failed is not None and failed.errors == [CHANGED_SINCE_OPENED],
             "unavailable": unavailable,
@@ -213,9 +276,157 @@ def _render_form(
 
 @router.get("/knowledge")
 def knowledge_page(request: Request) -> Response:
-    k: Knowledge = request.app.state.deps.holder.current
-    live_files = request.app.state.deps.holder.live_files
+    return _render_knowledge(request)
+
+
+@router.post("/knowledge/draft/discard")
+def discard_draft(request: Request) -> Response:
+    """Delete the draft branch and its record (BW-113). 502 when GitHub didn't delete it."""
+    if not _drafting(request):
+        raise HTTPException(status_code=404)
+    result = request.app.state.deps.holder.drafts.discard()
+    if result.ok:
+        return RedirectResponse("/knowledge#knowledge-draft", status_code=303)
+    return _render_knowledge(request, discard_failed=result.errors, status_code=502)
+
+
+@router.post("/knowledge/draft/publish")
+def publish_draft(request: Request, title: Annotated[str, Form()] = "") -> Response:
+    """Open a pull request from the draft (BW-115). Plain `def`: it syncs and calls GitHub."""
+    if not _drafting(request):
+        raise HTTPException(status_code=404)
+    result = request.app.state.deps.holder.drafts.publish(title)
+    if result.ok:
+        return RedirectResponse("/knowledge#knowledge-draft", status_code=303)
+    status = {"no_draft": 404, "github": 502}.get(result.code, 409)
+    return _render_knowledge(
+        request, publish_failed=result.errors, publish_title=title, status_code=status
+    )
+
+
+TRY_LEADS = 50
+
+
+@router.get("/knowledge/draft/try")
+def try_page(request: Request) -> Response:
+    if not _drafting(request) or request.app.state.deps.holder.drafts.view() is None:
+        return RedirectResponse("/knowledge#knowledge-draft", status_code=303)
+    return _render_try(request)
+
+
+@router.post("/knowledge/draft/try")
+def try_the_draft(
+    request: Request,
+    lead_id: Annotated[str, Form()] = "",
+    message: Annotated[str, Form()] = "",
+) -> Response:
+    """The reply from the draft knowledge beside the live one (BW-114). Two Claude calls,
+    recorded against Wingman itself; nothing else is written."""
+    if not _drafting(request):
+        raise HTTPException(status_code=404)
+    deps = request.app.state.deps
+    chosen = int(lead_id) if lead_id.strip().isdigit() else None
+    try:
+        result = draft_try.try_draft(
+            deps.holder,
+            deps.session_factory,
+            deps.drafter,
+            deps.clock(),
+            lead_id=chosen,
+            message=None if chosen is not None else message,
+        )
+    except draft_try.TryRefused as refused:
+        status = 404 if refused.code in ("no_draft", "unknown_lead") else 422
+        if refused.code == "draft_failing":
+            status = 409
+        return _render_try(
+            request, refused=refused, lead_id=chosen, message=message, status_code=status
+        )
+    return _render_try(request, result=result, lead_id=chosen, message=message)
+
+
+def _render_try(
+    request: Request,
+    *,
+    result: "draft_try.TryResult | None" = None,
+    refused: "draft_try.TryRefused | None" = None,
+    lead_id: int | None = None,
+    message: str = "",
+    status_code: int = 200,
+) -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        leads = session.execute(
+            select(Lead.id, Lead.display_name, Lead.external_id)
+            .order_by(Lead.id.desc())
+            .limit(TRY_LEADS)
+        ).all()
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "knowledge_try.html",
+        {
+            "leads": leads,
+            "lead_id": lead_id,
+            "message": message,
+            "result": result,
+            "refused": refused,
+            "fake": deps.settings.drafter == "fake",
+        },
+        status_code=status_code,
+    )
+
+
+@router.get("/knowledge/live")
+def knowledge_live(request: Request, s: str = "") -> Response:
+    """204 while the page's state `s` is current; otherwise tells htmx to reload the page."""
+    if _knowledge_state(request) == s:
+        return Response(status_code=204)
+    return Response(headers={"HX-Refresh": "true"})
+
+
+def _knowledge_state(request: Request, draft=None) -> str:
+    """What the Knowledge page shows that can change under it: the live version and commit, and
+    the draft's last change."""
+    holder = request.app.state.deps.holder
+    if draft is None and _drafting(request):
+        draft = holder.drafts.view()
+    mark = f"{draft.head_commit}-{draft.updated_at.timestamp()}" if draft is not None else "none"
+    pull = holder.drafts.pull() if draft is not None else None
+    if pull is not None:
+        mark += f"-pr{pull.number}-{pull.state}-{pull.updated_at.timestamp()}"
+    if holder.drafts is not None:
+        # Wingman's own pull requests (BW-116): opened, updated, merged or closed.
+        mark += "".join(
+            f"-{c.id}{c.state}{c.updated_at.timestamp()}" for c in holder.drafts.changes()
+        )
+    return f"{holder.current.version}.{holder.live_commit or 'folder'}.{mark}"
+
+
+@dataclass(frozen=True)
+class DraftFileLines:
+    name: str
+    conflict: bool
+    lines: list[tuple[str, str]]  # (css class, line) of the live -> draft diff
+
+
+def _render_knowledge(
+    request: Request,
+    *,
+    discard_failed: list[str] | None = None,
+    publish_failed: list[str] | None = None,
+    publish_title: str = "",
+    status_code: int = 200,
+) -> Response:
+    holder = request.app.state.deps.holder
+    k: Knowledge = holder.current
+    live_files = holder.live_files
     zone = k.settings.zone
+    drafting = _drafting(request)
+    draft = holder.drafts.view() if drafting else None
+    draft_files = [
+        DraftFileLines(f.name, f.conflict, _diff_lines(f.diff.splitlines()[2:]))
+        for f in (draft.files if draft is not None else [])
+    ]
     return request.app.state.templates.TemplateResponse(
         request,
         "knowledge.html",
@@ -230,8 +441,36 @@ def knowledge_page(request: Request) -> Response:
             "ad_offerings": {o.id: o.name for o in k.offerings},
             "signals_file": SIGNALS_FILE in live_files,
             "rules_file": RULES_FILE in live_files,
+            "repo": request.app.state.deps.holder.repo_status,
+            "commit_url": commit_url,
+            "webhook": _webhook(request),
+            "drafting": drafting,
+            "draft": draft,
+            "draft_files": draft_files,
+            "forms": forms.SPECS,
+            "discard_failed": discard_failed,
+            "publish_failed": publish_failed,
+            "publish_title": publish_title,
+            "pull": holder.drafts.pull() if draft is not None else None,
+            "published": holder.drafts.last_published() if drafting and draft is None else None,
+            "changes": holder.drafts.changes() if drafting else [],
+            "state": _knowledge_state(request, draft),
         },
+        status_code=status_code,
     )
+
+
+def _webhook(request: Request) -> dict | None:
+    """What setting up GitHub's webhook needs (BW-112); None outside repo mode."""
+    settings = request.app.state.deps.settings
+    if not settings.knowledge_repo_configured:
+        return None
+    return {
+        "configured": settings.knowledge_webhook_configured,
+        "url": settings.public_base_url.rstrip("/") + github_webhook.PATH,
+        "events": github_webhook.EVENTS,
+        "delivery": request.app.state.github_delivery,
+    }
 
 
 _EVENT_WORDS = {
@@ -292,11 +531,14 @@ async def refresh_templates(request: Request) -> Response:
         )
     # Reads every page from Meta, then saves under the holder's lock: off the event loop.
     outcome = await run_in_threadpool(refresh_holder, deps.holder, deps.templates_source)
-    # 502 when WhatsApp didn't list them; 422 when the merged file didn't pass the checks.
+    # 502 when WhatsApp didn't list them (or GitHub failed); 422 when the merged file didn't
+    # pass the checks.
     if outcome.ok:
         status = 200
-    elif any(e in FETCH_FAILURES.values() for e in outcome.errors):
+    elif any(e in FETCH_FAILURES.values() for e in outcome.errors) or outcome.code == "github":
         status = 502
+    elif outcome.code in ("pending", "conflict") or outcome.errors == [CHANGED_SINCE_OPENED]:
+        status = 409
     else:
         status = 422
     return _render_templates(request, outcome, status_code=status)
@@ -362,7 +604,8 @@ def versions_page(request: Request, version: str | None = None) -> Response:
             "how": HOW,
             "keep": KEEP,
             "zone": holder.current.settings.zone,
-            "restored": restored if restored == holder.current.version else None,
+            "restored": _saved(request, restored),
+            "drafting": _drafting(request),
         },
     )
 
@@ -375,11 +618,17 @@ def version_page(request: Request, version_id: int) -> Response:
 @router.post("/knowledge/versions/{version_id}/restore")
 def restore_version(request: Request, version_id: int) -> Response:
     kept = _kept(request, version_id)
-    result = request.app.state.deps.holder.restore(kept.files)
+    result = request.app.state.deps.holder.edit_restore(kept.files)
     if result.ok:
         return RedirectResponse(f"/knowledge/versions?restored={result.version}", status_code=303)
-    # 409 when a file was edited on disk meanwhile; 422 when the files no longer pass.
-    status = 409 if result.errors == [CHANGED_ON_DISK] else 422
+    # 409 when a file was edited on disk meanwhile; 502 when GitHub failed (repo mode); 422 when
+    # the files no longer pass.
+    if result.errors == [CHANGED_ON_DISK]:
+        status = 409
+    elif result.code == "github":
+        status = 502
+    else:
+        status = 422
     return _render_version(request, kept, failed=result, status_code=status)
 
 
@@ -415,6 +664,7 @@ def _render_version(
             "zone": holder.current.settings.zone,
             "failed": failed,
             "from_api": holder.offerings_url,
+            "drafting": _drafting(request),
         },
         status_code=status_code,
     )
@@ -437,8 +687,14 @@ def _diffs(live: dict[str, str], kept: dict[str, str]) -> list[FileDiff]:
             )
             # The first two lines are the generated "---"/"+++" headers. Skip just those:
             # a content line such as "-- No refunds" shows up as "--- No refunds".
-            for line in itertools.islice(diff, 2, None):
-                kind = {"@": "diff-hunk", "+": "diff-add", "-": "diff-del"}.get(line[:1], "")
-                lines.append((kind, line))
+            lines = _diff_lines(itertools.islice(diff, 2, None))
         diffs.append(FileDiff(name, after is not None, before == after, lines))
     return diffs
+
+
+def _diff_lines(lines) -> list[tuple[str, str]]:
+    """A unified diff's lines (headers left out) with the css class each is shown in."""
+    return [
+        ({"@": "diff-hunk", "+": "diff-add", "-": "diff-del"}.get(line[:1], ""), line)
+        for line in lines
+    ]

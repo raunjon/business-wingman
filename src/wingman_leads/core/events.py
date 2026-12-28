@@ -21,6 +21,12 @@ What becomes an event:
   `core.delivery.record_status`, which changes messages with a bulk UPDATE the ORM can't see).
 - a new version of the knowledge going live, with its files changed (`knowledge.versions`)
   → `knowledge.changed`;
+- the knowledge synced from its GitHub repo to a new commit (`knowledge.versions`, BW-111) →
+  `knowledge.synced`;
+- a change to the knowledge draft: saved, restored into, rebased, conflicted or discarded
+  (`knowledge/drafts.py`, BW-113) → `knowledge.draft_changed`;
+- a pull request Wingman opened on the knowledge repo merged on GitHub and went live
+  (`knowledge/drafts.py`, BW-115; Wingman's own changes, BW-116) → `knowledge.published`;
 - a setup run that finished (`web/setup_page.py`, `setup_agent/store.py`) →
   `setup.proposal_ready`;
 - Meta's decision on a submitted template draft (`setup_agent/submission.py`) →
@@ -28,7 +34,7 @@ What becomes an event:
 - a change to a mode, the drafting choice or the reply wait (`core/settings_changes.py`) →
   `settings.changed`.
 
-The last four are about no lead: `lead` is null.
+The last seven are about no lead: `lead` is null.
 
 A draft written and discarded in the same transaction (the lead wrote again while it was being
 drafted) is no event: nobody was ever asked to approve it.
@@ -111,6 +117,13 @@ def emit_knowledge_changed(
     down, or `refresh` for offerings fetched again from `offerings_url`, with no files). Not
     about a lead. Does nothing when events are off."""
     emit_global(session, "knowledge.changed", {"version": version, "files": files, "how": how}, at)
+
+
+def emit_knowledge_synced(session: Session, version: str, commit: str, at: datetime) -> None:
+    """The knowledge was synced from its GitHub repo (BW-111): the commit now live and the
+    knowledge version it went live as. Sent with the version kept for it. Does nothing when
+    events are off."""
+    emit_global(session, "knowledge.synced", {"version": version, "commit": commit}, at)
 
 
 def emit_global(session: Session, type: str, data: dict[str, Any], at: datetime) -> None:

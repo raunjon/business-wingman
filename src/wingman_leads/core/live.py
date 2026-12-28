@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 from wingman_leads.db.base import UTCDateTime
 from wingman_leads.db.models import (
     Draft,
+    KnowledgeDraft,
+    KnowledgePull,
     Lead,
     LeadConversion,
     LeadEvent,
@@ -65,6 +67,12 @@ class Cursor:
     # Sum of every template send's revision (BW-81): grows when a proposal is made, sent,
     # dismissed or superseded, or a send fails, which moves no message or stage.
     template_sends: int = 0
+    # The knowledge draft's last change (BW-113), as microseconds since the epoch; 0 with no
+    # draft. A save, restore, rebase or discard wakes an open Knowledge page.
+    knowledge_draft: int = 0
+    # The knowledge pull requests' last change (BW-115), the same way: publishing, and GitHub
+    # reporting a PR merged or closed, redraw the Draft panel.
+    knowledge_pull: int = 0
 
     def encode(self) -> str:
         return ".".join(str(part) for part in astuple(self))
@@ -100,6 +108,8 @@ def cursor(session: Session) -> Cursor:
             select(func.max(LeadOutcome.id)).scalar_subquery(),
             select(func.max(LeadConversion.id)).scalar_subquery(),
             select(func.sum(TemplateSend.revision)).scalar_subquery(),
+            type_coerce(select(func.max(KnowledgeDraft.updated_at)).scalar_subquery(), UTCDateTime),
+            type_coerce(select(func.max(KnowledgePull.updated_at)).scalar_subquery(), UTCDateTime),
         )
     ).one()
     (
@@ -114,6 +124,8 @@ def cursor(session: Session) -> Cursor:
         outcome,
         converted,
         sends,
+        knowledge_draft,
+        knowledge_pull,
     ) = row
     return Cursor(
         *(int(n or 0) for n in numbers),
@@ -124,6 +136,8 @@ def cursor(session: Session) -> Cursor:
         int(interest or 0),
         int(stage or 0) + int(event or 0) + int(outcome or 0) + int(converted or 0),
         int(sends or 0),
+        _micros(knowledge_draft),
+        _micros(knowledge_pull),
     )
 
 

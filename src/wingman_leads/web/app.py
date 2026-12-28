@@ -2,8 +2,8 @@
 
 Pages are server-rendered with Jinja; htmx (vendored in ``static/``) adds partial
 updates where a page needs them. Every route except ``/healthz``, ``/login``,
-``/static``, Meta's ``/webhooks/whatsapp`` and the API (``/api/``, which needs an API key
-instead) needs a logged-in session.
+``/static``, Meta's ``/webhooks/whatsapp``, GitHub's ``/webhooks/github`` and the API
+(``/api/``, which needs an API key instead) needs a logged-in session.
 """
 
 import hashlib
@@ -39,7 +39,14 @@ from wingman_leads.core.opening import ClaudeOpener, FakeOpener, OpeningWriter
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft
-from wingman_leads.knowledge.holder import KnowledgeHolder, RefreshThread
+from wingman_leads.knowledge.drafts import DraftStore
+from wingman_leads.knowledge.github import Author, GitHubClient
+from wingman_leads.knowledge.holder import (
+    KnowledgeHolder,
+    KnowledgeRepo,
+    RefreshThread,
+    SyncThread,
+)
 from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
 from wingman_leads.knowledge.templates_refresh import TemplateSource
 from wingman_leads.knowledge.versions import VersionLog
@@ -53,6 +60,7 @@ from wingman_leads.web import (
     conversion_page,
     dashboard,
     events,
+    github_webhook,
     knowledge_page,
     leads_page,
     overview_page,
@@ -172,7 +180,35 @@ def make_holder(settings: Settings) -> KnowledgeHolder:
     api = OfferingsApi(
         token=api_token(settings.offerings_api_token), saved_copy=settings.offerings_saved_copy
     )
-    return KnowledgeHolder(settings.knowledge_dir, api)
+    return KnowledgeHolder(settings.knowledge_dir, api, knowledge_repo(settings))
+
+
+def make_draft_store(
+    settings: Settings, holder: KnowledgeHolder, session_factory: sessionmaker[Session]
+) -> DraftStore:
+    """The owner's draft and Wingman's own pull requests, in repo mode (BW-113, BW-115, BW-116);
+    the app and the CLI build it the same way."""
+    return DraftStore(
+        holder,
+        session_factory,
+        holder.repo.reader,
+        branch=settings.knowledge_draft_branch,
+        folder=holder.repo.path,
+        author=Author(settings.knowledge_commit_name, settings.knowledge_commit_email),
+        base_branch=holder.repo.branch,
+        labels=[x.strip() for x in settings.knowledge_pr_labels.split(",")],
+        link=settings.public_base_url,
+    )
+
+
+def knowledge_repo(settings: Settings) -> KnowledgeRepo | None:
+    """Where the knowledge comes from in repo mode (BW-111); None without KNOWLEDGE_REPO."""
+    if not settings.knowledge_repo_configured:
+        return None
+    reader = GitHubClient(
+        settings.knowledge_repo, settings.knowledge_github_token.get_secret_value()
+    )
+    return KnowledgeRepo(reader, settings.knowledge_branch, settings.knowledge_path)
 
 
 def _stored_choice(session_factory: sessionmaker[Session], settings: Settings) -> DraftingChoice:
@@ -192,7 +228,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        worker = refresher = sender = None
+        worker = refresher = sender = syncer = None
         if start_worker and deps.settings.events_configured:
             sender = EventThread(
                 EventSender(
@@ -211,6 +247,11 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
             # Only refetches when settings.yaml sets offerings_url; otherwise each pass is a no-op.
             refresher = RefreshThread(deps.holder, deps.settings.offerings_refresh_seconds)
             refresher.start()
+            # Checks the repo's base branch for a new commit (BW-111), and syncs soon after
+            # GitHub's webhook wakes it (BW-112).
+            syncer = app.state.knowledge_syncer
+            if syncer is not None:
+                syncer.start()
         app.state.worker = worker
         try:
             yield
@@ -219,16 +260,28 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
                 sender.stop()
             if refresher is not None:
                 refresher.stop()
+            if syncer is not None:
+                syncer.stop()
             if worker is not None:
                 worker.stop()
 
     # Each set of knowledge files that goes live is kept, so it can be seen and restored.
     deps.holder.keep_versions(VersionLog(deps.session_factory))
+    if deps.holder.repo is not None:
+        # In repo mode the owner's edits go to a draft branch, not live (BW-113).
+        deps.holder.keep_drafts(make_draft_store(deps.settings, deps.holder, deps.session_factory))
 
     app = FastAPI(
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.deps = deps
+    app.state.knowledge_syncer = (
+        SyncThread(deps.holder, deps.settings.knowledge_sync_seconds)
+        if deps.holder.repo is not None
+        else None
+    )
+    # The last signed delivery from GitHub's webhook, for the Knowledge page.
+    app.state.github_delivery = None
     app.state.setup_runner = setup_page.SetupRunner()
     deps.changes.watch(deps.session_factory)
     app.state.stream_timing = events.StreamTiming()
@@ -266,6 +319,10 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(knowledge_page.router)
     app.include_router(setup_page.router)
     app.include_router(template_drafts.router)
+    # GitHub's webhook for the knowledge repo (BW-112): public, signed, and only there when a
+    # repo and its webhook secret are set.
+    if deps.settings.knowledge_webhook_configured and deps.holder.repo is not None:
+        app.include_router(github_webhook.router)
     # Meta's webhook: public (Meta has no session), and only there when WhatsApp is set up.
     if deps.settings.whatsapp_configured:
         app.include_router(webhooks.router)

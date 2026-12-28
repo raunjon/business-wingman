@@ -1242,8 +1242,31 @@ _EVENT_TYPES = {
         "`PUT /api/knowledge/files/{name}`, reloaded, restored, or the folder changed while "
         "Wingman was down, or the offerings at `offerings_url` changed. `data.version` (the "
         "knowledge version id drafts record), `data.files` (the files that changed; empty when "
-        "only the fetched offerings did) and `data.how` (`save`, `reload`, `restore`, `start` "
-        "or `refresh`). `lead` is null."
+        "only the fetched offerings did) and `data.how` (`save`, `reload`, `restore`, `start`, "
+        "`refresh` or `sync`). `lead` is null."
+    ),
+    "knowledge.synced": (
+        "With `KNOWLEDGE_REPO` set, the knowledge was synced from a new commit on the repo's "
+        "base branch, at start, on Reload or by the poll. `data.commit` (the commit now live) "
+        "and `data.version` (the knowledge version it went live as). Sent after "
+        "`knowledge.changed` when the files changed too. `lead` is null."
+    ),
+    "knowledge.draft_changed": (
+        "With `KNOWLEDGE_REPO` set, the knowledge draft changed: an edit or restore was "
+        "committed to the draft branch, a new live commit rebased it or put it in conflict, or "
+        "it was discarded. `data.files` (the files the draft changes), `data.version` (the "
+        "version the draft would go live as; null when it doesn't pass or was discarded), "
+        "`data.checks` (`passed` or `failed`) and `data.state` (`open`, `conflict` or "
+        "`discarded`). No file content. `lead` is null."
+    ),
+    "knowledge.published": (
+        "With `KNOWLEDGE_REPO` set, a pull request Wingman opened on the knowledge repo was "
+        "merged on GitHub and its knowledge is live (BW-115); the draft it published is "
+        "cleared. `data.pr` (its number), `data.url`, `data.kind` (`draft` for the owner's "
+        "draft; `templates_refresh`, `setup_templates`, `setup_path` or `template_submission` "
+        "for a change Wingman made itself, BW-116), `data.commit` (the merge commit on the "
+        "base branch) and `data.version` (the knowledge version now live). "
+        "Sent once per PR. `lead` is null."
     ),
 }
 
@@ -1257,6 +1280,7 @@ _EVENT_SCHEMA = {
         "lead": {
             "type": ["object", "null"],
             "description": "The lead it is about; null for `knowledge.changed`, "
+            "`knowledge.synced`, `knowledge.draft_changed`, `knowledge.published`, "
             "`setup.proposal_ready`, `template.status_changed` and `settings.changed`.",
             "properties": {
                 "id": {"type": "integer", "description": "Wingman's lead id."},

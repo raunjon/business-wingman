@@ -23,6 +23,8 @@ def isolated_env(monkeypatch, tmp_path):
         "WHATSAPP_ACCESS_TOKEN",
         "WHATSAPP_BUSINESS_ACCOUNT_ID",
         "WHATSAPP_GRAPH_VERSION",
+        "KNOWLEDGE_REPO",
+        "KNOWLEDGE_GITHUB_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -126,3 +128,51 @@ def test_the_folder_defaults_to_knowledge_dir(folder, credentials, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert "hello" in [t.name for t in load_knowledge(folder).templates]
+
+
+def test_with_a_knowledge_repo_the_refresh_opens_a_pull_request(
+    folder, credentials, monkeypatch, tmp_path
+):
+    """BW-116: the folder follows the repo, so the refresh opens its own pull request (as the
+    dashboard's does) and leaves the folder alone; with a folder given it writes that copy."""
+    import sys
+
+    import httpx
+
+    sys.path.insert(0, str(Path(__file__).parent / "web"))
+    from github_fake import REPO, TOKEN, GitHub
+
+    from wingman_leads.knowledge.loader import FILES
+    from wingman_leads.web import app as web_app
+
+    github = GitHub({n: (folder / n).read_bytes() for n in FILES if (folder / n).exists()})
+    real = web_app.GitHubClient
+    monkeypatch.setattr(
+        web_app,
+        "GitHubClient",
+        lambda repo, token: real(
+            repo, token, client=httpx.Client(transport=httpx.MockTransport(github))
+        ),
+    )
+    live = tmp_path / "live"
+    monkeypatch.setenv("KNOWLEDGE_DIR", str(live))
+    monkeypatch.setenv("KNOWLEDGE_REPO", REPO)
+    monkeypatch.setenv("KNOWLEDGE_GITHUB_TOKEN", TOKEN)
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "a-long-enough-password")
+    monkeypatch.setenv("SESSION_SECRET", "s" * 40)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'w.db'}")
+    monkeypatch.setattr(cli, "MetaTemplates", Recorder(FetchedTemplates([hello()])))
+
+    opened = CliRunner().invoke(cli.app, ["templates", "refresh"])
+
+    assert opened.exit_code == 0, opened.output
+    assert f"Opened PR #101 on {REPO}: https://github.com/{REPO}/pull/101" in opened.output
+    head = github.pulls[101]["head"]
+    assert head.startswith("wingman/templates_refresh-")
+    assert b"name: hello" in github.branch_files(head)["templates.yaml"]
+    assert b"name: hello" not in (live / "templates.yaml").read_bytes()
+
+    local = CliRunner().invoke(cli.app, ["templates", "refresh", str(folder)])
+    assert local.exit_code == 0, local.output
+    assert b"name: hello" in (folder / "templates.yaml").read_bytes()
+    assert TOKEN not in opened.output + local.output

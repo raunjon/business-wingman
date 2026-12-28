@@ -59,7 +59,7 @@ TemplateSendSource = Literal["stage", "desk", "api"]
 # Where an API key came from (BW-84): created on the Settings page, or WINGMAN_API_KEY in .env.
 ApiKeySource = Literal["dashboard", "env"]
 # What a Claude call was for (BW-85). Signals and offering suggestions ride on the draft's call.
-ClaudeCallKind = Literal["draft", "opening", "setup", "template_draft"]
+ClaudeCallKind = Literal["draft", "opening", "setup", "template_draft", "draft_try"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
@@ -513,7 +513,7 @@ class LeadEvent(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-KnowledgeHow = Literal["start", "save", "reload", "restore"]
+KnowledgeHow = Literal["start", "save", "reload", "restore", "sync"]
 
 
 class KnowledgeVersion(Base):
@@ -532,6 +532,68 @@ class KnowledgeVersion(Base):
     changed: Mapped[list[str]] = mapped_column(JSON)
     # File name -> text, for the files that existed (offerings.yaml is absent with offerings_url).
     files: Mapped[dict[str, str]] = mapped_column(JSON)
+    # The repo commit the files came from (BW-111): set for `sync`, None for everything else.
+    commit: Mapped[str | None] = mapped_column(String(64))
+
+
+KnowledgeDraftState = Literal["open", "conflict"]
+
+
+class KnowledgeDraft(Base):
+    """The owner's unpublished knowledge edits in repo mode (BW-113): commits on one draft
+    branch, checked but not live. At most one row. `files` holds the draft's text of each file it
+    changes (None: the draft deletes it), so it reads without GitHub; `bases` the `file_version`
+    of each such file on the base it was last reconciled with, to tell when the base changed it
+    too (a conflict)."""
+
+    __tablename__ = "knowledge_drafts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    branch: Mapped[str] = mapped_column(String(255))
+    # The base commit the branch is built on, and the branch's newest commit.
+    base_commit: Mapped[str] = mapped_column(String(64))
+    head_commit: Mapped[str] = mapped_column(String(64))
+    files: Mapped[dict[str, str | None]] = mapped_column(JSON)
+    bases: Mapped[dict[str, str]] = mapped_column(JSON)
+    # The files that differ from the live ones, in the usual order.
+    changed: Mapped[list[str]] = mapped_column(JSON)
+    # The knowledge version the draft set would go live as; None when it fails the checks.
+    version: Mapped[str | None] = mapped_column(String(64))
+    problems: Mapped[list[str]] = mapped_column(JSON)
+    state: Mapped[KnowledgeDraftState] = mapped_column(
+        _choice(KnowledgeDraftState, "knowledge_draft_state")
+    )
+    # Files the base changed too, while the draft changes them (state `conflict`).
+    conflicts: Mapped[list[str]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+KnowledgePullState = Literal["opening", "open", "merged", "closed"]
+
+
+class KnowledgePull(Base):
+    """A pull request Wingman opened on the knowledge repo (BW-115): the owner's draft
+    (`kind` "draft"), or a change Wingman makes itself (BW-116). The row is reserved
+    (`opening`, no number yet) before GitHub is asked, so an unknown outcome is looked up by
+    branch later instead of opening a second one. `merged` and `closed` rows are history."""
+
+    __tablename__ = "knowledge_pulls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    branch: Mapped[str] = mapped_column(String(255))
+    title: Mapped[str] = mapped_column(String(255))
+    number: Mapped[int | None] = mapped_column()
+    url: Mapped[str | None] = mapped_column(String(500))
+    state: Mapped[KnowledgePullState] = mapped_column(
+        _choice(KnowledgePullState, "knowledge_pull_state")
+    )
+    # The branch's newest commit GitHub reported, and the commit a merge made on the base.
+    head_commit: Mapped[str | None] = mapped_column(String(64))
+    merge_commit: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class SetupProposal(Base):
@@ -611,6 +673,9 @@ class TemplateDraft(Base):
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # The knowledge version that added it to templates.yaml once approved.
     added_version: Mapped[str | None] = mapped_column(String(64))
+    # In repo mode, the knowledge pull request (`knowledge_pulls.id`) the approved submission
+    # was written into (BW-116): it is in templates.yaml once that merges. A plain column.
+    added_pull_id: Mapped[int | None] = mapped_column()
     # The Meta status and category last sent as `template.status_changed` ("status|category"),
     # so a decision committed before its event was written is still sent on Meta's retry.
     announced: Mapped[str | None] = mapped_column(String(64))

@@ -21,14 +21,15 @@ from wingman_leads.db.base import make_engine, make_session_factory
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
 from wingman_leads.knowledge.check import check_knowledge, path_notices
+from wingman_leads.knowledge.holder import from_repo_message
 from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
-from wingman_leads.knowledge.templates_refresh import refresh_folder
+from wingman_leads.knowledge.templates_refresh import refresh_folder, refresh_holder
 from wingman_leads.settings import KnowledgeSettings, Settings, TemplatesSettings, get_settings
 from wingman_leads.setup_agent.agent import run_setup
 from wingman_leads.setup_agent.service import fetch_offerings
 from wingman_leads.setup_agent.store import describe, save_run
-from wingman_leads.web.app import build_deps, create_app, make_holder
+from wingman_leads.web.app import build_deps, create_app, make_draft_store, make_holder
 
 app = typer.Typer(help="Wingman: an AI that works your WhatsApp leads.", no_args_is_help=True)
 templates_app = typer.Typer(help="The WhatsApp account's message templates.", no_args_is_help=True)
@@ -101,8 +102,9 @@ def refresh_templates(
         names = sorted({str(error["loc"][0]).upper() for error in exc.errors() if error["loc"]})
         typer.echo(f"Settings are invalid: {', '.join(names)}. Fix them in .env.")
         raise typer.Exit(code=1) from None
+    repo_mode = folder is None and settings.knowledge_repo is not None
     folder = folder if folder is not None else settings.knowledge_dir
-    if not folder.is_dir():
+    if not repo_mode and not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
     if not settings.templates_configured:
         typer.echo(NO_TEMPLATE_CREDENTIALS)
@@ -114,6 +116,11 @@ def refresh_templates(
         version=settings.whatsapp_graph_version,
         client=httpx.Client(),
     )
+    if repo_mode:
+        # BW-116: the folder follows the repo, so the refresh opens its own pull request (or adds
+        # to the one still open) like the dashboard's; pass a folder to write a local copy.
+        _refresh_through_repo(source)
+        return
     try:
         report = refresh_folder(folder, source)
     except TemplatesFetchError as exc:
@@ -127,6 +134,33 @@ def refresh_templates(
     typer.echo("Reload Wingman (Settings > Reload) if it is running, so it uses them.")
 
 
+def _refresh_through_repo(source) -> None:
+    settings = _settings()
+    if not settings.knowledge_dir.exists():
+        settings.knowledge_dir.mkdir(parents=True)  # filled from the repo
+    upgrade_to_head(settings.database_url)
+    try:
+        holder = make_holder(settings)
+    except KnowledgeError as exc:
+        _fail(settings.knowledge_dir, exc.errors)
+    sessions = make_session_factory(
+        make_engine(settings.database_url), events=settings.events_configured
+    )
+    holder.keep_drafts(make_draft_store(settings, holder, sessions))
+    outcome = refresh_holder(holder, source)
+    if not outcome.ok:
+        typer.echo("Templates were not refreshed: " + " ".join(outcome.errors))
+        raise typer.Exit(code=1)
+    pull = outcome.pull
+    if pull is not None and pull.number is not None:
+        typer.echo(f"Opened PR #{pull.number} on {settings.knowledge_repo}: {pull.url}")
+    elif pull is not None:
+        typer.echo("A pull request is being opened; Wingman looks it up on its next check.")
+    for line in outcome.report.summary():
+        typer.echo(line)
+    typer.echo("It goes live when the pull request is merged on GitHub.")
+
+
 @app.command()
 def serve(
     host: Annotated[str, typer.Option(help="Address to listen on.")] = "0.0.0.0",
@@ -137,6 +171,8 @@ def serve(
     _configure_logging()
     settings = _settings()
     folder = settings.knowledge_dir
+    if settings.knowledge_repo_configured and not folder.exists():
+        folder.mkdir(parents=True)  # filled from the repo on start
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
     try:
@@ -145,6 +181,14 @@ def serve(
         _fail(folder, exc.errors)
 
     upgrade_to_head(settings.database_url)
+    status = holder.repo_status
+    if status is not None and status.live_commit is not None:
+        typer.echo(f"Knowledge synced from {status.repo} at {status.live_commit[:7]}")
+    elif status is not None:
+        typer.echo(
+            f"Knowledge NOT synced from {status.repo}; starting on {folder}: "
+            + "; ".join(status.problems)
+        )
     typer.echo(f"Knowledge {holder.current.version}; database migrated. Serving on {host}:{port}")
     # Open event streams (BW-55) would otherwise hold a restart up until they end by themselves.
     uvicorn.run(
@@ -167,10 +211,16 @@ def setup(
     WhatsApp first when the credentials are set. The proposal is saved and printed as diffs;
     no knowledge file is changed."""
     settings = _settings()
+    repo_owned = folder is None and settings.knowledge_repo is not None
     folder = folder if folder is not None else settings.knowledge_dir
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
-    if settings.templates_configured:
+    if repo_owned and settings.templates_configured:
+        typer.echo(
+            f"Templates were not refreshed ({from_repo_message(settings.knowledge_repo)}); "
+            "using templates.yaml as it is."
+        )
+    elif settings.templates_configured:
         try:
             for line in _refresh_templates(settings, folder):
                 typer.echo(line)

@@ -301,3 +301,168 @@ def test_drafts_already_with_meta_count_as_announced_after_0026(tmp_path):
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM template_drafts")).scalar() == 3
     engine.dispose()
+
+
+def test_knowledge_versions_keep_their_rows_and_take_syncs_after_0029(tmp_path):
+    """0029 (BW-111) adds the commit and the `sync` way to existing knowledge versions."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0028")
+    engine = create_engine(url)
+    insert = (
+        "INSERT INTO knowledge_versions (id, version, went_live_at, how, changed, files)"
+        " VALUES (:id, :version, '2026-12-20', :how, '[]', '{}')"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(insert), {"id": 1, "version": "v1", "how": "start"})
+        conn.execute(text(insert), {"id": 2, "version": "v2", "how": "save"})
+        with pytest.raises(Exception):  # noqa: B017 - the old CHECK refuses `sync`
+            with conn.begin_nested():
+                conn.execute(text(insert), {"id": 9, "version": "v9", "how": "sync"})
+
+    command.upgrade(config, "head")
+    with engine.begin() as conn:
+        rows = conn.execute(text('SELECT id, how, "commit" FROM knowledge_versions')).all()
+        assert sorted(rows) == [(1, "start", None), (2, "save", None)]
+        conn.execute(
+            text(
+                "INSERT INTO knowledge_versions (id, version, went_live_at, how, changed, files,"
+                " \"commit\") VALUES (3, 'v3', '2026-12-21', 'sync', '[]', '{}', 'abc123')"
+            )
+        )
+
+    command.downgrade(config, "0028")
+    with engine.connect() as conn:
+        hows = dict(conn.execute(text("SELECT id, how FROM knowledge_versions")).all())
+    assert hows == {1: "start", 2: "save", 3: "reload"}
+    engine.dispose()
+
+
+def test_knowledge_drafts_table_comes_and_goes_with_0030(tmp_path):
+    """0030 (BW-113) adds the drafts table; existing versions are untouched."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0029")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO knowledge_versions (id, version, went_live_at, how, changed, files)"
+                " VALUES (1, 'v1', '2026-12-20', 'start', '[]', '{}')"
+            )
+        )
+
+    command.upgrade(config, "head")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO knowledge_drafts (id, branch, base_commit, head_commit, files, bases,"
+                " changed, version, problems, state, conflicts, created_at, updated_at) VALUES"
+                " (1, 'wingman/draft', 'a1', 'b2', '{\"faqs.yaml\": \"x\"}', '{}',"
+                " '[\"faqs.yaml\"]', 'v2', '[]', 'open', '[]', '2026-12-28', '2026-12-28')"
+            )
+        )
+        with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses an unknown state
+            with conn.begin_nested():
+                conn.execute(
+                    text(
+                        "INSERT INTO knowledge_drafts (id, branch, base_commit, head_commit,"
+                        " files, bases, changed, problems, state, conflicts, created_at,"
+                        " updated_at) VALUES (2, 'x', 'a', 'b', '{}', '{}', '[]', '[]', 'merged',"
+                        " '[]', '2026-12-28', '2026-12-28')"
+                    )
+                )
+        assert conn.execute(text("SELECT count(*) FROM knowledge_versions")).scalar() == 1
+
+    command.downgrade(config, "0029")
+    with engine.connect() as conn:
+        tables = {
+            r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
+        }
+        assert "knowledge_drafts" not in tables
+        assert conn.execute(text("SELECT count(*) FROM knowledge_versions")).scalar() == 1
+    engine.dispose()
+
+
+def test_claude_calls_keep_their_rows_and_take_draft_tries_after_0031(tmp_path):
+    """0031 (BW-114) adds the `draft_try` kind of Claude call."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0030")
+    engine = create_engine(url)
+    insert = (
+        "INSERT INTO claude_calls (id, kind, model, input_tokens, output_tokens,"
+        " cache_read_tokens, cache_write_tokens, at, day) VALUES"
+        " (:id, :kind, 'claude-haiku-5-5', 10, 1, 0, 0, '2026-12-28', '2026-12-28')"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(insert), {"id": 1, "kind": "draft"})
+        with pytest.raises(Exception):  # noqa: B017 - the old CHECK refuses `draft_try`
+            with conn.begin_nested():
+                conn.execute(text(insert), {"id": 9, "kind": "draft_try"})
+
+    command.upgrade(config, "head")
+    with engine.begin() as conn:
+        conn.execute(text(insert), {"id": 2, "kind": "draft_try"})
+        kinds = dict(conn.execute(text("SELECT id, kind FROM claude_calls")).all())
+    assert kinds == {1: "draft", 2: "draft_try"}
+
+    command.downgrade(config, "0030")
+    with engine.connect() as conn:
+        kinds = dict(conn.execute(text("SELECT id, kind FROM claude_calls")).all())
+    assert kinds == {1: "draft", 2: "draft"}
+    engine.dispose()
+
+
+def test_knowledge_pulls_come_and_go_with_0032(tmp_path):
+    """0032 (BW-115) adds the knowledge_pulls table; downgrade drops it."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO knowledge_pulls (kind, branch, title, state, created_at, updated_at)"
+                " VALUES ('draft', 'wingman/draft', 'Knowledge: faqs.yaml', 'opening',"
+                " '2026-12-28', '2026-12-28')"
+            )
+        )
+        with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses an unknown state
+            with conn.begin_nested():
+                conn.execute(
+                    text(
+                        "INSERT INTO knowledge_pulls (kind, branch, title, state, created_at,"
+                        " updated_at) VALUES ('draft', 'b', 't', 'lost', '2026', '2026')"
+                    )
+                )
+    command.downgrade(config, "0031")
+    with engine.connect() as conn:
+        tables = set(
+            conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).scalars()
+        )
+    assert "knowledge_pulls" not in tables
+    engine.dispose()
+
+
+def test_template_drafts_gain_added_pull_id_with_0033(tmp_path):
+    """0033 (BW-116) adds template_drafts.added_pull_id to drafts that already exist."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0032")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO template_drafts (created_at, updated_at, purpose, state, problems,"
+                " history, model, revision) VALUES ('2026-12-28', '2026-12-28', 'thank_you',"
+                " 'draft', '[]', '[]', '', 1)"
+            )
+        )
+    command.upgrade(config, "head")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT added_pull_id FROM template_drafts")).all() == [(None,)]
+    command.downgrade(config, "0032")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM template_drafts")).scalar() == 1
+    engine.dispose()

@@ -30,6 +30,8 @@ def isolated_env(monkeypatch, tmp_path):
         "WINGMAN_MODEL",
         "WINGMAN_EFFORT",
         "ANTHROPIC_API_KEY",
+        "KNOWLEDGE_REPO",
+        "KNOWLEDGE_GITHUB_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'w.db'}")
@@ -140,6 +142,27 @@ def test_setup_refreshes_templates_first_when_whatsapp_is_set(folder, monkeypatc
     assert result.exit_code == 0, result.output
     assert refreshed == [folder]
     assert "1 template unchanged." in result.output
+
+
+def test_setup_leaves_templates_alone_when_the_knowledge_follows_a_repo(folder, monkeypatch):
+    """BW-111: the default folder follows the repo, so setup doesn't write templates.yaml."""
+    refreshed = []
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "token")
+    monkeypatch.setenv("WHATSAPP_BUSINESS_ACCOUNT_ID", "123")
+    monkeypatch.setenv("KNOWLEDGE_DIR", str(folder))
+    monkeypatch.setenv("KNOWLEDGE_REPO", "acme/knowledge")
+    monkeypatch.setenv("KNOWLEDGE_GITHUB_TOKEN", "github_pat_secret")
+    monkeypatch.setattr(
+        cli, "_refresh_templates", lambda settings, target: refreshed.append(target) or []
+    )
+    monkeypatch.setattr(cli, "run_setup", lambda *a, **k: _run())
+    monkeypatch.setattr(cli, "_claude_client", lambda settings: SimpleNamespace())
+
+    result = CliRunner().invoke(cli.app, ["setup"])
+
+    assert result.exit_code == 0, result.output
+    assert refreshed == []
+    assert "knowledge comes from acme/knowledge; change it there" in result.output
 
 
 def test_setup_refuses_a_folder_that_doesnt_load(folder, monkeypatch):

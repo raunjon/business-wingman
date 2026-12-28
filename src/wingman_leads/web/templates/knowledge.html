@@ -7,6 +7,141 @@
   Live version <code>{{ k.version }}</code>.
   Each entry shows the id that drafts cite.
 </p>
+{% if repo %}
+<div hidden hx-get="/knowledge/live?s={{ state | urlencode }}" hx-trigger="wingman:changed from:document, every 15s" hx-swap="none"></div>
+<section class="card panel" aria-labelledby="repo-heading" id="knowledge-repo">
+  <h2 id="repo-heading">From GitHub</h2>
+  <p class="muted small">
+    The knowledge follows <code>{{ repo.path or "/" }}</code> on the <code>{{ repo.branch }}</code>
+    branch of <a href="https://github.com/{{ repo.repo }}" rel="noopener noreferrer">{{ repo.repo }}</a>.
+    It goes live from there: edits made here go to a draft branch first, and become live once
+    merged on GitHub. Reload on the Settings page checks for a new commit now.
+  </p>
+  <dl class="facts">
+    <dt>Live commit</dt>
+    <dd>{% if repo.live_commit %}<a href="{{ commit_url(repo.repo, repo.live_commit) }}" rel="noopener noreferrer"><code>{{ repo.live_commit[:7] }}</code></a>{% else %}none: started on the folder as it was{% endif %}</dd>
+    <dt>Last synced</dt><dd>{{ repo.synced_at.strftime("%d %b %H:%M:%S UTC") if repo.synced_at else "not yet" }}</dd>
+    <dt>Last checked</dt><dd>{{ repo.checked_at.strftime("%d %b %H:%M:%S UTC") if repo.checked_at else "not yet" }}</dd>
+  </dl>
+  {% if webhook %}
+  <h3>GitHub's webhook</h3>
+  {% if webhook.configured %}
+  <p class="muted small">
+    So a merge goes live within seconds, add a webhook in the repo's settings: payload URL
+    <code>{{ webhook.url }}</code>, content type <code>application/json</code>, the secret from
+    <code>KNOWLEDGE_WEBHOOK_SECRET</code>, and the events {{ webhook.events | join(" and ") }}.
+    Without it, the branch is still checked every few minutes.
+  </p>
+  <p id="webhook-delivery">{% if webhook.delivery %}Last signed delivery: <code>{{ webhook.delivery.event }}</code> at {{ webhook.delivery.at.strftime("%d %b %H:%M:%S UTC") }}.{% else %}No signed delivery has arrived since Wingman started.{% endif %}</p>
+  {% else %}
+  <p class="muted small">
+    Set <code>KNOWLEDGE_WEBHOOK_SECRET</code> to let GitHub tell Wingman about a merge at once;
+    until then the branch is checked every few minutes.
+  </p>
+  {% endif %}
+  {% endif %}
+  {% if repo.problems %}
+  <div class="error" role="status">
+    <p>The last sync didn't go live; version <code>{{ k.version }}</code> stays.</p>
+    <ul>{% for problem in repo.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+</section>
+{% if drafting %}
+<section class="card panel" aria-labelledby="draft-heading" id="knowledge-draft">
+  <h2 id="draft-heading">Draft</h2>
+  {% if draft %}
+  <p class="muted small">
+    Edits saved here are commits on the
+    <a href="https://github.com/{{ repo.repo }}/tree/{{ draft.branch }}" rel="noopener noreferrer"><code>{{ draft.branch }}</code></a>
+    branch, on top of live commit <code>{{ draft.base_commit[:7] }}</code>. Leads keep the live
+    knowledge until the draft is published and merged.
+  </p>
+  <dl class="facts">
+    <dt>Changed</dt><dd>{{ draft.changed | join(", ") if draft.changed else "nothing" }}</dd>
+    <dt>Head commit</dt><dd><a href="{{ commit_url(repo.repo, draft.head_commit) }}" rel="noopener noreferrer"><code>{{ draft.head_commit[:7] }}</code></a></dd>
+    <dt>Checks</dt><dd id="draft-checks">{% if draft.problems %}failed{% else %}passed (version <code>{{ draft.version }}</code>){% endif %}</dd>
+    <dt>Last change</dt><dd>{{ draft.updated_at.strftime("%d %b %H:%M:%S UTC") }}</dd>
+  </dl>
+  {% if draft.problems %}
+  <div class="error" role="status">
+    <p>With the newest live files, the draft no longer passes the checks:</p>
+    <ul>{% for problem in draft.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  {% if draft.conflicts %}
+  <div class="error" role="status" id="draft-conflicts">
+    <p>
+      The live knowledge changed {{ draft.conflicts | join(", ") }} too since the draft started.
+      Open each and save it again: your version replaces the new live one in the draft.
+    </p>
+  </div>
+  {% endif %}
+  {% for f in draft_files %}
+  <h3><a href="/knowledge/{{ 'form' if f.name in forms else 'edit' }}?file={{ f.name }}"><code>{{ f.name }}</code></a>{% if f.conflict %} <span class="badge">Conflict</span>{% endif %}</h3>
+  <pre class="diff">{% for kind, line in f.lines %}<span class="{{ kind }}">{{ line }}</span>
+{% endfor %}</pre>
+  {% endfor %}
+  {% if not draft.problems %}<p><a href="/knowledge/draft/try" class="button button-quiet">Try the draft</a></p>{% endif %}
+  <div id="draft-publish">
+  {% if pull and pull.state == "open" %}
+  <p><strong>Published as <a href="{{ pull.url }}" rel="noopener noreferrer">PR #{{ pull.number }}</a> (open).</strong>
+    Approve and merge it on GitHub to make it live. Edits saved here update the same pull request.</p>
+  {% elif pull and pull.state == "opening" %}
+  <p class="muted"><strong>Publishing:</strong> GitHub didn't answer when the pull request was opened. Wingman is looking it up by branch and will show it here.</p>
+  {% else %}
+  {% if pull and pull.state == "closed" %}
+  <p class="muted" id="draft-pr-closed"><a href="{{ pull.url }}" rel="noopener noreferrer">PR #{{ pull.number }}</a> was closed without merging. The draft is kept: edit it, publish it again as a new pull request, or discard it.</p>
+  {% endif %}
+  {% if not draft.problems and not draft.conflicts %}
+  <form method="post" action="/knowledge/draft/publish" class="publish-form">
+    <label for="publish-title">Pull request title</label>
+    <input id="publish-title" name="title" maxlength="200" value="{{ publish_title }}" placeholder="Knowledge: {{ draft.changed | join(', ') }}">
+    <p class="muted small">Opens a pull request from <code>{{ draft.branch }}</code> into <code>{{ repo.branch }}</code>. It goes live when it's merged on GitHub; Wingman never merges it.</p>
+    <button type="submit" class="button">Publish as a pull request</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  </div>
+  <details class="draft-discard">
+    <summary class="button button-quiet">Discard the draft</summary>
+    <form method="post" action="/knowledge/draft/discard">
+      <p>Deletes the <code>{{ draft.branch }}</code> branch and every change in it. This can't be undone here.</p>
+      <button type="submit" class="button">Discard every change</button>
+    </form>
+  </details>
+  {% else %}
+  <p class="muted small" id="draft-empty">No draft: the files are as they are live. Edits saved here start one.</p>
+  {% if published %}
+  <p class="muted small" id="last-published">Last published: <a href="{{ published.url }}" rel="noopener noreferrer">PR #{{ published.number }}</a>, merged {{ published.updated_at.strftime("%d %b %H:%M UTC") }}.</p>
+  {% endif %}
+  {% endif %}
+  {% if changes %}
+  <h3 id="wingman-changes-heading">Open changes from Wingman</h3>
+  <p class="muted small">Changes Wingman made by itself (a templates refresh, the setup agent, Meta's decisions on submitted templates), each in its own pull request. They go live when merged on GitHub.</p>
+  <table class="table" id="wingman-changes" aria-labelledby="wingman-changes-heading">
+    <thead><tr><th>Change</th><th>Pull request</th><th>State</th><th>Opened</th></tr></thead>
+    <tbody>
+    {% for c in changes %}
+      <tr>
+        <td>{{ c.title }} <span class="muted small">({{ c.kind | replace("_", " ") }})</span></td>
+        <td>{% if c.url %}<a href="{{ c.url }}" rel="noopener noreferrer">#{{ c.number }}</a>{% else %}being opened{% endif %}</td>
+        <td>{{ "closed without merging" if c.state == "closed" else c.state }}</td>
+        <td>{{ c.created_at.strftime("%d %b %H:%M UTC") }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if publish_failed %}
+  <div class="error" role="alert" id="publish-failed"><p><strong>Not published.</strong> {{ publish_failed | join(" ") }}</p></div>
+  {% endif %}
+  {% if discard_failed %}
+  <div class="error" role="alert"><p><strong>Not discarded.</strong> {{ discard_failed | join(" ") }}</p></div>
+  {% endif %}
+</section>
+{% endif %}
+{% endif %}
 <p><a href="/knowledge/form?file=settings.yaml" class="button">Edit the files</a> <a href="/knowledge/templates" class="button button-quiet">Templates</a> <a href="/knowledge/versions" class="button button-quiet">Versions</a></p>
 
 <section class="card panel" aria-labelledby="settings-heading">

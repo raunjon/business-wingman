@@ -51,9 +51,27 @@ new kind of bug.
     between shows as a changed mark. What the
     drafter is told includes what the pass hasn't applied yet (a lead marked `stage_due`, a
     confirmation not yet detected).
+  - **Knowledge versions without file changes:** with `offerings_url`, a new knowledge version can
+    go live with the same files (the fetched offerings changed). A path that keeps or skips a
+    version row by its files must still announce `knowledge.changed` when the version id changes.
   - **Superseding drafts:** code that supersedes a lead's pending drafts keeps a held "reply
     not delivered" draft (`delivery.NOT_DELIVERED`) and the warning a superseded draft carried;
     otherwise a reply that never arrived drops out of the waiting list (`core/redraft.py`).
+  - **Overlays on a moving base:** a record of changes on top of something that moves (the
+    knowledge draft on the live files) works out what conflicts and what no longer differs from
+    the base *now*, on every write, not from flags stored at the last rebase; an entry equal to
+    the base is dropped, and an overlay left empty is removed.
+  - **Saves around a merge:** something saved onto a branch that GitHub may merge at any moment
+    (a PR's head) can land after the merge and be lost, or be read back as a change to undo.
+    Before writing, finish what merged; inside the lock, refuse a write to a merged PR's branch;
+    after a merge, judge what to keep by content against the merge base, not commit ancestry
+    (a squash merge leaves none).
+  - **Git operations on GitHub:** don't rebuild git by hand (merge commits from a few files,
+    forced ref moves). Merge with GitHub's merges API, move a branch someone else may push
+    to by fast-forward only, and read a PR's state and head from GitHub, not the stored row.
+  - **Two editable copies:** don't keep an editable copy of something others change too (a
+    published PR's branch): every way they can drift is a bug. Pick one owner and make the
+    other read-only while it is shared (a published draft is frozen until its PR closes).
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).
   - **API parity:** a new dashboard route that changes something gets an API route, mapped in

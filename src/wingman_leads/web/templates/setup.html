@@ -31,6 +31,12 @@
 {% if row and not is_latest %}
 <p class="setup-banner setup-warn" role="status">This is an earlier proposal, for reading. <a href="/setup">Open the latest</a>.</p>
 {% endif %}
+{% if setup_pulls %}
+<div class="setup-banner" role="status" id="setup-pulls">
+  <p>Approved changes wait in their own pull requests, and go live when they're merged on GitHub:</p>
+  <ul>{% for p in setup_pulls %}<li>{% if p.number %}Opened <a href="{{ p.url }}" rel="noopener noreferrer">PR #{{ p.number }}</a>{% else %}Opening a pull request{% endif %}: {{ p.title }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
 {% if failed and not card_failed %}
 <div class="setup-banner banner-error" role="alert"><strong>Not saved.</strong>{{ errors_list(failed.errors) }}</div>
 {% elif card_failed %}
