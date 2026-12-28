@@ -13,7 +13,7 @@ from world import EVENTS_SECRET, EVENTS_URL, World, result
 from wingman_leads.channels.relay import verify_signature
 from wingman_leads.core.event_sender import EventSender, EventThread
 from wingman_leads.core.live import cursor
-from wingman_leads.db.models import Event
+from wingman_leads.db.models import Event, Lead
 
 KEY = "wk_test_0123456789abcdef0123456789abcdef"
 AUTH = {"Authorization": f"Bearer {KEY}"}
@@ -331,3 +331,17 @@ def test_a_change_moves_the_live_cursor(world):
 
     with world.factory() as session:
         assert cursor(session) != before
+
+
+def test_a_session_reused_after_events_are_turned_on_sends_only_new_changes(world):
+    # A worker pass reuses one session across commits: what it committed while events were off
+    # must not become events at its first commit after they are turned on.
+    with world.factory() as session:
+        session.add(Lead(channel="relay", external_id="+911", display_name="Before", source="live"))
+        session.commit()
+        assert put(world, body(relay=None)).status_code == 200
+        session.add(Lead(channel="relay", external_id="+912", display_name="After", source="live"))
+        session.commit()
+
+    sent = [(e.type, e.payload["lead"]["external_id"]) for e in events(world)]
+    assert sent == [("lead.created", "+912")]

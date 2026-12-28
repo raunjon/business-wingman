@@ -97,6 +97,7 @@ def watch(factory: sessionmaker, on: Callable[[], bool] | None = None) -> None:
     factory.kw.setdefault("info", {})[_ENABLED] = True if on is None else on
     sa_event.listen(factory, "after_flush", _after_flush)
     sa_event.listen(factory, "before_commit", _before_commit)
+    sa_event.listen(factory, "after_commit", _after_commit)
     sa_event.listen(factory, "after_soft_rollback", _after_rollback)
 
 
@@ -199,7 +200,16 @@ def _before_commit(session: Session) -> None:
 
 
 def _forget(session: Session) -> None:
+    # Also after every outermost commit (`_after_commit`): one made with events off (BW-129:
+    # they can be turned on at any time) flushes after `_before_commit`, and what it touched
+    # must not become events at a later commit of the same session.
     session.info.pop(_SEEN, None)
+
+
+def _after_commit(session: Session) -> None:
+    # Also fired when a savepoint is released, which leaves the outer transaction going.
+    if not session.in_nested_transaction():
+        _forget(session)
 
 
 def _after_rollback(session: Session, previous_transaction) -> None:
