@@ -25,8 +25,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
+from sqlalchemy import select
 
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
+from wingman_leads.core import draft_try
+from wingman_leads.db.models import Lead
 from wingman_leads.knowledge import forms
 from wingman_leads.knowledge.check import RULES_FILE, SIGNALS_FILE, path_notices
 from wingman_leads.knowledge.github import commit_url
@@ -282,6 +285,78 @@ def discard_draft(request: Request) -> Response:
     if result.ok:
         return RedirectResponse("/knowledge#knowledge-draft", status_code=303)
     return _render_knowledge(request, discard_failed=result.errors, status_code=502)
+
+
+TRY_LEADS = 50
+
+
+@router.get("/knowledge/draft/try")
+def try_page(request: Request) -> Response:
+    if not _drafting(request) or request.app.state.deps.holder.drafts.view() is None:
+        return RedirectResponse("/knowledge#knowledge-draft", status_code=303)
+    return _render_try(request)
+
+
+@router.post("/knowledge/draft/try")
+def try_the_draft(
+    request: Request,
+    lead_id: Annotated[str, Form()] = "",
+    message: Annotated[str, Form()] = "",
+) -> Response:
+    """The reply from the draft knowledge beside the live one (BW-114). Two Claude calls,
+    recorded against Wingman itself; nothing else is written."""
+    if not _drafting(request):
+        raise HTTPException(status_code=404)
+    deps = request.app.state.deps
+    chosen = int(lead_id) if lead_id.strip().isdigit() else None
+    try:
+        result = draft_try.try_draft(
+            deps.holder,
+            deps.session_factory,
+            deps.drafter,
+            deps.clock(),
+            lead_id=chosen,
+            message=None if chosen is not None else message,
+        )
+    except draft_try.TryRefused as refused:
+        status = 404 if refused.code in ("no_draft", "unknown_lead") else 422
+        if refused.code == "draft_failing":
+            status = 409
+        return _render_try(
+            request, refused=refused, lead_id=chosen, message=message, status_code=status
+        )
+    return _render_try(request, result=result, lead_id=chosen, message=message)
+
+
+def _render_try(
+    request: Request,
+    *,
+    result: "draft_try.TryResult | None" = None,
+    refused: "draft_try.TryRefused | None" = None,
+    lead_id: int | None = None,
+    message: str = "",
+    status_code: int = 200,
+) -> Response:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        leads = session.execute(
+            select(Lead.id, Lead.display_name, Lead.external_id)
+            .order_by(Lead.id.desc())
+            .limit(TRY_LEADS)
+        ).all()
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "knowledge_try.html",
+        {
+            "leads": leads,
+            "lead_id": lead_id,
+            "message": message,
+            "result": result,
+            "refused": refused,
+            "fake": deps.settings.drafter == "fake",
+        },
+        status_code=status_code,
+    )
 
 
 @router.get("/knowledge/live")

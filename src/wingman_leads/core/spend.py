@@ -3,8 +3,9 @@ tokens and list-price cost, recorded against the API key that caused it.
 
 - A draft counts against the key that passed in the message it answers
   (`POST /api/messages/inbound` stores the key on the message).
-- A call the API asks for directly (an opening line, a setup run, a template draft) counts
-  against the calling key: the route passes `request.state.api_key`.
+- A call the API asks for directly (an opening line, a setup run, a template draft, trying
+  the knowledge draft) counts against the calling key: the route passes
+  `request.state.api_key`.
 - Everything else (the dashboard, Cloud API and simulator leads, the CLI) is Wingman itself,
   with no key.
 
