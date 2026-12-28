@@ -330,3 +330,22 @@ def test_edits_saved_on_the_new_base_before_the_follow_are_kept(world, github):
     assert row is not None and row.base_commit == merge and row.state == "open"
     assert "Paid valet parking" in row.files["faqs.yaml"]
     assert [p.state for p in pulls(world)] == ["merged"] and len(published_events(world)) == 1
+
+
+def test_a_file_saved_back_to_its_old_text_after_the_merge_is_kept(world, github):
+    """Codex on #112: a reversal saved before the merge goes live matches the stale live file,
+    so the draft no longer lists that file; it must still count as a post-merge edit."""
+    save(world)
+    save(world, name="policies.md", old="48 hours", new="72 hours")
+    publish(world)
+    merge = github.merge(101)
+    save(world, name="policies.md", old="72 hours", new="48 hours")  # back, before the sync
+
+    follow(world)
+
+    assert world.holder.live_commit == merge
+    row = draft(world)
+    assert row is not None and row.changed == ["policies.md"]
+    assert "48 hours" in row.files["policies.md"] and row.state == "open"
+    assert b"48 hours" in github.branch_files(DRAFT)["policies.md"]
+    assert NEW.encode() in github.branch_files(DRAFT)["faqs.yaml"]

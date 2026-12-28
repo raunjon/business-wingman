@@ -463,20 +463,26 @@ class DraftStore:
                 row = _row(session)
                 if row is not None and row.branch == stored.branch and stored.kind == "draft":
                     if row.head_commit != pr.head_commit and pr.head_commit is not None:
-                        # Saved in Wingman after the merge: kept when the draft says something
-                        # the merged files don't. Judged by content, not history: a save after
-                        # a squash merge went live is built on the merge commit, which doesn't
-                        # descend from the PR's head.
+                        # Saved in Wingman after the merge: kept when the draft branch says
+                        # something the merged files don't. Judged on every file of the two
+                        # commits, not the draft's own list (a file saved back to its old live
+                        # text drops out of that) nor their history (a save after a squash merge
+                        # went live is built on the merge commit).
                         try:
+                            saved = self._writer.files_at(row.head_commit, self._folder, FILES)
                             merged = self._writer.files_at(pr.head_commit, self._folder, FILES)
                         except GitHubError as exc:
                             log.warning("merged knowledge PR #%d not finished: %s", pr.number, exc)
                             return
-                        kept = any(_bytes(t) != merged.get(n) for n, t in row.files.items())
+                        differ = [n for n in FILES if saved.get(n) != merged.get(n)]
+                        kept = bool(differ)
                         if kept:
-                            # What was merged is each file's base now, so the rebase sees no
-                            # conflict with the draft's own published text.
-                            row.bases = {n: file_version(merged.get(n)) for n in row.files}
+                            # The draft is now those differences on top of what was merged; the
+                            # reconcile below rebuilds it on the live base (the base commit set
+                            # to the merged head makes it run even when the sync already went).
+                            row.files = {n: _text(saved.get(n)) for n in differ}
+                            row.bases = {n: file_version(merged.get(n)) for n in differ}
+                            row.base_commit = pr.head_commit
                     if not kept:
                         session.delete(row)
                 events.emit_global(
