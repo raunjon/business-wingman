@@ -8,8 +8,8 @@
   {%- for title in titles %}<li class="reply-button">{{ title }}</li>{% endfor -%}
 </ul>
 {%- endmacro %}
-{% macro without_buttons(id) -%}
-<label class="without-buttons" for="{{ id }}"><input type="checkbox" id="{{ id }}" name="without_buttons" value="true"> Send without buttons</label>
+{% macro without_buttons(id, ticked=False) -%}
+<label class="without-buttons" for="{{ id }}"><input type="checkbox" id="{{ id }}" name="without_buttons" value="true"{% if ticked %} checked{% endif %}> Send without buttons</label>
 {%- endmacro %}
   {% set here = "/leads/" ~ lead.lead_id %}
   {#- Always there (empty without a draft), so a live update has something to replace. #}
@@ -82,7 +82,7 @@
       <p class="composer-mode">Editing Wingman's draft. <a href="{{ here }}" hx-boost="true">Cancel</a></p>
       <label for="final_text" class="visually-hidden">Reply to {{ lead.name }}</label>
       {% if draft.buttons %}
-      <div class="composer-buttons">{{ reply_buttons(draft.buttons) }}{{ without_buttons("composer-without") }}</div>
+      <div class="composer-buttons">{{ reply_buttons(draft.buttons) }}{{ without_buttons("composer-without", lead.without_buttons) }}</div>
       {% endif %}
       <textarea id="final_text" name="final_text" rows="1" required{% if lead.composer_text is not none %} data-edited{% endif %}>{{ draft.reply if lead.composer_text is none else lead.composer_text }}</textarea>
     {% else %}

@@ -94,6 +94,27 @@ def test_the_owner_removes_the_buttons_before_sending(world, waiting):
     assert message.buttons is None
 
 
+def _without_box(page: str) -> str:
+    start = page.index('id="composer-without"')
+    return page[page.rindex("<input", 0, start) : page.index(">", start)]
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_a_failed_send_keeps_the_without_buttons_choice(world, waiting, ticked):
+    lead_id, draft_id = waiting
+    world.channel.fail_with = "cannot_receive"
+    data = {"final_text": "Pick a slot:"} | ({"without_buttons": "true"} if ticked else {})
+
+    r = world.client.post(f"/drafts/{draft_id}/send", data=data)
+
+    assert r.status_code == 502
+    assert ("checked" in _without_box(r.text)) is ticked
+    # Retrying from that page sends what the owner chose.
+    world.channel.fail_with = None
+    world.client.post(f"/drafts/{draft_id}/send", data=data)
+    assert world.channel.buttons[-1] == (None if ticked else SLOTS)
+
+
 def test_the_thread_shows_the_buttons_that_went_out(world, waiting):
     lead_id, draft_id = waiting
     world.client.post(f"/drafts/{draft_id}/send")

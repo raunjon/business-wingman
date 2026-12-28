@@ -148,6 +148,7 @@ def _desk(
     mode: str,
     error: str | None = None,
     composer_text: str | None = None,
+    without_buttons: bool = False,
     status_code: int = 200,
     open_first: bool = False,
     q: str | None = None,
@@ -156,7 +157,8 @@ def _desk(
 ) -> Response:
     """The Desk: the chat list, one lead's conversation with its reply box, and the knowledge
     its draft used. `mode` says which pane a phone shows ("list" or "lead"). `composer_text`
-    puts the owner's own words back in the box after a refused send; `draft_view` says which
+    puts the owner's own words back in the box after a refused send, and `without_buttons`
+    their "Send without buttons" tick (BW-94); `draft_view` says which
     box: "edit" for an edit of Wingman's draft, "card" for the owner's own reply. With
     `open_first`, the first waiting chat in the list is opened (on wide screens; a phone shows
     the list)."""
@@ -175,6 +177,7 @@ def _desk(
                 raise HTTPException(404, "No such lead") from None
             lead = _lead(session, view, k, now, show, draft_view)
             lead["composer_text"] = composer_text
+            lead["without_buttons"] = without_buttons
         context |= {
             "mode": mode,
             "lead": lead,
@@ -240,6 +243,7 @@ def _lead(
         "last_message_id": view.messages[-1].id if view.messages else 0,
         "read": _read(view.lead, view.messages[-1].id if view.messages else 0),
         "composer_text": None,
+        "without_buttons": False,
     }
 
 
@@ -445,6 +449,7 @@ def _live_chat(
         **_head(lead, pending, k, now),
         "window_open": window_open,
         "composer_text": None,
+        "without_buttons": False,
         "first_message_id": first + 1,
         "last_message_id": new[-1].id if new else after,
         # Marked just now when on screen; otherwise as stored (loaded before any marking).
@@ -596,7 +601,14 @@ def send_draft(
             # in the composer: their edit, or the draft itself when they sent it as drafted.
             if final_text is None:
                 final_text = session.scalar(select(Draft.reply).where(Draft.id == draft_id))
-            return _send_failed(request, lead_id, failed, final_text, draft_view="edit")
+            return _send_failed(
+                request,
+                lead_id,
+                failed,
+                final_text,
+                draft_view="edit",
+                without_buttons=without_buttons,
+            )
         except ValueError:
             return _refused(lead_id, "empty")
     return _sent(lead_id)
@@ -681,16 +693,24 @@ def _require_lead(session: Session, lead_id: int) -> None:
 
 
 def _send_failed(
-    request: Request, lead_id: int, failed: ChannelError, text: str | None, *, draft_view: str
+    request: Request,
+    lead_id: int,
+    failed: ChannelError,
+    text: str | None,
+    *,
+    draft_view: str,
+    without_buttons: bool = False,
 ) -> Response:
     """The lead page again, with why the channel didn't send and the owner's words kept in the
-    box that sent them (`draft_view`). Not a redirect, which would lose those words."""
+    box that sent them (`draft_view`), and their "Send without buttons" tick, so a retry sends
+    what they chose. Not a redirect, which would lose those."""
     return _desk(
         request,
         lead_id,
         mode="lead",
         error=f"send_{failed.reason}",
         composer_text=text,
+        without_buttons=without_buttons,
         status_code=502,
         draft_view=draft_view,
     )
