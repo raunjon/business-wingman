@@ -249,6 +249,19 @@ class KnowledgeHolder:
             return self._drafts.restore(files)
         return self.restore(files)
 
+    @property
+    def edit_offerings_url(self) -> str | None:
+        """Where the offerings being edited come from: the draft's settings in repo mode (a
+        restored draft may hold file-based offerings while live ones come from an API), the
+        live ones otherwise."""
+        if self._repo is not None and self._drafts is not None:
+            return self._drafts.offerings_url()
+        return self.offerings_url
+
+    def offerings_url_of(self, raw: Mapping[str, bytes]) -> str | None:
+        """Where a set of knowledge files takes its offerings from (None: offerings.yaml)."""
+        return offerings_url(self._repo_files(raw))
+
     def read_for_edit(self, name: str) -> tuple[bytes | None, str, bool]:
         """`name` as the editor opens it, its `file_version`, and whether it is the draft's."""
         if self._repo is not None and self._drafts is not None:

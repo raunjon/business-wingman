@@ -115,7 +115,8 @@ def _render_editor(
     status_code: int = 200,
 ) -> Response:
     holder = request.app.state.deps.holder
-    api_url = holder.offerings_url
+    # In repo mode, where the draft takes its offerings from (BW-113).
+    api_url = holder.edit_offerings_url
     return request.app.state.templates.TemplateResponse(
         request,
         "knowledge_edit.html",
@@ -239,7 +240,8 @@ def _render_form(
     status_code: int = 200,
 ) -> Response:
     holder = request.app.state.deps.holder
-    api_url = holder.offerings_url
+    # In repo mode, where the draft takes its offerings from (BW-113).
+    api_url = holder.edit_offerings_url
     return request.app.state.templates.TemplateResponse(
         request,
         "knowledge_form.html",
