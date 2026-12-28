@@ -83,8 +83,11 @@ class VersionLog:
             )
             session.add(row)
             session.flush()
-            # In the same transaction, so each is sent once and only if the version is kept.
-            if newest is not None and not same_files:
+            # In the same transaction, so each is sent once and only if the version is kept. A
+            # sync with the same files can still be a new version: offerings fetched from
+            # `offerings_url` changed, and nothing else will announce it (`went_live` isn't
+            # called once a row is kept).
+            if newest is not None and (not same_files or newest.version != version):
                 events.emit_knowledge_changed(
                     session, version, list(row.changed), how, row.went_live_at
                 )

@@ -51,6 +51,9 @@ new kind of bug.
     between shows as a changed mark. What the
     drafter is told includes what the pass hasn't applied yet (a lead marked `stage_due`, a
     confirmation not yet detected).
+  - **Knowledge versions without file changes:** with `offerings_url`, a new knowledge version can
+    go live with the same files (the fetched offerings changed). A path that keeps or skips a
+    version row by its files must still announce `knowledge.changed` when the version id changes.
   - **Superseding drafts:** code that supersedes a lead's pending drafts keeps a held "reply
     not delivered" draft (`delivery.NOT_DELIVERED`) and the warning a superseded draft carried;
     otherwise a reply that never arrived drops out of the waiting list (`core/redraft.py`).
