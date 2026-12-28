@@ -57,6 +57,10 @@ new kind of bug.
   - **Superseding drafts:** code that supersedes a lead's pending drafts keeps a held "reply
     not delivered" draft (`delivery.NOT_DELIVERED`) and the warning a superseded draft carried;
     otherwise a reply that never arrived drops out of the waiting list (`core/redraft.py`).
+  - **Overlays on a moving base:** a record of changes on top of something that moves (the
+    knowledge draft on the live files) works out what conflicts and what no longer differs from
+    the base *now*, on every write, not from flags stored at the last rebase; an entry equal to
+    the base is dropped, and an overlay left empty is removed.
   - **Docs:** README, the event list in `core/events.py` and the API's webhook docs (`web/api.py`),
     `docs/decisions.jsonl`, and the tests that list API paths and webhooks (`tests/web/test_api.py`).
   - **API parity:** a new dashboard route that changes something gets an API route, mapped in

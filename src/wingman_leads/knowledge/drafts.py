@@ -174,22 +174,7 @@ class DraftStore:
         with self._lock:
             with self._sessions() as session:
                 row = _row(session)
-                if row is None:
-                    return DraftResult(ok=True, version=self._holder.current.version)
-                branch = row.branch
-            try:
-                self._writer.delete_branch(branch)
-            except GitHubError as exc:
-                log.warning("knowledge draft not discarded: %s", exc)
-                return self._refused([str(exc)], code="github")
-            with self._sessions() as session:
-                row = _row(session)
-                if row is not None:
-                    session.delete(row)
-                    _announce(session, [], None, [], "discarded", utcnow())
-                    session.commit()
-            log.info("knowledge draft discarded")
-            return DraftResult(ok=True, version=self._holder.current.version)
+            return self._remove(row, "knowledge draft discarded")
 
     def reconcile(self) -> None:
         """After a sync: rebase the draft onto the live base commit, if it moved. Never raises."""
@@ -210,16 +195,20 @@ class DraftStore:
         message: str,
         saved: str | None,
     ) -> DraftResult:
-        """Check the draft set with `changes`, commit them and record the new head."""
+        """Check the draft set with `changes`, commit them and record the new head.
+
+        What conflicts is worked out here from the live files, never taken from the row: a
+        sync may have made a new base live without its reconcile having run yet."""
         files = dict(row.files) if row is not None else {}
         bases = dict(row.bases) if row is not None else {}
-        conflicts = list(row.conflicts) if row is not None else []
         for name, content in changes.items():
             files[name] = _text(content)
             # The owner's save of a file settles a conflict over it: theirs wins, on this base.
             bases[name] = file_version(live.get(name))
-            if name in conflicts:
-                conflicts.remove(name)
+        files, bases, conflicts = _settle(files, bases, live)
+        if not files:
+            # Every file is back to what is live: there is no draft left.
+            return self._remove(row, "knowledge draft: every file is back to live; removed")
         draft_set = _overlay(live, files)
         try:
             knowledge = self._holder.check_set(draft_set)
@@ -227,11 +216,11 @@ class DraftStore:
             return self._refused(exc.errors)
 
         on_base = row is None or row.base_commit == base
-        if on_base and not conflicts:
+        if on_base:
             parent = row.head_commit if row is not None else base
             commit_changes = changes
         elif not conflicts:
-            # The base moved and nothing conflicts now: rebuild every draft file on it.
+            # The base moved and nothing conflicts: rebuild every draft file on it.
             parent = base
             commit_changes = {n: _bytes(t) for n, t in files.items()}
         else:
@@ -285,30 +274,9 @@ class DraftStore:
             files = dict(row.files)
             bases = dict(row.bases)
             old_conflicts = list(row.conflicts)
-        conflicts: list[str] = []
-        for name in list(files):
-            draft = _bytes(files[name])
-            if draft == live.get(name):
-                # The base now says what the draft does: nothing left to change.
-                del files[name]
-                bases.pop(name, None)
-            elif file_version(live.get(name)) != bases.get(name):
-                conflicts.append(name)
-        conflicts = [n for n in FILES if n in conflicts]
-
+        files, bases, conflicts = _settle(files, bases, live)
         if not files:
-            try:
-                self._writer.delete_branch(row.branch)
-            except GitHubError as exc:
-                log.warning("empty knowledge draft's branch not deleted: %s", exc)
-                return
-            with self._sessions() as session:
-                stored = _row(session)
-                if stored is not None:
-                    session.delete(stored)
-                    _announce(session, [], None, [], "discarded", utcnow())
-                    session.commit()
-            log.info("knowledge draft emptied by the new base; removed")
+            self._remove(row, "knowledge draft emptied by the new base; removed")
             return
 
         draft_set = _overlay(live, files)
@@ -332,8 +300,13 @@ class DraftStore:
                 log.warning("knowledge draft not rebased: %s", exc)
                 return
             new_base = base
-        elif conflicts == old_conflicts and row.problems == problems:
-            return
+        elif (files, bases, conflicts, problems) == (
+            dict(row.files),
+            dict(row.bases),
+            old_conflicts,
+            list(row.problems),
+        ):
+            return  # still conflicted, and nothing about the draft changed
         with self._sessions() as session:
             stored = _row(session)
             if stored is None:
@@ -357,12 +330,46 @@ class DraftStore:
         else:
             log.info("knowledge draft rebased onto %s", base[:7])
 
+    def _remove(self, row: KnowledgeDraft | None, why: str) -> DraftResult:
+        """Delete the branch, then the record, of a draft with nothing left in it."""
+        if row is None:
+            return DraftResult(ok=True, version=self._holder.current.version)
+        try:
+            self._writer.delete_branch(row.branch)
+        except GitHubError as exc:
+            log.warning("empty knowledge draft's branch not deleted: %s", exc)
+            return self._refused([str(exc)], code="github")
+        with self._sessions() as session:
+            stored = _row(session)
+            if stored is not None:
+                session.delete(stored)
+                _announce(session, [], None, [], "discarded", utcnow())
+                session.commit()
+        log.info(why)
+        return DraftResult(ok=True, version=self._holder.current.version)
+
     def _refused(self, errors: list[str], code: str | None = None) -> DraftResult:
         return DraftResult(ok=False, version=self._holder.current.version, errors=errors, code=code)
 
 
 def _row(session: Session) -> KnowledgeDraft | None:
     return session.scalars(select(KnowledgeDraft).order_by(KnowledgeDraft.id).limit(1)).first()
+
+
+def _settle(
+    files: Mapping[str, str | None], bases: Mapping[str, str], live: Mapping[str, bytes]
+) -> tuple[dict[str, str | None], dict[str, str], list[str]]:
+    """The draft's files against the live ones: a file that now says what live does drops out
+    (with its base), and one whose live copy changed since the draft took it conflicts."""
+    kept, kept_bases, conflicts = {}, {}, []
+    for name, text in files.items():
+        if _bytes(text) == live.get(name):
+            continue
+        kept[name] = text
+        kept_bases[name] = bases.get(name, "")
+        if file_version(live.get(name)) != kept_bases[name]:
+            conflicts.append(name)
+    return kept, kept_bases, [n for n in FILES if n in conflicts]
 
 
 def _overlay(live: Mapping[str, bytes], files: Mapping[str, str | None]) -> dict[str, bytes]:
