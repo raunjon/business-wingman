@@ -213,6 +213,14 @@ class GitHubClient:
     def get_pull(self, number: int) -> PullRequest:
         return _pull(self._get(f"/pulls/{int(number)}", f"pull request #{number}"), self.repo)
 
+    def merge_base(self, base: str, head: str) -> str:
+        """The newest commit both `base` and `head` descend from (GitHub's compare API)."""
+        data = self._get(f"/compare/{quote(base)}...{quote(head)}", f"{base[:7]}...{head[:7]}")
+        sha = _field(data, "merge_base_commit", "sha")
+        if not isinstance(sha, str):
+            raise GitHubError(f"GitHub: {self.repo} answered without a merge base")
+        return sha
+
     def add_labels(self, number: int, labels: list[str]) -> None:
         if labels:
             self._call(

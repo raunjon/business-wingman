@@ -463,21 +463,28 @@ class DraftStore:
                 row = _row(session)
                 if row is not None and row.branch == stored.branch and stored.kind == "draft":
                     if row.head_commit != pr.head_commit and pr.head_commit is not None:
-                        # Saved in Wingman after the merge: kept when the draft branch says
-                        # something the merged files don't. Judged on every file of the two
-                        # commits, not the draft's own list (a file saved back to its old live
-                        # text drops out of that) nor their history (a save after a squash merge
-                        # went live is built on the merge commit).
+                        # Kept only for what Wingman saved after the merge: the draft head's
+                        # files against the newest commit it shares with the merged head, so a
+                        # reviewer's commit on the PR branch isn't read as an edit to undo, and
+                        # every file counts (a file saved back to its old live text drops out of
+                        # the draft's own list). A save after a squash merge went live is built
+                        # on the merge commit, so the shared commit is the old base.
                         try:
+                            shared = self._writer.merge_base(pr.head_commit, row.head_commit)
                             saved = self._writer.files_at(row.head_commit, self._folder, FILES)
+                            before = self._writer.files_at(shared, self._folder, FILES)
                             merged = self._writer.files_at(pr.head_commit, self._folder, FILES)
                         except GitHubError as exc:
                             log.warning("merged knowledge PR #%d not finished: %s", pr.number, exc)
                             return
-                        differ = [n for n in FILES if saved.get(n) != merged.get(n)]
+                        differ = [
+                            n
+                            for n in FILES
+                            if saved.get(n) != before.get(n) and saved.get(n) != merged.get(n)
+                        ]
                         kept = bool(differ)
                         if kept:
-                            # The draft is now those differences on top of what was merged; the
+                            # The draft is now those saves on top of what was merged; the
                             # reconcile below rebuilds it on the live base (the base commit set
                             # to the merged head makes it run even when the sync already went).
                             row.files = {n: _text(saved.get(n)) for n in differ}

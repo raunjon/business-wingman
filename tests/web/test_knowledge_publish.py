@@ -349,3 +349,21 @@ def test_a_file_saved_back_to_its_old_text_after_the_merge_is_kept(world, github
     assert "48 hours" in row.files["policies.md"] and row.state == "open"
     assert b"48 hours" in github.branch_files(DRAFT)["policies.md"]
     assert NEW.encode() in github.branch_files(DRAFT)["faqs.yaml"]
+
+
+def test_a_reviewer_s_edit_on_github_before_the_merge_leaves_no_draft(world, github):
+    """Codex on #112: a commit made on the PR branch on GitHub isn't a Wingman save; after the
+    merge the draft is cleared, not kept as a draft that undoes the reviewer's change."""
+    save(world)
+    publish(world)
+    files = dict(github.branch_files(DRAFT))
+    files["policies.md"] = files["policies.md"].replace(b"48 hours", b"24 hours")
+    github.push("r" * 40, files, branch=DRAFT)  # the reviewer's commit on the PR branch
+    merge = github.merge(101)
+
+    follow(world)
+
+    assert world.holder.live_commit == merge
+    assert draft(world) is None and len(published_events(world)) == 1
+    live = world.client.get("/api/knowledge/files/policies.md", headers=AUTH).json()["text"]
+    assert "24 hours" in live
