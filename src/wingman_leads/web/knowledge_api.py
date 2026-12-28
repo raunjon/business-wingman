@@ -19,7 +19,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Path, Request
+from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -176,6 +176,22 @@ class PublishBody(BaseModel):
         max_length=200,
         description='The PR title; by default "Knowledge: " and the changed files.',
     )
+
+
+class ListedPullOut(PullOut):
+    kind: str = Field(
+        description="What it changes: `draft` (the owner's edits, published), "
+        "`templates_refresh`, `setup_templates`, `setup_path` or `template_submission` "
+        "(Wingman's own changes)."
+    )
+
+
+class PullList(BaseModel):
+    repo: str | None = Field(
+        description="The knowledge repo (`owner/name`); null when the knowledge doesn't follow "
+        "a GitHub repo, and then `pulls` is empty."
+    )
+    pulls: list[ListedPullOut] = Field(description="Newest first.")
 
 
 class DraftOut(BaseModel):
@@ -482,6 +498,34 @@ def _pull_out(pull) -> PullOut | None:
         merge_commit=pull.merge_commit,
         created_at=pull.created_at,
         updated_at=pull.updated_at,
+    )
+
+
+@router.get(
+    "/pulls",
+    response_model=PullList,
+    responses={**_AUTH, 422: {"model": ErrorBody, "description": "`state` is not valid."}},
+    summary="The knowledge pull requests Wingman opened",
+    description="The owner's published draft and Wingman's own changes (a templates refresh, "
+    "the setup agent, Meta's decisions), as Wingman last saw them on GitHub: the webhook and "
+    "the sync keep them current, so this asks GitHub nothing. Open and opening ones; "
+    "`state=all` adds the merged and closed ones.",
+)
+def pulls(
+    request: Request,
+    state: Annotated[
+        Literal["open", "all"], Query(description="`open` (and opening), or `all`.")
+    ] = "open",
+) -> PullList:
+    holder = request.app.state.deps.holder
+    if not _drafting(holder):
+        return PullList(repo=None, pulls=[])
+    return PullList(
+        repo=holder.repo.name,
+        pulls=[
+            ListedPullOut(kind=v.kind, **_pull_out(v).model_dump())
+            for v in holder.drafts.pulls(every=state == "all")
+        ],
     )
 
 

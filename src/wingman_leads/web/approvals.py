@@ -13,6 +13,7 @@ Auth and error shape are the messaging API's (`web/api.py`).
 """
 
 import logging
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -22,9 +23,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wingman_leads.channels.base import ChannelError
+from wingman_leads.checks.run import check_reply, mark_facts
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.db.models import Draft, DraftStatus, Lead, Message
+from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
 
 log = logging.getLogger(__name__)
@@ -81,6 +84,23 @@ class CheckFailure(BaseModel):
     detail: str | None = None
 
 
+class FactMarkOut(BaseModel):
+    start: int = Field(
+        description="Where the fact starts in the text, in Unicode code points (not UTF-16 "
+        "units: in JavaScript, index `Array.from(text)`, not `text`)."
+    )
+    end: int = Field(description="Where it ends (exclusive), in code points.")
+    kind: Literal["price", "date", "time", "link", "phone"]
+    ok: bool = Field(description="Whether it matches the knowledge.")
+    note: str = Field(description="Where it came from, or why it doesn't match.")
+
+
+_MARKS = Field(
+    description="Every price, date, time, link and phone number in the reply, in order, as the "
+    "checks judge it against the knowledge now (the Desk's highlights)."
+)
+
+
 class MessageOut(BaseModel):
     id: int
     direction: Literal["in", "out"]
@@ -98,7 +118,14 @@ class MessageOut(BaseModel):
 
 class DraftDetail(DraftSummary):
     citations: list[str] = Field(description="The knowledge entries the reply relies on.")
-    check_failures: list[CheckFailure] = Field(description="The fact checks it failed.")
+    check_failures: list[CheckFailure] = Field(
+        description="The fact checks it failed when it was drafted (what routed it)."
+    )
+    fact_marks: list[FactMarkOut] = _MARKS
+    checks_now: list[CheckFailure] = Field(
+        description="The fact checks it fails against the knowledge now, which may have "
+        "changed since it was drafted; agrees with `fact_marks`."
+    )
     covers_up_to_message_id: int = Field(description="The newest lead message it answers.")
     messages: list[MessageOut] = Field(
         description=f"The lead's last {RECENT_MESSAGES} messages, oldest first."
@@ -154,6 +181,26 @@ class HandledBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decided_by: DecidedBy
+
+
+class CheckBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=MAX_TEXT, description="The reply as the person has edited it.")
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("the text can't be blank")
+        return value
+
+
+class DraftCheck(BaseModel):
+    fact_marks: list[FactMarkOut] = _MARKS
+    check_failures: list[CheckFailure] = Field(
+        description="The fact checks the text fails against the knowledge now."
+    )
 
 
 _NOT_FOUND = {404: {"model": ErrorBody, "description": "No draft with this id."}}
@@ -215,8 +262,27 @@ def list_drafts(
     summary="One draft, with what a person needs to judge it",
 )
 def get_draft(draft_id: int, request: Request) -> DraftDetail:
-    with request.app.state.deps.session_factory() as session:
-        return _detail(session, draft_id)
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        return _detail(session, draft_id, deps.holder.current)
+
+
+@router.post(
+    "/drafts/{draft_id}/check",
+    response_model=DraftCheck,
+    responses={401: _ACTION_ERRORS[401], **_NOT_FOUND, 422: _ACTION_ERRORS[422]},
+    summary="Fact-check an edited reply",
+    description="Marks and checks `text` as the draft's reply, with its citations, against the "
+    "knowledge now. Changes nothing and calls no model; any status.",
+)
+def check_draft(draft_id: int, body: CheckBody, request: Request) -> DraftCheck:
+    deps = request.app.state.deps
+    with deps.session_factory() as session:
+        draft = session.get(Draft, draft_id)
+        if draft is None:
+            raise ApiError(404, "unknown_draft", "There is no draft with this id.")
+        marks, failures = _judged(draft, body.text, deps.holder.current)
+    return DraftCheck(fact_marks=marks, check_failures=failures)
 
 
 # ---------------------------------------------------------------- deciding
@@ -353,7 +419,7 @@ def _after(session: Session, draft_id: int, action: str) -> DraftSummary:
     return _summary(draft, session.get(Lead, draft.lead_id))
 
 
-def _detail(session: Session, draft_id: int) -> DraftDetail:
+def _detail(session: Session, draft_id: int, k: Knowledge) -> DraftDetail:
     draft = session.get(Draft, draft_id)
     if draft is None:
         raise ApiError(404, "unknown_draft", "There is no draft with this id.")
@@ -366,12 +432,31 @@ def _detail(session: Session, draft_id: int) -> DraftDetail:
             .limit(RECENT_MESSAGES)
         )
     )
+    stored = [CheckFailure(**f) for f in draft.check_failures or []]
+    if draft.reply:
+        marks, now = _judged(draft, draft.reply, k)
+    else:
+        marks, now = [], stored
     return DraftDetail(
         **_summary(draft, lead).model_dump(),
         citations=list(draft.citations or []),
-        check_failures=[CheckFailure(**f) for f in draft.check_failures or []],
+        check_failures=stored,
+        fact_marks=marks,
+        checks_now=now,
         covers_up_to_message_id=draft.covers_up_to_message_id,
         messages=[_message(m) for m in reversed(recent)],
+    )
+
+
+def _judged(draft: Draft, text: str, k: Knowledge) -> tuple[list[FactMarkOut], list[CheckFailure]]:
+    """`text` judged as the Desk's reply card judges a draft: at the draft's own time (so
+    "this Sat" means what it meant then), against the knowledge `k` as it is now."""
+    citations = list(draft.citations or [])
+    marks = mark_facts(text, citations, k, draft.created_at)
+    failures = check_reply(text, citations, list(draft.categories or []), k, draft.created_at)
+    return (
+        [FactMarkOut(**asdict(m)) for m in marks],
+        [CheckFailure(**f.to_dict()) for f in failures],
     )
 
 
