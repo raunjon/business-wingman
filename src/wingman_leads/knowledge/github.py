@@ -213,15 +213,6 @@ class GitHubClient:
     def get_pull(self, number: int) -> PullRequest:
         return _pull(self._get(f"/pulls/{int(number)}", f"pull request #{number}"), self.repo)
 
-    def compare(self, base: str, head: str) -> str:
-        """How commit `head` stands to `base`: "identical", "ahead" (it has commits after
-        `base`), "behind" or "diverged"."""
-        data = self._get(f"/compare/{quote(base)}...{quote(head)}", f"{base[:7]}...{head[:7]}")
-        status = _field(data, "status")
-        if status not in ("identical", "ahead", "behind", "diverged"):
-            raise GitHubError(f"GitHub: {self.repo} answered without a comparison")
-        return status
-
     def add_labels(self, number: int, labels: list[str]) -> None:
         if labels:
             self._call(

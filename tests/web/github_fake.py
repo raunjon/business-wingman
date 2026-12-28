@@ -134,25 +134,7 @@ class GitHub:
             return self._write(request, path)
         return self._read(path)
 
-    def _ancestors(self, sha: str | None) -> list[str]:
-        out = []
-        while sha is not None:
-            out.append(sha)
-            sha = self.parents.get(sha)
-        return out
-
     def _read(self, path: str) -> httpx.Response:
-        if path.startswith("/compare/"):
-            base, head = path.removeprefix("/compare/").split("...")
-            if base == head:
-                status = "identical"
-            elif base in self._ancestors(head):
-                status = "ahead"
-            elif head in self._ancestors(base):
-                status = "behind"
-            else:
-                status = "diverged"
-            return httpx.Response(200, json={"status": status})
         if path.startswith("/git/ref/heads/"):
             sha = self.refs.get(path.removeprefix("/git/ref/heads/"))
             if sha is None:
