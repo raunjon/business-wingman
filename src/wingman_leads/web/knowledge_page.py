@@ -287,6 +287,20 @@ def discard_draft(request: Request) -> Response:
     return _render_knowledge(request, discard_failed=result.errors, status_code=502)
 
 
+@router.post("/knowledge/draft/publish")
+def publish_draft(request: Request, title: Annotated[str, Form()] = "") -> Response:
+    """Open a pull request from the draft (BW-115). Plain `def`: it syncs and calls GitHub."""
+    if not _drafting(request):
+        raise HTTPException(status_code=404)
+    result = request.app.state.deps.holder.drafts.publish(title)
+    if result.ok:
+        return RedirectResponse("/knowledge#knowledge-draft", status_code=303)
+    status = {"no_draft": 404, "github": 502}.get(result.code, 409)
+    return _render_knowledge(
+        request, publish_failed=result.errors, publish_title=title, status_code=status
+    )
+
+
 TRY_LEADS = 50
 
 
@@ -374,6 +388,9 @@ def _knowledge_state(request: Request, draft=None) -> str:
     if draft is None and _drafting(request):
         draft = holder.drafts.view()
     mark = f"{draft.head_commit}-{draft.updated_at.timestamp()}" if draft is not None else "none"
+    pull = holder.drafts.pull() if draft is not None else None
+    if pull is not None:
+        mark += f"-pr{pull.number}-{pull.state}-{pull.updated_at.timestamp()}"
     return f"{holder.current.version}.{holder.live_commit or 'folder'}.{mark}"
 
 
@@ -385,7 +402,12 @@ class DraftFileLines:
 
 
 def _render_knowledge(
-    request: Request, *, discard_failed: list[str] | None = None, status_code: int = 200
+    request: Request,
+    *,
+    discard_failed: list[str] | None = None,
+    publish_failed: list[str] | None = None,
+    publish_title: str = "",
+    status_code: int = 200,
 ) -> Response:
     holder = request.app.state.deps.holder
     k: Knowledge = holder.current
@@ -419,6 +441,10 @@ def _render_knowledge(
             "draft_files": draft_files,
             "forms": forms.SPECS,
             "discard_failed": discard_failed,
+            "publish_failed": publish_failed,
+            "publish_title": publish_title,
+            "pull": holder.drafts.pull() if draft is not None else None,
+            "published": holder.drafts.last_published() if drafting and draft is None else None,
             "state": _knowledge_state(request, draft),
         },
         status_code=status_code,

@@ -261,6 +261,9 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
                 author=Author(
                     deps.settings.knowledge_commit_name, deps.settings.knowledge_commit_email
                 ),
+                base_branch=deps.holder.repo.branch,
+                labels=[x.strip() for x in deps.settings.knowledge_pr_labels.split(",")],
+                link=deps.settings.public_base_url,
             )
         )
 

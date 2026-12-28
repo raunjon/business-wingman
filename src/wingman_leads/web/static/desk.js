@@ -563,4 +563,13 @@
       button.textContent = "Copied";
     });
   });
+
+  // The Knowledge page reloads when the knowledge, the draft or its pull request changes (BW-115).
+  // Not while the owner is typing a pull request title: the next poll checks again.
+  document.addEventListener("htmx:beforeOnLoad", function (event) {
+    var path = event.detail.requestConfig && event.detail.requestConfig.path;
+    if (!path || path.indexOf("/knowledge/live") !== 0) return;
+    var title = document.getElementById("publish-title");
+    if (title && title.value !== title.defaultValue) event.preventDefault();
+  });
 })();

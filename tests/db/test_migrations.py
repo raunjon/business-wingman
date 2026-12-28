@@ -412,3 +412,34 @@ def test_claude_calls_keep_their_rows_and_take_draft_tries_after_0030(tmp_path):
         kinds = dict(conn.execute(text("SELECT id, kind FROM claude_calls")).all())
     assert kinds == {1: "draft", 2: "draft"}
     engine.dispose()
+
+
+def test_knowledge_pulls_come_and_go_with_0031(tmp_path):
+    """0031 (BW-115) adds the knowledge_pulls table; downgrade drops it."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO knowledge_pulls (kind, branch, title, state, created_at, updated_at)"
+                " VALUES ('draft', 'wingman/draft', 'Knowledge: faqs.yaml', 'opening',"
+                " '2026-12-28', '2026-12-28')"
+            )
+        )
+        with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses an unknown state
+            with conn.begin_nested():
+                conn.execute(
+                    text(
+                        "INSERT INTO knowledge_pulls (kind, branch, title, state, created_at,"
+                        " updated_at) VALUES ('draft', 'b', 't', 'lost', '2026', '2026')"
+                    )
+                )
+    command.downgrade(config, "0030")
+    with engine.connect() as conn:
+        tables = set(
+            conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).scalars()
+        )
+    assert "knowledge_pulls" not in tables
+    engine.dispose()

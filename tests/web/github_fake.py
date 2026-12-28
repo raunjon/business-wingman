@@ -28,6 +28,10 @@ class GitHub:
         self.fail_status: int | None = None
         self.fail_writes: int | None = None
         self.timeout_writes = False
+        # Pull requests by number: head branch, base, title, body, state, labels, merge commit.
+        self.pulls: dict[int, dict] = {}
+        # The next PR create times out after GitHub made it (the outcome is unknown).
+        self.timeout_after_pull = False
         self._ids = itertools.count(1)
         self.push("a" * 40, files)
 
@@ -40,6 +44,71 @@ class GitHub:
         self.commits[sha] = dict(files)
         self.refs[branch] = sha
 
+    def merge(self, number: int, *, delete_branch: bool = True) -> str:
+        """Merge PR `number` as GitHub's merge button would: a new commit on the base with the
+        head branch's files."""
+        pull = self.pulls[number]
+        sha = f"m{next(self._ids):039d}"
+        self.push(sha, self.branch_files(pull["head"]), branch=pull["base"])
+        pull.update(
+            state="closed",
+            merged=True,
+            merge_commit_sha=sha,
+            head_sha=self.refs[pull["head"]],
+        )
+        if delete_branch:
+            self.refs.pop(pull["head"], None)
+        return sha
+
+    def close(self, number: int) -> None:
+        self.pulls[number]["state"] = "closed"
+
+    def _pull_json(self, number: int) -> dict:
+        pull = self.pulls[number]
+        head = pull.get("head_sha") or self.refs.get(pull["head"])
+        return {
+            "number": number,
+            "html_url": f"https://github.com/{REPO}/pull/{number}",
+            "state": pull["state"],
+            "merged": pull.get("merged", False),
+            "merged_at": pull.get("merged_at"),
+            "merge_commit_sha": pull.get("merge_commit_sha"),
+            "head": {"ref": pull["head"], "sha": head},
+        }
+
+    def _pulls(self, request: httpx.Request, path: str) -> httpx.Response | None:
+        import json
+
+        if request.method == "POST" and path == "/pulls":
+            body = json.loads(request.content)
+            if any(p["head"] == body["head"] and p["state"] == "open" for p in self.pulls.values()):
+                return httpx.Response(422, json={"message": "A pull request already exists"})
+            number = 100 + len(self.pulls) + 1
+            self.pulls[number] = {**body, "state": "open", "labels": []}
+            if self.timeout_after_pull:
+                self.timeout_after_pull = False
+                raise httpx.ReadTimeout("no answer", request=request)
+            return httpx.Response(201, json=self._pull_json(number))
+        if request.method == "GET" and path == "/pulls":
+            head = request.url.params["head"].split(":", 1)[1]
+            state = request.url.params.get("state", "open")
+            found = [
+                self._pull_json(n)
+                for n in sorted(self.pulls, reverse=True)
+                if self.pulls[n]["head"] == head and state in ("all", self.pulls[n]["state"])
+            ]
+            return httpx.Response(200, json=found)
+        if request.method == "GET" and path.startswith("/pulls/"):
+            number = int(path.removeprefix("/pulls/"))
+            if number not in self.pulls:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json=self._pull_json(number))
+        if request.method == "POST" and path.startswith("/issues/") and path.endswith("/labels"):
+            number = int(path.split("/")[2])
+            self.pulls[number]["labels"] += json.loads(request.content)["labels"]
+            return httpx.Response(200, json=[])
+        return None
+
     def branch_files(self, branch: str) -> dict[str, bytes]:
         return self.commits[self.refs[branch]]
 
@@ -48,6 +117,14 @@ class GitHub:
         if self.fail_status is not None:
             return httpx.Response(self.fail_status, json={"message": "Bad credentials"})
         path = request.url.path.removeprefix(f"/repos/{REPO}")
+        if path.startswith(("/pulls", "/issues/")):
+            if request.method != "GET":
+                self.writes.append((request.method, path))
+                if self.timeout_writes:
+                    raise httpx.ReadTimeout("no answer", request=request)
+                if self.fail_writes is not None:
+                    return httpx.Response(self.fail_writes, json={"message": "Refused"})
+            return self._pulls(request, path) or httpx.Response(404)
         if request.method != "GET":
             self.writes.append((request.method, path))
             if self.timeout_writes:
@@ -57,7 +134,25 @@ class GitHub:
             return self._write(request, path)
         return self._read(path)
 
+    def _ancestors(self, sha: str | None) -> list[str]:
+        out = []
+        while sha is not None:
+            out.append(sha)
+            sha = self.parents.get(sha)
+        return out
+
     def _read(self, path: str) -> httpx.Response:
+        if path.startswith("/compare/"):
+            base, head = path.removeprefix("/compare/").split("...")
+            if base == head:
+                status = "identical"
+            elif base in self._ancestors(head):
+                status = "ahead"
+            elif head in self._ancestors(base):
+                status = "behind"
+            else:
+                status = "diverged"
+            return httpx.Response(200, json={"status": status})
         if path.startswith("/git/ref/heads/"):
             sha = self.refs.get(path.removeprefix("/git/ref/heads/"))
             if sha is None:
