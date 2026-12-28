@@ -173,6 +173,17 @@ class GitHubClient:
                 {"ref": f"refs/heads/{branch}", "sha": commit},
             )
 
+    def advance_branch(self, branch: str, commit: str) -> None:
+        """Move `branch` to `commit` only as a fast-forward, and only if it still exists: a
+        branch someone else pushed to meanwhile, or one deleted after its PR merged, is left
+        alone and GitHub answers 422 (`GitHubRejected`)."""
+        self._call(
+            "PATCH",
+            f"/git/refs/heads/{quote(branch, safe='/')}",
+            f"branch {branch}",
+            {"sha": commit, "force": False},
+        )
+
     def delete_branch(self, branch: str) -> None:
         """Delete `branch`; one already gone is fine. GitHub also answers 422 for refusals
         that leave the branch in place, so a 422 counts as gone only if the branch is."""

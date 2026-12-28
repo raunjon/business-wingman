@@ -207,6 +207,8 @@ class GitHub:
             branch = path.removeprefix("/git/refs/heads/")
             if branch not in self.refs:
                 return httpx.Response(422, json={"message": "Reference does not exist"})
+            if not body.get("force") and self.refs[branch] not in self._ancestors(body["sha"]):
+                return httpx.Response(422, json={"message": "Update is not a fast forward"})
             self.refs[branch] = body["sha"]
             return httpx.Response(200, json={"object": {"sha": body["sha"]}})
         if request.method == "POST" and path == "/git/refs":
