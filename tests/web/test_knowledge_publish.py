@@ -312,3 +312,21 @@ def test_the_page_doesnt_reload_over_a_title_being_typed(world):
     assert "event.preventDefault()" in held.group(1)
     save(world)
     assert 'id="publish-title"' in world.client.get("/knowledge").text
+
+
+def test_edits_saved_on_the_new_base_before_the_follow_are_kept(world, github):
+    """Codex on #112: after a squash merge goes live by a sync, a save is rebuilt on the merge
+    commit, which doesn't descend from the PR's head. Those edits must still stay a draft."""
+    save(world)
+    publish(world)
+    merge = github.merge(101)  # like a squash: the merge commit's parent is the old base
+    world.holder.sync()
+    assert world.holder.live_commit == merge
+    save(world, old="Paid parking", new="Paid valet parking")
+
+    follow(world)
+
+    row = draft(world)
+    assert row is not None and row.base_commit == merge and row.state == "open"
+    assert "Paid valet parking" in row.files["faqs.yaml"]
+    assert [p.state for p in pulls(world)] == ["merged"] and len(published_events(world)) == 1

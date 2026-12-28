@@ -463,18 +463,20 @@ class DraftStore:
                 row = _row(session)
                 if row is not None and row.branch == stored.branch and stored.kind == "draft":
                     if row.head_commit != pr.head_commit and pr.head_commit is not None:
-                        # Saved in Wingman after the merge (the draft's head is ahead of what
-                        # was merged): those edits stay, as a draft on the new base.
+                        # Saved in Wingman after the merge: kept when the draft says something
+                        # the merged files don't. Judged by content, not history: a save after
+                        # a squash merge went live is built on the merge commit, which doesn't
+                        # descend from the PR's head.
                         try:
-                            kept = self._writer.compare(pr.head_commit, row.head_commit) == "ahead"
-                            if kept:
-                                # What was merged is now the base of each file it carried, so
-                                # the rebase sees no conflict with the draft's own published text.
-                                merged = self._writer.files_at(pr.head_commit, self._folder, FILES)
-                                row.bases = {n: file_version(merged.get(n)) for n in row.files}
+                            merged = self._writer.files_at(pr.head_commit, self._folder, FILES)
                         except GitHubError as exc:
                             log.warning("merged knowledge PR #%d not finished: %s", pr.number, exc)
                             return
+                        kept = any(_bytes(t) != merged.get(n) for n, t in row.files.items())
+                        if kept:
+                            # What was merged is each file's base now, so the rebase sees no
+                            # conflict with the draft's own published text.
+                            row.bases = {n: file_version(merged.get(n)) for n in row.files}
                     if not kept:
                         session.delete(row)
                 events.emit_global(
