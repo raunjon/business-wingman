@@ -181,6 +181,7 @@ def test_openapi_document(world):
         "/api/knowledge/reload",
         "/api/knowledge/templates/refresh",
         "/api/knowledge/draft",
+        "/api/knowledge/pulls",
         "/api/knowledge/draft/try",
         "/api/knowledge/draft/publish",
         "/api/setup/runs",
