@@ -147,3 +147,103 @@ def test_redirects_are_not_followed():
             "master"
         )
     assert calls == ["api.github.com"]
+
+
+class Writes:
+    """Answers the write calls with fixed ids and records each request's method, path, body."""
+
+    def __init__(self, patch_status: int = 200, delete_status: int = 204):
+        self.calls: list[tuple[str, str, dict | None]] = []
+        self.patch_status = patch_status
+        self.delete_status = delete_status
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        import json
+
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        body = json.loads(request.content) if request.content else None
+        self.calls.append((request.method, path, body))
+        if request.method == "GET" and path.startswith("/git/commits/"):
+            return httpx.Response(200, json={"tree": {"sha": "base-tree"}})
+        if request.method == "GET" and path == "/git/ref/heads/wingman/draft":
+            return httpx.Response(404)
+        if path == "/git/blobs":
+            return httpx.Response(201, json={"sha": f"blob{len(self.calls)}"})
+        if path == "/git/trees":
+            return httpx.Response(201, json={"sha": "new-tree"})
+        if path == "/git/commits":
+            return httpx.Response(201, json={"sha": "new-commit"})
+        if request.method == "PATCH":
+            return httpx.Response(self.patch_status, json={"object": {"sha": "x"}})
+        if request.method == "POST" and path == "/git/refs":
+            return httpx.Response(201, json={"ref": "x"})
+        if request.method == "DELETE":
+            return httpx.Response(self.delete_status)
+        return httpx.Response(500)
+
+
+def writer(fake) -> GitHubClient:
+    return GitHubClient(REPO, TOKEN, client=httpx.Client(transport=httpx.MockTransport(fake)))
+
+
+def test_commit_files_makes_one_commit_on_the_parent_without_moving_a_branch():
+    from wingman_leads.knowledge.github import Author
+
+    fake = Writes()
+    sha = writer(fake).commit_files(
+        "p" * 40, "knowledge", {"faqs.yaml": b"new", "rules.yaml": None}, "msg", Author("W", "w@x")
+    )
+
+    assert sha == "new-commit"
+    blob = next(c for c in fake.calls if c[1] == "/git/blobs")
+    assert base64.b64decode(blob[2]["content"]) == b"new"
+    tree = next(c for c in fake.calls if c[1] == "/git/trees")[2]
+    assert tree["base_tree"] == "base-tree"
+    assert {e["path"]: e["sha"] for e in tree["tree"]} == {
+        "knowledge/faqs.yaml": f"blob{fake.calls.index(blob) + 1}",
+        "knowledge/rules.yaml": None,
+    }
+    commit = next(c for c in fake.calls if c[1] == "/git/commits" and c[0] == "POST")[2]
+    assert commit["parents"] == ["p" * 40] and commit["tree"] == "new-tree"
+    assert commit["author"] == {"name": "W", "email": "w@x"}
+    assert not any("/refs" in c[1] for c in fake.calls)
+
+
+def test_set_branch_forces_and_creates_a_missing_branch_and_delete_ignores_a_gone_one():
+    fake = Writes(patch_status=422, delete_status=422)
+    client = writer(fake)
+
+    assert client.branch_head("wingman/draft") is None
+    client.set_branch("wingman/draft", "c" * 40)
+    client.delete_branch("wingman/draft")
+
+    patch = next(c for c in fake.calls if c[0] == "PATCH")
+    assert patch[1] == "/git/refs/heads/wingman/draft"
+    assert patch[2] == {"sha": "c" * 40, "force": True}
+    create = next(c for c in fake.calls if c[0] == "POST" and c[1] == "/git/refs")
+    assert create[2] == {"ref": "refs/heads/wingman/draft", "sha": "c" * 40}
+    assert ("DELETE", "/git/refs/heads/wingman/draft", None) in fake.calls
+
+
+def test_a_refused_write_names_no_token():
+    def refuse(request):
+        return httpx.Response(403, json={"message": f"no {TOKEN}"})
+
+    with pytest.raises(GitHubForbidden) as caught:
+        writer(refuse).set_branch("wingman/draft", "c" * 40)
+    assert TOKEN not in str(caught.value)
+
+
+def test_a_refused_delete_of_a_branch_that_still_exists_is_raised():
+    from wingman_leads.knowledge.github import GitHubRejected
+
+    def github(request):
+        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        if request.method == "DELETE":
+            return httpx.Response(422, json={"message": "Validation failed"})
+        if path == "/git/ref/heads/wingman/draft":
+            return httpx.Response(200, json={"object": {"sha": "c" * 40}})
+        return httpx.Response(500)
+
+    with pytest.raises(GitHubRejected):
+        writer(github).delete_branch("wingman/draft")

@@ -536,6 +536,39 @@ class KnowledgeVersion(Base):
     commit: Mapped[str | None] = mapped_column(String(64))
 
 
+KnowledgeDraftState = Literal["open", "conflict"]
+
+
+class KnowledgeDraft(Base):
+    """The owner's unpublished knowledge edits in repo mode (BW-113): commits on one draft
+    branch, checked but not live. At most one row. `files` holds the draft's text of each file it
+    changes (None: the draft deletes it), so it reads without GitHub; `bases` the `file_version`
+    of each such file on the base it was last reconciled with, to tell when the base changed it
+    too (a conflict)."""
+
+    __tablename__ = "knowledge_drafts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    branch: Mapped[str] = mapped_column(String(255))
+    # The base commit the branch is built on, and the branch's newest commit.
+    base_commit: Mapped[str] = mapped_column(String(64))
+    head_commit: Mapped[str] = mapped_column(String(64))
+    files: Mapped[dict[str, str | None]] = mapped_column(JSON)
+    bases: Mapped[dict[str, str]] = mapped_column(JSON)
+    # The files that differ from the live ones, in the usual order.
+    changed: Mapped[list[str]] = mapped_column(JSON)
+    # The knowledge version the draft set would go live as; None when it fails the checks.
+    version: Mapped[str | None] = mapped_column(String(64))
+    problems: Mapped[list[str]] = mapped_column(JSON)
+    state: Mapped[KnowledgeDraftState] = mapped_column(
+        _choice(KnowledgeDraftState, "knowledge_draft_state")
+    )
+    # Files the base changed too, while the draft changes them (state `conflict`).
+    conflicts: Mapped[list[str]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class SetupProposal(Base):
     """One run of the setup agent (BW-67): what it proposed for templates.yaml and path.yaml, as
     each file's text before and after and the diff between them, with its reasons, the missing

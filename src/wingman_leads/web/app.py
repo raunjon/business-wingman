@@ -39,7 +39,8 @@ from wingman_leads.core.opening import ClaudeOpener, FakeOpener, OpeningWriter
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft
-from wingman_leads.knowledge.github import GitHubClient
+from wingman_leads.knowledge.drafts import DraftStore
+from wingman_leads.knowledge.github import Author, GitHubClient
 from wingman_leads.knowledge.holder import (
     KnowledgeHolder,
     KnowledgeRepo,
@@ -248,6 +249,20 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     # Each set of knowledge files that goes live is kept, so it can be seen and restored.
     deps.holder.keep_versions(VersionLog(deps.session_factory))
+    if deps.holder.repo is not None:
+        # In repo mode the owner's edits go to a draft branch, not live (BW-113).
+        deps.holder.keep_drafts(
+            DraftStore(
+                deps.holder,
+                deps.session_factory,
+                deps.holder.repo.reader,
+                branch=deps.settings.knowledge_draft_branch,
+                folder=deps.holder.repo.path,
+                author=Author(
+                    deps.settings.knowledge_commit_name, deps.settings.knowledge_commit_email
+                ),
+            )
+        )
 
     app = FastAPI(
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan

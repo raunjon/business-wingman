@@ -1,65 +1,23 @@
 """Knowledge from a GitHub repo on the dashboard and the API (BW-111): the status shown, Reload
-syncing, edits refused, and the token never shown, logged or sent."""
+syncing, edits going to the draft, and the token never shown, logged or sent."""
 
-import base64
 import logging
 import shutil
 from pathlib import Path
 
 import httpx
 import pytest
+from github_fake import REPO, TOKEN, GitHub
 from sqlalchemy import select
 from world import EVENTCO, World
 
 from wingman_leads.db.models import Event, KnowledgeVersion
 from wingman_leads.knowledge.github import GitHubClient
-from wingman_leads.knowledge.holder import KnowledgeHolder, KnowledgeRepo, from_repo_message
+from wingman_leads.knowledge.holder import KnowledgeHolder, KnowledgeRepo
 from wingman_leads.knowledge.loader import FILES
 
 KEY = "wk_test_0123456789abcdef0123456789abcdef"
 AUTH = {"Authorization": f"Bearer {KEY}"}
-TOKEN = "github_pat_SECRET_TOKEN_0123456789abcdef"
-REPO = "acme/knowledge"
-
-
-class GitHub:
-    """GitHub's API for one repo, whose `master` holds `files` in `knowledge/`."""
-
-    def __init__(self, files: dict[str, bytes]):
-        self.commits: dict[str, dict[str, bytes]] = {}
-        self.fail_status: int | None = None
-        self.push("a" * 40, files)
-
-    def push(self, sha: str, files: dict[str, bytes]) -> None:
-        self.commits[sha] = dict(files)
-        self.head = sha
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
-        if self.fail_status is not None:
-            return httpx.Response(self.fail_status, json={"message": "Bad credentials"})
-        path = request.url.path.removeprefix(f"/repos/{REPO}")
-        if path == "/git/ref/heads/master":
-            return httpx.Response(200, json={"object": {"sha": self.head}})
-        if path.startswith("/git/commits/"):
-            sha = path.removeprefix("/git/commits/")
-            return httpx.Response(200, json={"tree": {"sha": f"root-{sha}"}})
-        if path.startswith("/git/trees/root-"):
-            sha = path.removeprefix("/git/trees/root-")
-            return httpx.Response(
-                200, json={"tree": [{"path": "knowledge", "type": "tree", "sha": f"k-{sha}"}]}
-            )
-        if path.startswith("/git/trees/k-"):
-            sha = path.removeprefix("/git/trees/k-")
-            entries = [{"path": n, "type": "blob", "sha": f"{sha}:{n}"} for n in self.commits[sha]]
-            return httpx.Response(200, json={"tree": entries})
-        if path.startswith("/git/blobs/"):
-            sha, name = path.removeprefix("/git/blobs/").split(":")
-            content = self.commits[sha][name]
-            return httpx.Response(
-                200, json={"encoding": "base64", "content": base64.b64encode(content).decode()}
-            )
-        return httpx.Response(404)
 
 
 def example_files() -> dict[str, bytes]:
@@ -145,24 +103,24 @@ def test_a_github_failure_on_reload_is_a_502_and_shows_on_the_page(world, github
     assert "the token was refused" in world.client.get("/knowledge").text
 
 
-def test_saves_and_restores_are_refused_with_where_to_change_it(world, folder):
+def test_an_edit_goes_to_the_draft_not_live(world, folder):
+    """Covered in depth by test_knowledge_drafts.py: here, only that repo mode no longer refuses."""
     content = (folder / "faqs.yaml").read_text()
     revision = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()["revision"]
+    live = world.holder.current.version
 
     put = world.client.put(
         "/api/knowledge/files/faqs.yaml",
         headers=AUTH,
-        json={"text": content + "\n", "revision": revision},
+        json={
+            "text": content.replace("limited street parking", "Paid parking"),
+            "revision": revision,
+        },
     )
-    assert put.status_code == 409
-    assert put.json()["error"]["code"] == "from_repo"
-    assert put.json()["error"]["message"] == from_repo_message(REPO)
 
-    page = world.client.post(
-        "/knowledge/edit",
-        data={"file": "faqs.yaml", "content": content + "\n", "opened": revision},
-    )
-    assert from_repo_message(REPO) in page.text
+    assert put.status_code == 200, put.text
+    assert put.json()["draft"] is True
+    assert world.holder.current.version == live
     assert (folder / "faqs.yaml").read_text() == content
 
 

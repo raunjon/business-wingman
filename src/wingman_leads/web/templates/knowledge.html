@@ -8,12 +8,14 @@
   Each entry shows the id that drafts cite.
 </p>
 {% if repo %}
+<div hidden hx-get="/knowledge/live?s={{ state | urlencode }}" hx-trigger="wingman:changed from:document, every 15s" hx-swap="none"></div>
 <section class="card panel" aria-labelledby="repo-heading" id="knowledge-repo">
   <h2 id="repo-heading">From GitHub</h2>
   <p class="muted small">
     The knowledge follows <code>{{ repo.path or "/" }}</code> on the <code>{{ repo.branch }}</code>
     branch of <a href="https://github.com/{{ repo.repo }}" rel="noopener noreferrer">{{ repo.repo }}</a>.
-    It is changed there; Reload on the Settings page checks for a new commit now.
+    It goes live from there: edits made here go to a draft branch first, and become live once
+    merged on GitHub. Reload on the Settings page checks for a new commit now.
   </p>
   <dl class="facts">
     <dt>Live commit</dt>
@@ -45,6 +47,56 @@
   </div>
   {% endif %}
 </section>
+{% if drafting %}
+<section class="card panel" aria-labelledby="draft-heading" id="knowledge-draft">
+  <h2 id="draft-heading">Draft</h2>
+  {% if draft %}
+  <p class="muted small">
+    Edits saved here are commits on the
+    <a href="https://github.com/{{ repo.repo }}/tree/{{ draft.branch }}" rel="noopener noreferrer"><code>{{ draft.branch }}</code></a>
+    branch, on top of live commit <code>{{ draft.base_commit[:7] }}</code>. Leads keep the live
+    knowledge until the draft is published and merged.
+  </p>
+  <dl class="facts">
+    <dt>Changed</dt><dd>{{ draft.changed | join(", ") if draft.changed else "nothing" }}</dd>
+    <dt>Head commit</dt><dd><a href="{{ commit_url(repo.repo, draft.head_commit) }}" rel="noopener noreferrer"><code>{{ draft.head_commit[:7] }}</code></a></dd>
+    <dt>Checks</dt><dd id="draft-checks">{% if draft.problems %}failed{% else %}passed (version <code>{{ draft.version }}</code>){% endif %}</dd>
+    <dt>Last change</dt><dd>{{ draft.updated_at.strftime("%d %b %H:%M:%S UTC") }}</dd>
+  </dl>
+  {% if draft.problems %}
+  <div class="error" role="status">
+    <p>With the newest live files, the draft no longer passes the checks:</p>
+    <ul>{% for problem in draft.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  {% if draft.conflicts %}
+  <div class="error" role="status" id="draft-conflicts">
+    <p>
+      The live knowledge changed {{ draft.conflicts | join(", ") }} too since the draft started.
+      Open each and save it again: your version replaces the new live one in the draft.
+    </p>
+  </div>
+  {% endif %}
+  {% for f in draft_files %}
+  <h3><a href="/knowledge/{{ 'form' if f.name in forms else 'edit' }}?file={{ f.name }}"><code>{{ f.name }}</code></a>{% if f.conflict %} <span class="badge">Conflict</span>{% endif %}</h3>
+  <pre class="diff">{% for kind, line in f.lines %}<span class="{{ kind }}">{{ line }}</span>
+{% endfor %}</pre>
+  {% endfor %}
+  <details class="draft-discard">
+    <summary class="button button-quiet">Discard the draft</summary>
+    <form method="post" action="/knowledge/draft/discard">
+      <p>Deletes the <code>{{ draft.branch }}</code> branch and every change in it. This can't be undone here.</p>
+      <button type="submit" class="button">Discard every change</button>
+    </form>
+  </details>
+  {% else %}
+  <p class="muted small" id="draft-empty">No draft: the files are as they are live. Edits saved here start one.</p>
+  {% endif %}
+  {% if discard_failed %}
+  <div class="error" role="alert"><p><strong>Not discarded.</strong> {{ discard_failed | join(" ") }}</p></div>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 <p><a href="/knowledge/form?file=settings.yaml" class="button">Edit the files</a> <a href="/knowledge/templates" class="button button-quiet">Templates</a> <a href="/knowledge/versions" class="button button-quiet">Versions</a></p>
 

@@ -10,7 +10,11 @@
 </p>
 
 {% if restored %}
+{% if drafting %}
+<p class="success" role="status">Restored into the draft. The draft's version {{ restored }} passes the checks; leads keep the live knowledge until it is published and merged.</p>
+{% else %}
 <p class="success" role="status">Restored. Version {{ restored }} is live.</p>
+{% endif %}
 {% endif %}
 
 <form method="get" action="/knowledge/versions" class="version-lookup" role="search">

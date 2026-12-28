@@ -35,11 +35,21 @@
 {% block content %}
 <p><a href="/knowledge" class="back">&larr; Knowledge</a></p>
 <h1>Edit knowledge</h1>
+{% if drafting %}
+<p>
+  Live version <code>{{ version }}</code>. The knowledge comes from its GitHub repo, so
+  <strong>Check &amp; save</strong> runs the same checks as Reload on the draft (the live files
+  with the draft's changes) and, if every file passes, commits the change to the draft branch.
+  Leads keep the live knowledge until the draft is published and merged.
+  <a href="/knowledge#knowledge-draft">See the draft</a>.
+</p>
+{% else %}
 <p>
   Live version <code>{{ version }}</code>.
   <strong>Check &amp; save</strong> runs the same checks as Reload; the change goes live only if
   every file passes.
 </p>
+{% endif %}
 
 <nav class="file-tabs" aria-label="Knowledge files">
   {% for name in files %}
@@ -50,9 +60,14 @@
 <section class="card panel" aria-labelledby="file-heading">
   <h2 id="file-heading">{{ spec.title }} <code>{{ file }}</code></h2>
   <p><a href="/knowledge/edit?file={{ file }}">Edit as text</a></p>
+  {% if drafting %}<p class="muted small" id="edit-source">{% if from_draft %}Showing the draft's copy of this file.{% else %}Showing the live file; the draft doesn't change it yet.{% endif %}</p>{% endif %}
 
   {% if saved %}
+  {% if drafting %}
+  <p class="success" role="status">Saved to the draft. The draft's version {{ saved }} passes the checks; leads keep the live knowledge until it is published and merged.</p>
+  {% else %}
   <p class="success" role="status">Saved. Version {{ saved }} is live.</p>
+  {% endif %}
   {% endif %}
 
   {% if failed %}

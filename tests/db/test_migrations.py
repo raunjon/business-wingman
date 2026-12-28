@@ -336,3 +336,49 @@ def test_knowledge_versions_keep_their_rows_and_take_syncs_after_0028(tmp_path):
         hows = dict(conn.execute(text("SELECT id, how FROM knowledge_versions")).all())
     assert hows == {1: "start", 2: "save", 3: "reload"}
     engine.dispose()
+
+
+def test_knowledge_drafts_table_comes_and_goes_with_0029(tmp_path):
+    """0029 (BW-113) adds the drafts table; existing versions are untouched."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0028")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO knowledge_versions (id, version, went_live_at, how, changed, files)"
+                " VALUES (1, 'v1', '2026-12-20', 'start', '[]', '{}')"
+            )
+        )
+
+    command.upgrade(config, "head")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO knowledge_drafts (id, branch, base_commit, head_commit, files, bases,"
+                " changed, version, problems, state, conflicts, created_at, updated_at) VALUES"
+                " (1, 'wingman/draft', 'a1', 'b2', '{\"faqs.yaml\": \"x\"}', '{}',"
+                " '[\"faqs.yaml\"]', 'v2', '[]', 'open', '[]', '2026-12-28', '2026-12-28')"
+            )
+        )
+        with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses an unknown state
+            with conn.begin_nested():
+                conn.execute(
+                    text(
+                        "INSERT INTO knowledge_drafts (id, branch, base_commit, head_commit,"
+                        " files, bases, changed, problems, state, conflicts, created_at,"
+                        " updated_at) VALUES (2, 'x', 'a', 'b', '{}', '{}', '[]', '[]', 'merged',"
+                        " '[]', '2026-12-28', '2026-12-28')"
+                    )
+                )
+        assert conn.execute(text("SELECT count(*) FROM knowledge_versions")).scalar() == 1
+
+    command.downgrade(config, "0028")
+    with engine.connect() as conn:
+        tables = {
+            r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
+        }
+        assert "knowledge_drafts" not in tables
+        assert conn.execute(text("SELECT count(*) FROM knowledge_versions")).scalar() == 1
+    engine.dispose()
