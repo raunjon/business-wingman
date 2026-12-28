@@ -18,11 +18,13 @@ from fastapi import APIRouter, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
+from wingman_leads.knowledge.github import commit_url
 from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
     CHANGED_SINCE_OPENED,
     OFFERINGS_FROM_API,
     ReloadResult,
+    RepoStatus,
 )
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE
 from wingman_leads.knowledge.templates_refresh import refresh_holder
@@ -51,9 +53,33 @@ class FileInfo(BaseModel):
     )
 
 
+class RepoOut(BaseModel):
+    repo: str = Field(description="The GitHub repo the knowledge follows, as `owner/name`.")
+    branch: str = Field(description="Its base branch: what is live.")
+    path: str = Field(description="The folder in the repo that holds the knowledge files.")
+    live_commit: str | None = Field(
+        description="The commit whose files are live; null when Wingman started on its folder "
+        "because GitHub couldn't be read."
+    )
+    commit_url: str | None = Field(description="That commit on GitHub.")
+    checked_at: datetime | None = Field(description="When GitHub was last asked.")
+    synced_at: datetime | None = Field(
+        description="When the live commit was last confirmed as the newest on the branch."
+    )
+    problems: list[str] = Field(
+        description="What went wrong in the last sync (checks that failed, or what GitHub "
+        "answered); empty when it went well."
+    )
+
+
 class KnowledgeOut(BaseModel):
     version: str = Field(description="The live knowledge version id, as drafts record it.")
     files: list[FileInfo]
+    repo: RepoOut | None = Field(
+        default=None,
+        description="With `KNOWLEDGE_REPO` set (BW-111), where the knowledge comes from and how "
+        "the last sync went; null when the knowledge folder alone is the knowledge.",
+    )
 
 
 class FileText(FileInfo):
@@ -100,7 +126,10 @@ class VersionSummary(BaseModel):
     id: int
     version: str = Field(description="The knowledge version id it went live as.")
     went_live_at: datetime
-    how: str = Field(description="`start`, `save`, `reload` or `restore`.")
+    how: str = Field(description="`start`, `save`, `reload`, `restore` or `sync`.")
+    commit: str | None = Field(
+        default=None, description="For `sync`: the repo commit the files came from."
+    )
     changed: list[str] = Field(description="The files that changed from the version before.")
     live: bool = Field(description="Its files are the live ones (the newest such version).")
 
@@ -127,7 +156,8 @@ _REFUSED = {
     409: {
         "model": ErrorBody,
         "description": "`changed_since`: saved by someone else since that revision; "
-        "`offerings_from_api`: the offerings come from `offerings_url`. Nothing written.",
+        "`offerings_from_api`: the offerings come from `offerings_url`; `from_repo`: the "
+        "knowledge follows a GitHub repo, so it is changed there. Nothing written.",
     },
     422: {
         "model": ErrorBody,
@@ -146,7 +176,24 @@ _REFUSED = {
 def knowledge(request: Request) -> KnowledgeOut:
     holder = request.app.state.deps.holder
     return KnowledgeOut(
-        version=holder.current.version, files=[_info(holder, name) for name in FILES]
+        version=holder.current.version,
+        files=[_info(holder, name) for name in FILES],
+        repo=repo_out(holder.repo_status),
+    )
+
+
+def repo_out(status: RepoStatus | None) -> RepoOut | None:
+    if status is None:
+        return None
+    return RepoOut(
+        repo=status.repo,
+        branch=status.branch,
+        path=status.path,
+        live_commit=status.live_commit,
+        commit_url=commit_url(status.repo, status.live_commit),
+        checked_at=status.checked_at,
+        synced_at=status.synced_at,
+        problems=status.problems,
     )
 
 
@@ -259,10 +306,15 @@ def restore(request: Request, version_id: int) -> Changed:
 @router.post(
     "/reload",
     response_model=Changed,
-    responses={**_AUTH, 422: _REFUSED[422]},
+    responses={
+        **_AUTH,
+        422: _REFUSED[422],
+        502: {"model": ErrorBody, "description": "`github_failed`: GitHub couldn't be read."},
+    },
     summary="Read the knowledge folder again",
     description="As Reload on the Settings page, for files changed on disk. When they don't "
-    "pass, the live version stays and the problems are returned.",
+    "pass, the live version stays and the problems are returned. With `KNOWLEDGE_REPO` set, it "
+    "syncs from the repo's base branch instead.",
 )
 def reload(request: Request) -> Changed:
     return _changed(request.app.state.deps.holder.reload())
@@ -335,6 +387,10 @@ def _changed(result: ReloadResult) -> Changed:
         raise ApiError(409, "offerings_from_api", OFFERINGS_FROM_API)
     if result.errors == [CHANGED_ON_DISK]:
         raise ApiError(409, "changed_on_disk", CHANGED_ON_DISK)
+    if result.code == "from_repo":
+        raise ApiError(409, "from_repo", result.errors[0])
+    if result.code == "github":
+        raise ApiError(502, "github_failed", result.errors[0])
     _invalid(result.errors)
 
 
@@ -369,6 +425,7 @@ def _summary(v: SavedVersion, live_id: int | None) -> VersionSummary:
         version=v.version,
         went_live_at=v.went_live_at,
         how=v.how,
+        commit=v.commit,
         changed=list(v.changed),
         live=v.id == live_id,
     )

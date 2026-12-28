@@ -39,7 +39,13 @@ from wingman_leads.core.opening import ClaudeOpener, FakeOpener, OpeningWriter
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft
-from wingman_leads.knowledge.holder import KnowledgeHolder, RefreshThread
+from wingman_leads.knowledge.github import GitHubClient
+from wingman_leads.knowledge.holder import (
+    KnowledgeHolder,
+    KnowledgeRepo,
+    RefreshThread,
+    SyncThread,
+)
 from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
 from wingman_leads.knowledge.templates_refresh import TemplateSource
 from wingman_leads.knowledge.versions import VersionLog
@@ -172,7 +178,17 @@ def make_holder(settings: Settings) -> KnowledgeHolder:
     api = OfferingsApi(
         token=api_token(settings.offerings_api_token), saved_copy=settings.offerings_saved_copy
     )
-    return KnowledgeHolder(settings.knowledge_dir, api)
+    return KnowledgeHolder(settings.knowledge_dir, api, knowledge_repo(settings))
+
+
+def knowledge_repo(settings: Settings) -> KnowledgeRepo | None:
+    """Where the knowledge comes from in repo mode (BW-111); None without KNOWLEDGE_REPO."""
+    if not settings.knowledge_repo_configured:
+        return None
+    reader = GitHubClient(
+        settings.knowledge_repo, settings.knowledge_github_token.get_secret_value()
+    )
+    return KnowledgeRepo(reader, settings.knowledge_branch, settings.knowledge_path)
 
 
 def _stored_choice(session_factory: sessionmaker[Session], settings: Settings) -> DraftingChoice:
@@ -192,7 +208,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        worker = refresher = sender = None
+        worker = refresher = sender = syncer = None
         if start_worker and deps.settings.events_configured:
             sender = EventThread(
                 EventSender(
@@ -211,6 +227,10 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
             # Only refetches when settings.yaml sets offerings_url; otherwise each pass is a no-op.
             refresher = RefreshThread(deps.holder, deps.settings.offerings_refresh_seconds)
             refresher.start()
+            if deps.holder.repo is not None:
+                # Checks the repo's base branch for a new commit (BW-111).
+                syncer = SyncThread(deps.holder, deps.settings.knowledge_sync_seconds)
+                syncer.start()
         app.state.worker = worker
         try:
             yield
@@ -219,6 +239,8 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
                 sender.stop()
             if refresher is not None:
                 refresher.stop()
+            if syncer is not None:
+                syncer.stop()
             if worker is not None:
                 worker.stop()
 

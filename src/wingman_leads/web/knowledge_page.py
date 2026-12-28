@@ -29,6 +29,7 @@ from fastapi.responses import RedirectResponse, Response
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.knowledge import forms
 from wingman_leads.knowledge.check import RULES_FILE, SIGNALS_FILE, path_notices
+from wingman_leads.knowledge.github import commit_url
 from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
     CHANGED_SINCE_OPENED,
@@ -230,6 +231,8 @@ def knowledge_page(request: Request) -> Response:
             "ad_offerings": {o.id: o.name for o in k.offerings},
             "signals_file": SIGNALS_FILE in live_files,
             "rules_file": RULES_FILE in live_files,
+            "repo": request.app.state.deps.holder.repo_status,
+            "commit_url": commit_url,
         },
     )
 

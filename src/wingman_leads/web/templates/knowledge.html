@@ -7,6 +7,28 @@
   Live version <code>{{ k.version }}</code>.
   Each entry shows the id that drafts cite.
 </p>
+{% if repo %}
+<section class="card panel" aria-labelledby="repo-heading" id="knowledge-repo">
+  <h2 id="repo-heading">From GitHub</h2>
+  <p class="muted small">
+    The knowledge follows <code>{{ repo.path or "/" }}</code> on the <code>{{ repo.branch }}</code>
+    branch of <a href="https://github.com/{{ repo.repo }}" rel="noopener noreferrer">{{ repo.repo }}</a>.
+    It is changed there; Reload on the Settings page checks for a new commit now.
+  </p>
+  <dl class="facts">
+    <dt>Live commit</dt>
+    <dd>{% if repo.live_commit %}<a href="{{ commit_url(repo.repo, repo.live_commit) }}" rel="noopener noreferrer"><code>{{ repo.live_commit[:7] }}</code></a>{% else %}none: started on the folder as it was{% endif %}</dd>
+    <dt>Last synced</dt><dd>{{ repo.synced_at.strftime("%d %b %H:%M:%S UTC") if repo.synced_at else "not yet" }}</dd>
+    <dt>Last checked</dt><dd>{{ repo.checked_at.strftime("%d %b %H:%M:%S UTC") if repo.checked_at else "not yet" }}</dd>
+  </dl>
+  {% if repo.problems %}
+  <div class="error" role="status">
+    <p>The last sync didn't go live; version <code>{{ k.version }}</code> stays.</p>
+    <ul>{% for problem in repo.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
 <p><a href="/knowledge/form?file=settings.yaml" class="button">Edit the files</a> <a href="/knowledge/templates" class="button button-quiet">Templates</a> <a href="/knowledge/versions" class="button button-quiet">Versions</a></p>
 
 <section class="card panel" aria-labelledby="settings-heading">

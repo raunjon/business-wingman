@@ -23,6 +23,8 @@ def isolated_env(monkeypatch, tmp_path):
         "WHATSAPP_ACCESS_TOKEN",
         "WHATSAPP_BUSINESS_ACCOUNT_ID",
         "WHATSAPP_GRAPH_VERSION",
+        "KNOWLEDGE_REPO",
+        "KNOWLEDGE_GITHUB_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -126,3 +128,22 @@ def test_the_folder_defaults_to_knowledge_dir(folder, credentials, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert "hello" in [t.name for t in load_knowledge(folder).templates]
+
+
+def test_with_a_knowledge_repo_the_default_folder_is_not_written(folder, credentials, monkeypatch):
+    """BW-111: the folder follows the repo, so the refresh is refused unless a folder is given."""
+    monkeypatch.setenv("KNOWLEDGE_DIR", str(folder))
+    monkeypatch.setenv("KNOWLEDGE_REPO", "acme/knowledge")
+    monkeypatch.setenv("KNOWLEDGE_GITHUB_TOKEN", "github_pat_secret")
+    monkeypatch.setattr(cli, "MetaTemplates", Recorder(FetchedTemplates([hello()])))
+    before = (folder / "templates.yaml").read_bytes()
+
+    refused = CliRunner().invoke(cli.app, ["templates", "refresh"])
+
+    assert refused.exit_code == 1
+    assert "knowledge comes from acme/knowledge; change it there" in refused.output
+    assert (folder / "templates.yaml").read_bytes() == before
+
+    local = CliRunner().invoke(cli.app, ["templates", "refresh", str(folder)])
+    assert local.exit_code == 0, local.output
+    assert "github_pat_secret" not in refused.output + local.output

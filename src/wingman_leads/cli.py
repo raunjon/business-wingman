@@ -21,6 +21,7 @@ from wingman_leads.db.base import make_engine, make_session_factory
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
 from wingman_leads.knowledge.check import check_knowledge, path_notices
+from wingman_leads.knowledge.holder import from_repo_message
 from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.templates_refresh import refresh_folder
@@ -101,6 +102,12 @@ def refresh_templates(
         names = sorted({str(error["loc"][0]).upper() for error in exc.errors() if error["loc"]})
         typer.echo(f"Settings are invalid: {', '.join(names)}. Fix them in .env.")
         raise typer.Exit(code=1) from None
+    if folder is None and settings.knowledge_repo is not None:
+        # BW-111: the folder follows the repo, so a write here would be replaced by the next sync.
+        typer.echo(
+            f"{from_repo_message(settings.knowledge_repo)}. To write a local copy, pass a folder."
+        )
+        raise typer.Exit(code=1)
     folder = folder if folder is not None else settings.knowledge_dir
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
@@ -137,6 +144,8 @@ def serve(
     _configure_logging()
     settings = _settings()
     folder = settings.knowledge_dir
+    if settings.knowledge_repo_configured and not folder.exists():
+        folder.mkdir(parents=True)  # filled from the repo on start
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
     try:
@@ -145,6 +154,14 @@ def serve(
         _fail(folder, exc.errors)
 
     upgrade_to_head(settings.database_url)
+    status = holder.repo_status
+    if status is not None and status.live_commit is not None:
+        typer.echo(f"Knowledge synced from {status.repo} at {status.live_commit[:7]}")
+    elif status is not None:
+        typer.echo(
+            f"Knowledge NOT synced from {status.repo}; starting on {folder}: "
+            + "; ".join(status.problems)
+        )
     typer.echo(f"Knowledge {holder.current.version}; database migrated. Serving on {host}:{port}")
     # Open event streams (BW-55) would otherwise hold a restart up until they end by themselves.
     uvicorn.run(
@@ -167,10 +184,16 @@ def setup(
     WhatsApp first when the credentials are set. The proposal is saved and printed as diffs;
     no knowledge file is changed."""
     settings = _settings()
+    repo_owned = folder is None and settings.knowledge_repo is not None
     folder = folder if folder is not None else settings.knowledge_dir
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
-    if settings.templates_configured:
+    if repo_owned and settings.templates_configured:
+        typer.echo(
+            f"Templates were not refreshed ({from_repo_message(settings.knowledge_repo)}); "
+            "using templates.yaml as it is."
+        )
+    elif settings.templates_configured:
         try:
             for line in _refresh_templates(settings, folder):
                 typer.echo(line)
