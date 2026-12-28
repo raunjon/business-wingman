@@ -592,3 +592,19 @@ def test_a_published_conflict_outside_the_knowledge_files_is_left_to_github(worl
     assert "Resolve it on GitHub" in put.json()["error"]["message"]
     assert github.refs[DRAFT] == "r" * 40
     assert not any(ref.startswith("wingman/merge") for ref in github.refs)
+
+
+def test_a_new_draft_after_a_published_one_is_discarded_gets_its_own_pr(world, github):
+    """Codex on #106: discarding a published draft retires its PR row, so the next draft on
+    the same branch opens a PR of its own instead of answering with the old one."""
+    save(world)
+    assert publish(world).status_code == 201
+    assert world.client.delete("/api/knowledge/draft", headers=AUTH).status_code == 204
+    assert [p.state for p in pulls(world)] == ["closed"]
+
+    save(world)
+    r = publish(world)
+
+    assert r.status_code == 201, r.text
+    assert len(github.pulls) == 2
+    assert [p.state for p in pulls(world)] == ["closed", "open"]

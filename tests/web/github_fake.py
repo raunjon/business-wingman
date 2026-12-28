@@ -262,6 +262,10 @@ class GitHub:
             branch = path.removeprefix("/git/refs/heads/")
             if self.refs.pop(branch, None) is None:
                 return httpx.Response(422, json={"message": "Reference does not exist"})
+            # As GitHub does: an open PR whose head branch is deleted is closed.
+            for pull in self.pulls.values():
+                if pull["head"] == branch and pull["state"] == "open":
+                    pull["state"] = "closed"
             return httpx.Response(204)
         return httpx.Response(404)
 

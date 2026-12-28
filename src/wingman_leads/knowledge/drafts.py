@@ -1188,8 +1188,19 @@ class DraftStore:
         with self._sessions() as session:
             stored = _row(session)
             if stored is not None:
+                now = utcnow()
+                # Deleting the branch closes its PR on GitHub: retire the row with the draft,
+                # so the next draft on the same branch opens a PR of its own.
+                for pull in session.scalars(
+                    select(KnowledgePull).where(
+                        KnowledgePull.kind == "draft",
+                        KnowledgePull.branch == stored.branch,
+                        KnowledgePull.state.in_(("opening", "open")),
+                    )
+                ):
+                    pull.state, pull.updated_at = "closed", now
                 session.delete(stored)
-                _announce(session, [], None, [], "discarded", utcnow())
+                _announce(session, [], None, [], "discarded", now)
                 session.commit()
         log.info(why)
         return DraftResult(ok=True, version=self._holder.current.version)
