@@ -6,8 +6,13 @@ the whole folder before anything is written, refused when the file changed since
 was based on, kept as a version and live at once. Versions, Restore, Reload and the template
 refresh are the dashboard's own. Each new version that goes live, from here or the dashboard,
 is sent as one `knowledge.changed` event (`knowledge.versions`). Offerings held at
-`offerings_url` live in the business's own system and can't be saved here. Auth and error shape
-are the messaging API's (`web/api.py`).
+`offerings_url` live in the business's own system and can't be saved here.
+
+With `KNOWLEDGE_REPO` set (BW-113), saves and restores go into the draft instead (a branch in the
+repo, `knowledge/drafts.py`), checked the same way; `GET /draft` shows it and `DELETE /draft`
+discards it. Leads keep the live knowledge until the draft is published and merged.
+
+Auth and error shape are the messaging API's (`web/api.py`).
 """
 
 from datetime import datetime
@@ -15,9 +20,11 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Path, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
+from wingman_leads.knowledge.drafts import NOT_SYNCED
 from wingman_leads.knowledge.github import commit_url
 from wingman_leads.knowledge.holder import (
     CHANGED_ON_DISK,
@@ -44,8 +51,13 @@ class FileInfo(BaseModel):
     name: str
     exists: bool = Field(description="False for an optional file the folder doesn't have.")
     revision: str = Field(
-        description="The file as it is on disk now; pass it back when saving it, so a save "
-        "made by someone else since isn't overwritten."
+        description="The file as it is on disk now (in repo mode, as the draft has it); pass it "
+        "back when saving it, so a save made by someone else since isn't overwritten."
+    )
+    draft: bool = Field(
+        default=False,
+        description="In repo mode: the draft changes this file, and `revision` (and `text`) are "
+        "the draft's, not the live file's.",
     )
     from_api: bool = Field(
         description="offerings.yaml when the offerings come from `offerings_url`: change them "
@@ -119,7 +131,41 @@ class SaveBody(BaseModel):
 
 
 class Changed(BaseModel):
-    version: str = Field(description="The live knowledge version after the change.")
+    version: str = Field(
+        description="The live knowledge version after the change; with `draft` true, the "
+        "draft's version (the live one doesn't change)."
+    )
+    draft: bool = Field(
+        default=False,
+        description="True when the change went into the draft (repo mode), not live.",
+    )
+
+
+class DraftFileOut(BaseModel):
+    name: str
+    text: str | None = Field(description="The draft's text; null when the draft deletes it.")
+    diff: str = Field(description="A unified diff from the live file to the draft's.")
+    conflict: bool = Field(
+        description="The live file changed too since the draft started: save it again to keep "
+        "the draft's version."
+    )
+
+
+class DraftOut(BaseModel):
+    branch: str = Field(description="The draft branch in the repo.")
+    base_commit: str = Field(description="The live commit the draft is built on.")
+    head_commit: str = Field(description="The draft branch's newest commit.")
+    head_url: str = Field(description="That commit on GitHub.")
+    state: Literal["open", "conflict"]
+    version: str | None = Field(
+        description="The knowledge version the draft would go live as; null when it no longer "
+        "passes the checks."
+    )
+    problems: list[str] = Field(description="Why the draft no longer passes the checks.")
+    files: list[DraftFileOut] = Field(description="The files the draft changes.")
+    conflicts: list[str]
+    created_at: datetime
+    updated_at: datetime
 
 
 class VersionSummary(BaseModel):
@@ -157,12 +203,18 @@ _REFUSED = {
         "model": ErrorBody,
         "description": "`changed_since`: saved by someone else since that revision; "
         "`offerings_from_api`: the offerings come from `offerings_url`; `from_repo`: the "
-        "knowledge follows a GitHub repo, so it is changed there. Nothing written.",
+        "knowledge follows a GitHub repo and edits can't be taken now; `not_synced`: repo "
+        "mode, and no commit has been synced to edit on. Nothing written.",
     },
     422: {
         "model": ErrorBody,
         "description": "`invalid_knowledge`: the knowledge wouldn't pass its checks "
         "(`error.problems`). Nothing written.",
+    },
+    502: {
+        "model": ErrorBody,
+        "description": "`github_failed`: repo mode, and GitHub refused the commit or didn't "
+        "answer; nothing was recorded.",
     },
 }
 
@@ -206,9 +258,9 @@ def repo_out(status: RepoStatus | None) -> RepoOut | None:
 def read_file(request: Request, name: _FILE) -> FileText:
     holder = request.app.state.deps.holder
     _known(name)
-    content, revision = holder.read_file(name)
+    content, revision, draft = holder.read_for_edit(name)
     return FileText(
-        **_info(holder, name, content, revision).model_dump(),
+        **_info(holder, name, content, revision, draft).model_dump(),
         text=content.decode("utf-8", errors="replace") if content is not None else None,
     )
 
@@ -220,13 +272,14 @@ def read_file(request: Request, name: _FILE) -> FileText:
     summary="Save a knowledge file",
     description="As the editor's Check & save: the folder with the new file must pass the same "
     "checks as Reload before anything is written; then it is kept as a version and live at "
-    "once, and `knowledge.changed` is sent.",
+    "once, and `knowledge.changed` is sent. With `KNOWLEDGE_REPO` set, the file is committed to "
+    "the draft branch instead (`draft` true) and `knowledge.draft_changed` is sent.",
 )
 def save_file(request: Request, name: _FILE, body: SaveBody) -> Changed:
     _known(name)
     holder = request.app.state.deps.holder
     text = body.text.replace("\r\n", "\n")
-    return _changed(holder.save(name, text.encode("utf-8"), body.revision))
+    return _changed(holder.edit(name, text.encode("utf-8"), body.revision), _drafting(holder))
 
 
 @router.get(
@@ -294,13 +347,86 @@ def version(request: Request, version_id: int) -> VersionDetail:
             "version was loaded. Nothing restored.",
         },
         422: _REFUSED[422],
+        502: _REFUSED[502],
     },
     summary="Restore a version",
-    description="Its files are checked as a save is, then written and live as a new version.",
+    description="Its files are checked as a save is, then written and live as a new version. "
+    "With `KNOWLEDGE_REPO` set, they go into the draft as one commit instead.",
 )
 def restore(request: Request, version_id: int) -> Changed:
     kept = _kept(request, version_id)
-    return _changed(request.app.state.deps.holder.restore(kept.files))
+    holder = request.app.state.deps.holder
+    return _changed(holder.edit_restore(kept.files), _drafting(holder))
+
+
+_NO_DRAFT = {
+    404: {
+        "model": ErrorBody,
+        "description": "`no_draft`: there is no draft (repo mode); `not_from_repo`: the "
+        "knowledge doesn't follow a GitHub repo, so edits go live at once.",
+    }
+}
+
+
+@router.get(
+    "/draft",
+    response_model=DraftOut,
+    responses={**_AUTH, **_NO_DRAFT},
+    summary="The draft: the edits not live yet",
+)
+def draft(request: Request) -> DraftOut:
+    holder = request.app.state.deps.holder
+    view = _draft_store(holder).view()
+    if view is None:
+        raise ApiError(404, "no_draft", "There is no draft: the files are as they are live.")
+    return DraftOut(
+        branch=view.branch,
+        base_commit=view.base_commit,
+        head_commit=view.head_commit,
+        head_url=commit_url(holder.repo.name, view.head_commit),
+        state=view.state,
+        version=view.version,
+        problems=view.problems,
+        files=[
+            DraftFileOut(name=f.name, text=f.draft, diff=f.diff, conflict=f.conflict)
+            for f in view.files
+        ],
+        conflicts=view.conflicts,
+        created_at=view.created_at,
+        updated_at=view.updated_at,
+    )
+
+
+@router.delete(
+    "/draft",
+    status_code=204,
+    responses={**_AUTH, 404: _NO_DRAFT[404], 502: _REFUSED[502]},
+    summary="Discard the draft",
+    description="Deletes the draft branch, then the draft; `knowledge.draft_changed` is sent "
+    "with state `discarded`. When GitHub fails, both are kept.",
+)
+def discard_draft(request: Request) -> Response:
+    store = _draft_store(request.app.state.deps.holder)
+    if store.view() is None:
+        raise ApiError(404, "no_draft", "There is no draft: the files are as they are live.")
+    result = store.discard()
+    if not result.ok:
+        raise ApiError(502, "github_failed", result.errors[0])
+    return Response(status_code=204)
+
+
+def _drafting(holder) -> bool:
+    return holder.repo is not None and holder.drafts is not None
+
+
+def _draft_store(holder):
+    if not _drafting(holder):
+        raise ApiError(
+            404,
+            "not_from_repo",
+            "The knowledge doesn't follow a GitHub repo, so there are no drafts: edits go live.",
+        )
+    return holder.drafts
 
 
 @router.post(
@@ -357,14 +483,21 @@ def refresh_templates(request: Request) -> RefreshResult:
     )
 
 
-def _info(holder, name: str, content: bytes | None = None, revision: str | None = None):
+def _info(
+    holder,
+    name: str,
+    content: bytes | None = None,
+    revision: str | None = None,
+    draft: bool = False,
+):
     if revision is None:
-        content, revision = holder.read_file(name)
+        content, revision, draft = holder.read_for_edit(name)
     return FileInfo(
         name=name,
         exists=content is not None,
         revision=revision,
-        from_api=name == OFFERINGS_FILE and holder.offerings_url is not None,
+        draft=draft,
+        from_api=name == OFFERINGS_FILE and holder.edit_offerings_url is not None,
     )
 
 
@@ -373,9 +506,9 @@ def _known(name: str) -> None:
         raise ApiError(404, "unknown_file", f"Not a knowledge file. The files: {', '.join(FILES)}.")
 
 
-def _changed(result: ReloadResult) -> Changed:
+def _changed(result: ReloadResult, draft: bool = False) -> Changed:
     if result.ok:
-        return Changed(version=result.version)
+        return Changed(version=result.version, draft=draft)
     if result.errors == [CHANGED_SINCE_OPENED]:
         raise ApiError(
             409,
@@ -387,6 +520,8 @@ def _changed(result: ReloadResult) -> Changed:
         raise ApiError(409, "offerings_from_api", OFFERINGS_FROM_API)
     if result.errors == [CHANGED_ON_DISK]:
         raise ApiError(409, "changed_on_disk", CHANGED_ON_DISK)
+    if result.errors == [NOT_SYNCED]:
+        raise ApiError(409, "not_synced", NOT_SYNCED)
     if result.code == "from_repo":
         raise ApiError(409, "from_repo", result.errors[0])
     if result.code == "github":
