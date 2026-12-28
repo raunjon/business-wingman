@@ -1207,3 +1207,15 @@ a.tag-on, .tag-on { color: var(--primary-ink); background: var(--primary); borde
 .stage-proposal { border-top: 1px solid var(--line); margin-top: 0.75rem; padding-top: 0.75rem; }
 .stage-proposal label { display: block; margin: 0.4rem 0; }
 .proposal-actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+
+/* Reply buttons (BW-94): a draft's tap buttons, and those under a sent message. */
+.reply-buttons, .msg-buttons { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.5rem 0 0; padding: 0; list-style: none; clear: both; }
+.reply-button, .msg-button { padding: 0.25rem 0.7rem; border: 1px solid var(--primary); border-radius: 999px; font-size: 0.82rem; color: var(--primary); background: transparent; }
+.msg-buttons form { margin: 0; }
+button.msg-button { cursor: pointer; font: inherit; font-size: 0.82rem; }
+button.msg-button:hover, button.msg-button:focus-visible { background: var(--primary-soft); }
+.without-buttons { display: inline-flex; align-items: center; gap: 0.35rem; margin-right: 0.75rem; font-size: 0.82rem; white-space: nowrap; }
+.without-buttons input[type="checkbox"] { flex: none; width: 1.1rem; height: 1.1rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--primary); }
+.card-actions form { display: flex; align-items: center; }
+.composer-buttons { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.composer-buttons .reply-buttons { margin: 0; }

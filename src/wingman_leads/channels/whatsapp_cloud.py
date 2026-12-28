@@ -8,6 +8,7 @@ could send it twice.
 """
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import httpx
@@ -20,6 +21,8 @@ GRAPH_URL = "https://graph.facebook.com"
 DEFAULT_GRAPH_VERSION = "v23.0"
 # A send runs while the owner waits on the page (and holds the lead's row lock), so keep it short.
 TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+# The most text Meta takes in the body of an interactive (reply buttons) message.
+MAX_INTERACTIVE_BODY = 1024
 
 # Meta's error codes (https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes)
 # by what the owner should do about them. Codes not listed are "refused".
@@ -115,14 +118,33 @@ class WhatsAppCloudChannel:
         self._url = f"{self._number_url}/messages"
         self._client = client
 
-    def send_text(self, to: str, text: str) -> str:
-        payload = {
+    def send_text(self, to: str, text: str, *, buttons: Sequence[str] = ()) -> str:
+        """Send free text, or with `buttons` (BW-94) an interactive message with up to three
+        reply buttons under it. Both need the 24-hour window. A tapped button comes back
+        through the webhook as an `interactive` `button_reply`, stored as the lead's text."""
+        payload: dict = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
             "to": to,
-            "type": "text",
-            "text": {"preview_url": False, "body": text},
         }
+        if buttons:
+            if len(text) > MAX_INTERACTIVE_BODY:
+                # Meta would refuse it; nothing has been sent, so the owner can shorten it.
+                raise _failed("too_long_for_buttons", f"{len(text)} characters with buttons")
+            payload["type"] = "interactive"
+            payload["interactive"] = {
+                "type": "button",
+                "body": {"text": text},
+                "action": {
+                    "buttons": [
+                        {"type": "reply", "reply": {"id": f"button-{number}", "title": title}}
+                        for number, title in enumerate(buttons, start=1)
+                    ]
+                },
+            }
+        else:
+            payload["type"] = "text"
+            payload["text"] = {"preview_url": False, "body": text}
         return self._post_message(payload)
 
     def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:

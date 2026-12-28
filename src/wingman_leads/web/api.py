@@ -1166,15 +1166,16 @@ _EVENT_TYPES = {
     "message.received": "A lead's message was stored. `data.message`.",
     "message.sent": (
         "A reply was stored: sent by Wingman (`sender` assistant), the owner, or reported by "
-        "your system (`api`). `data.message`, with the draft it carried."
+        "your system (`api`). `data.message`, with the draft it carried and the tap "
+        "`buttons` sent under it (null for none)."
     ),
     "message.status_changed": (
         "A reply's delivery status moved forward. `data.message`, `status`, `error_code`, "
         "`error`, `at`."
     ),
     "draft.needs_approval": (
-        "A draft is waiting for a person. `data.draft`: reply, categories, why it needs a "
-        "person, failed checks."
+        "A draft is waiting for a person. `data.draft`: reply, its tap `buttons` from the "
+        "cited FAQ (null for none), categories, why it needs a person, failed checks."
     ),
     "lead.insight": (
         "Wingman noticed something new about the lead, or a signal changed strength. "

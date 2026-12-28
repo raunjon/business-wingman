@@ -2,6 +2,15 @@
    replaces both, only while the owner hasn't typed in the box. `data-edited` marks words the
    server put back after a refused send: the owner's, though they are the box's starting value. #}
 {% set draft = lead.draft %}
+{#- A draft's tap buttons (BW-94): shown under its text, and left out of the send when ticked. #}
+{% macro reply_buttons(titles) -%}
+<ul class="reply-buttons" aria-label="Buttons sent with this reply">
+  {%- for title in titles %}<li class="reply-button">{{ title }}</li>{% endfor -%}
+</ul>
+{%- endmacro %}
+{% macro without_buttons(id, ticked=False) -%}
+<label class="without-buttons" for="{{ id }}"><input type="checkbox" id="{{ id }}" name="without_buttons" value="true"{% if ticked %} checked{% endif %}> Send without buttons</label>
+{%- endmacro %}
   {% set here = "/leads/" ~ lead.lead_id %}
   {#- Always there (empty without a draft), so a live update has something to replace. #}
   <div id="suggestion"{% if draft %} class="suggestion"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
@@ -21,6 +30,7 @@
         {%- else -%}{{ piece.text }}{%- endif -%}
         {%- endfor -%}
       </p>
+      {% if draft.buttons %}{{ reply_buttons(draft.buttons) }}{% endif %}
       {% if draft.marked %}<p class="legend"><span class="good">Green</span>: matches the knowledge. <span class="bad">Red</span>: doesn't. Tap one to see why.</p>{% endif %}
       {% if draft.alerts %}
       <div class="card-fail">
@@ -35,6 +45,7 @@
         <a href="{{ here }}?draft=dismiss" class="card-button" hx-boost="true">Dismiss</a>
         <a href="{{ here }}?draft=edit" class="card-button card-edit" hx-boost="true">Edit</a>
         <form method="post" action="/drafts/{{ draft.id }}/send">
+          {% if draft.buttons %}{{ without_buttons("card-without") }}{% endif %}
           <button type="submit" class="button card-send">Send</button>
         </form>
       </div>
@@ -70,6 +81,9 @@
     <form method="post" action="/drafts/{{ draft.id }}/send" class="composer composer-edit">
       <p class="composer-mode">Editing Wingman's draft. <a href="{{ here }}" hx-boost="true">Cancel</a></p>
       <label for="final_text" class="visually-hidden">Reply to {{ lead.name }}</label>
+      {% if draft.buttons %}
+      <div class="composer-buttons">{{ reply_buttons(draft.buttons) }}{{ without_buttons("composer-without", lead.without_buttons) }}</div>
+      {% endif %}
       <textarea id="final_text" name="final_text" rows="1" required{% if lead.composer_text is not none %} data-edited{% endif %}>{{ draft.reply if lead.composer_text is none else lead.composer_text }}</textarea>
     {% else %}
     <form method="post" action="/leads/{{ lead.lead_id }}/reply" class="composer">

@@ -70,7 +70,7 @@ Set `KNOWLEDGE_DIR=./knowledge` in `.env` (git ignores `knowledge/`, so your bus
 | `settings.yaml` | name, time zone, currency and how it is written, the assistant's opening disclosure, how long to wait for a lead to finish typing |
 | `business.md` | who you are, who your customers are, how you sell, tone of voice, what you never say |
 | `offerings.yaml` | what you sell: name, status (`current`, `upcoming` or `past`), date and place if any, price, payment link |
-| `faqs.yaml` | common questions and their answers |
+| `faqs.yaml` | common questions and their answers, each with optional tap buttons (see [Reply buttons](#reply-buttons)) |
 | `policies.md` | refunds, age limits, house rules |
 | `categories.yaml` | the kinds of questions you get; `sensitive: true` ones always go to a person |
 | `templates.yaml` | *optional*: your WhatsApp message templates, what each is for and where its variables' values come from (see [WhatsApp templates](#whatsapp-templates)) |
@@ -89,6 +89,21 @@ docker compose run --rm app wingman check /app/knowledge
 ```
 
 It lists every problem it finds, such as a price that isn't a number, a payment link that isn't https, or an upcoming offering with none marked `current` (between events, mark every offering `past`). To see what a running Wingman knows, open **View the knowledge base** on the Settings page: every entry with the id drafts cite (such as `offering:ev1`). To change the knowledge from anywhere you can open the dashboard, press **Edit the files** on that page: each file opens as text, and **Check & save** runs the same checks as `wingman check` on the folder with your edit. The change is written and goes live only if everything passes; otherwise Wingman shows the problems, keeps your edit in the box and keeps using the previous version. If someone else saved the same file after you opened it, your save is refused rather than overwriting theirs. When the offerings come from `offerings_url`, they are changed at your API, not in the editor.
+
+### Reply buttons
+
+An FAQ can offer the lead up to three choices as tap buttons instead of asking them to type, such as a time for a call:
+
+```yaml
+- id: call-time
+  question: When will you call me?
+  answer: >-
+    Our team calls between 11 AM and 9 PM, at the time that suits you. Tap the
+    slot you prefer and we'll call you then.
+  buttons: ["11 AM – 3 PM", "3 – 6 PM", "6 – 9 PM"]
+```
+
+When a draft cites that FAQ, it carries its buttons (the first cited FAQ with buttons; the model never makes them up). On the Desk they show under the draft; editing the text keeps them, and **Send without buttons** leaves them out. On the Cloud API the reply goes as an interactive message with reply buttons (WhatsApp allows at most 1024 characters of text with buttons; a longer reply is refused before sending, so shorten it or send it without them); through your own system they come in the relay payload's `buttons`; the simulator shows them as buttons to tap. A tap comes back as the lead's text message, the button's title, so signals, stages and drafting treat it like anything typed. `wingman check` refuses more than three buttons, a title over 20 characters, a blank one and the same title twice.
 
 You can still edit the files in the folder directly. After editing them on disk, press **Reload** on the Settings page. If the new files have errors, Wingman shows them and keeps using the previous version. `wingman serve` won't start on a folder with errors.
 
@@ -323,6 +338,8 @@ On the Settings page, under *API keys*, give the key the name of the system that
    {"lead": {"external_id": "919812345678", "wingman_id": 12}, "text": "The mixer is ₹1500.",
     "draft_id": 87, "idempotency_key": "3f9c…"}
    ```
+
+   A reply with [tap buttons](#reply-buttons) also has `"buttons": ["11 AM – 3 PM", "3 – 6 PM", "6 – 9 PM"]`: send them as WhatsApp reply buttons under the text (an interactive message of type `button`), and pass a tap back as the lead's text message.
 
    Answer `2xx` with `{"message_id": "<your id for it, e.g. Meta's wamid>"}` once you've accepted it. Any other answer, no `message_id`, or no answer within 10 seconds means not sent: the owner sees why in the reply box, and an automatic reply goes to the owner's queue instead. Wingman never retries by itself. If the owner sends the same reply again (same lead, same text, nothing new from the lead), it carries the **same** idempotency key, so treat a key you've already accepted as a repeat and answer the same `message_id` without sending twice.
 

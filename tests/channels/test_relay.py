@@ -361,3 +361,29 @@ def test_a_failed_reply_answered_again_is_not_a_success(session, now):
         core.send_text(session, lead_id=lead_id, text="Sure", sender="owner", now=now)
 
     assert caught.value.reason == "relay_unclear"
+
+
+def test_buttons_travel_in_the_payload():
+    requests: list[httpx.Request] = []
+
+    relay(accepted, requests).send_text(
+        LEAD, "When should we call?", context=CONTEXT, buttons=["Morning", "Evening"]
+    )
+
+    [request] = requests
+    assert json.loads(request.content) == {
+        "lead": {"external_id": LEAD, "wingman_id": 7},
+        "text": "When should we call?",
+        "buttons": ["Morning", "Evening"],
+        "draft_id": 3,
+        "idempotency_key": "k-123",
+    }
+
+
+def test_no_buttons_key_without_buttons():
+    requests: list[httpx.Request] = []
+
+    relay(accepted, requests).send_text(LEAD, "Hello", context=CONTEXT, buttons=[])
+
+    [request] = requests
+    assert "buttons" not in json.loads(request.content)

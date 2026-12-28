@@ -65,7 +65,8 @@ def test_eventco_matches_the_ticket():
     assert offerings["ev1"]["price"] == 1500
     assert offerings["ev0"]["status"] == "past"
 
-    assert len(load(folder, "faqs.yaml")) == 8
+    # Eight from the ticket, plus call-time with its reply buttons (BW-94).
+    assert len(load(folder, "faqs.yaml")) == 9
     sensitive = {c["id"] for c in load(folder, "categories.yaml") if c.get("sensitive")}
     assert sensitive == {"safety", "is_this_for_me", "complaint"}
 

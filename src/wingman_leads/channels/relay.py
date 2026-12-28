@@ -8,6 +8,10 @@ them goes back through it, never through the Cloud API. One call per reply: a JS
     X-Wingman-Signature-256: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>", key RELAY_SECRET>
     Idempotency-Key: <the body's idempotency_key>
 
+The body is `{"lead": {"external_id", "wingman_id"}, "text", "draft_id", "idempotency_key"}`,
+plus `"buttons": [<one to three titles>]` when the reply carries tap buttons (BW-94), which the
+system sends as WhatsApp reply buttons under the text.
+
 A 2xx answer with `{"message_id": "<the system's id, e.g. Meta's wamid>"}` means accepted; the
 system reports delivery later on `POST /api/messages/{id}/status`. Every other answer becomes a
 `ChannelError`. Nothing is retried here: after a timeout the system may have sent the reply.
@@ -20,7 +24,7 @@ import hmac
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import httpx
 
@@ -62,16 +66,22 @@ class RelayChannel:
         self._client = client
         self._clock = clock
 
-    def send_text(self, to: str, text: str, *, context: SendContext) -> str:
+    def send_text(
+        self, to: str, text: str, *, context: SendContext, buttons: Sequence[str] = ()
+    ) -> str:
         if not self._url or self._client is None:
             raise ChannelError("no_relay")
+        payload: dict = {
+            "lead": {"external_id": to, "wingman_id": context.lead_id},
+            "text": text,
+        }
+        if buttons:
+            # Tap buttons (BW-94) for the system to send with the text; left out without any.
+            payload["buttons"] = list(buttons)
+        payload["draft_id"] = context.draft_id
+        payload["idempotency_key"] = context.idempotency_key
         body = json.dumps(
-            {
-                "lead": {"external_id": to, "wingman_id": context.lead_id},
-                "text": text,
-                "draft_id": context.draft_id,
-                "idempotency_key": context.idempotency_key,
-            },
+            payload,
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode()

@@ -377,3 +377,61 @@ def test_check_transport_errors_are_unreachable(error):
 def test_every_check_reason_has_a_sentence_without_secrets():
     for sentence in CHECK_FAILURES.values():
         assert sentence and TOKEN not in sentence
+
+
+# ---------------------------------------------------------------- reply buttons (BW-94)
+
+SLOTS = ["11 AM – 3 PM", "3 – 6 PM", "6 – 9 PM"]
+
+
+def test_send_with_buttons_posts_an_interactive_message():
+    requests = []
+
+    wamid = channel(ok, requests).send_text(LEAD, "When should we call?", buttons=SLOTS)
+
+    assert wamid == WAMID
+    [request] = requests
+    assert json.loads(request.content) == {
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": LEAD,
+        "type": "interactive",
+        "interactive": {
+            "type": "button",
+            "body": {"text": "When should we call?"},
+            "action": {
+                "buttons": [
+                    {"type": "reply", "reply": {"id": "button-1", "title": "11 AM – 3 PM"}},
+                    {"type": "reply", "reply": {"id": "button-2", "title": "3 – 6 PM"}},
+                    {"type": "reply", "reply": {"id": "button-3", "title": "6 – 9 PM"}},
+                ]
+            },
+        },
+    }
+
+
+def test_send_with_no_buttons_is_plain_text():
+    requests = []
+
+    channel(ok, requests).send_text(LEAD, "Hello", buttons=[])
+
+    [request] = requests
+    assert json.loads(request.content)["type"] == "text"
+
+
+def test_buttons_on_a_body_over_1024_characters_are_refused_before_sending():
+    requests = []
+
+    with pytest.raises(ChannelError) as error:
+        channel(ok, requests).send_text(LEAD, "x" * 1025, buttons=SLOTS)
+
+    assert error.value.reason == "too_long_for_buttons"
+    assert requests == []
+    channel(ok, requests).send_text(LEAD, "x" * 1024, buttons=SLOTS)
+    assert len(requests) == 1
+
+
+def test_window_closed_applies_to_buttons_too():
+    with pytest.raises(ChannelError) as error:
+        channel(meta_error(131047)).send_text(LEAD, "Pick one", buttons=SLOTS)
+    assert error.value.reason == "window_closed"

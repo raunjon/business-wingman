@@ -54,8 +54,11 @@ def approve(
     now: datetime,
     final_text: str | None = None,
     decided_by: str = "desk",
+    without_buttons: bool = False,
 ) -> None:
     """Send a pending draft as the owner: as drafted, or with the owner's edit (`final_text`).
+
+    A draft's tap buttons (BW-94) go with it, edited text or not, unless `without_buttons`.
 
     The draft becomes `sent`, or `sent_edited` when the edit differs from the reply (ignoring
     surrounding whitespace); `final_text` keeps what was actually sent next to the original.
@@ -87,7 +90,13 @@ def approve(
             _expire(session, draft, lead, now)
 
         core.send_text(
-            session, lead_id=lead.id, text=text, sender="owner", now=now, draft_id=draft.id
+            session,
+            lead_id=lead.id,
+            text=text,
+            sender="owner",
+            now=now,
+            draft_id=draft.id,
+            buttons=() if without_buttons else (draft.buttons or ()),
         )
         draft.status = "sent_edited" if edited else "sent"
         draft.final_text = text

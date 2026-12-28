@@ -59,6 +59,10 @@ class DraftSummary(BaseModel):
     status: DraftStatus = Field(description="`pending` while it waits for a person.")
     reply: str = Field(description="What Wingman wrote.")
     final_text: str | None = Field(description="What was actually sent, once it was.")
+    buttons: list[str] | None = Field(
+        description="Tap buttons from the FAQ the reply cites (up to three titles), sent under "
+        "the reply unless left out; null when it has none."
+    )
     categories: list[str]
     needs_human: bool
     needs_human_reason: str
@@ -84,6 +88,9 @@ class MessageOut(BaseModel):
     kind: str = Field(description="`text`, or `other` for an image, a voice note and the like.")
     text: str | None = Field(description="Null for a message with no text (e.g. an image).")
     template: str | None
+    buttons: list[str] | None = Field(
+        description="The tap buttons sent under an outbound reply; null when it had none."
+    )
     draft_id: int | None
     sent_at: datetime
     delivery_status: str | None
@@ -114,6 +121,11 @@ class SendBody(BaseModel):
         max_length=MAX_TEXT,
         description="An edited reply. Left out, the draft goes as written; different from it "
         "(ignoring surrounding spaces), the draft becomes `sent_edited`.",
+    )
+    without_buttons: bool = Field(
+        False,
+        description="Send without the draft's tap buttons. Left out, a draft's buttons go with "
+        "it, edited text or not.",
     )
 
     @field_validator("text")
@@ -233,6 +245,7 @@ def send(draft_id: int, body: SendBody, request: Request) -> DraftSummary:
                 now=deps.clock(),
                 final_text=body.text,
                 decided_by=body.decided_by,
+                without_buttons=body.without_buttons,
             ),
         )
         return _after(session, draft_id, "send")
@@ -368,6 +381,7 @@ def _summary(draft: Draft, lead: Lead) -> DraftSummary:
         status=draft.status,
         reply=draft.reply,
         final_text=draft.final_text,
+        buttons=draft.buttons,
         categories=list(draft.categories or []),
         needs_human=draft.needs_human,
         needs_human_reason=draft.needs_human_reason,
@@ -393,6 +407,7 @@ def _message(message: Message) -> MessageOut:
         kind=message.kind,
         text=message.body,
         template=message.template,
+        buttons=message.buttons,
         draft_id=message.draft_id,
         sent_at=message.created_at,
         delivery_status=message.delivery_status,

@@ -65,6 +65,10 @@ SEND_FAILURES = {
         "Not sent: WhatsApp refused the message for a reason Wingman doesn't recognise. The "
         "details are in the server log."
     ),
+    "too_long_for_buttons": (
+        "Not sent: WhatsApp allows at most 1024 characters in a message with buttons. Shorten "
+        "the reply, or send it without its buttons."
+    ),
 }
 
 # Reasons where the message may have reached the lead anyway: sending it again could send it twice.
@@ -107,7 +111,9 @@ class Channel(Protocol):
         """Send `text` to the lead with channel id `to`; return the channel's message id.
 
         Raises `ChannelError` when the message wasn't sent, or might not have been. A channel
-        with `wants_context = True` is also passed `context=SendContext(...)`.
+        with `wants_context = True` is also passed `context=SendContext(...)`, and a reply with
+        tap buttons (BW-94) is passed `buttons=[...]` (one to three titles); without buttons the
+        argument is left out, so a channel written before them still works.
         """
         ...
 

@@ -28,6 +28,20 @@
       {%- if item.template %}<span class="by">Template {{ item.template }}</span>{% endif -%}
       <span class="body"><span class="visually-hidden">{{ item.who }}, {{ item.time }}: </span>{{ item.body }}</span>
       {{ meta(item) }}
+      {%- if item.buttons and item.tap_as %}
+      <div class="msg-buttons" role="group" aria-label="Tap a button to answer">
+        {%- for title in item.buttons %}
+        <form method="post" action="/simulator/send" hx-post="/simulator/send" hx-target="#thread" hx-swap="innerHTML">
+          <input type="hidden" name="lead" value="{{ item.tap_as }}">
+          <button type="submit" class="msg-button" name="text" value="{{ title }}">{{ title }}</button>
+        </form>
+        {%- endfor %}
+      </div>
+      {%- elif item.buttons %}
+      <ul class="msg-buttons" aria-label="Buttons">
+        {%- for title in item.buttons %}<li class="msg-button">{{ title }}</li>{% endfor -%}
+      </ul>
+      {%- endif %}
       {{- delivery_error(item) }}
     </li>
     {% endif %}

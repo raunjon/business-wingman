@@ -15,7 +15,7 @@ owner replying, so Wingman never drafts an answer to something already answered.
 
 import hashlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -241,12 +241,15 @@ class MessagingCore:
         sender: Literal["assistant", "owner", "api"],
         now: datetime,
         draft_id: int | None = None,
+        buttons: Sequence[str] = (),
     ) -> int:
         """Send free text to a lead and store it; return the stored message's id.
 
-        Raises `WindowClosed` (and sends nothing) outside the 24-hour window. The channel is
-        called before anything is stored, so a channel error leaves no outbound row. Flushes;
-        the caller commits.
+        With `buttons` (BW-94) the channel sends them under the text as tap buttons (the Cloud
+        API's interactive message, the relay's payload) and the message stores them; without,
+        the channel isn't passed the argument at all. Raises `WindowClosed` (and sends nothing)
+        outside the 24-hour window, as for plain text. The channel is called before anything is
+        stored, so a channel error leaves no outbound row. Flushes; the caller commits.
         """
         if not text.strip():
             raise ValueError("text to send is empty")
@@ -265,15 +268,16 @@ class MessagingCore:
         if channel is None:
             raise ValueError(f"unknown channel '{lead.channel}'")
 
+        buttons = list(buttons)
+        extra: dict = {"buttons": buttons} if buttons else {}
         if getattr(channel, "wants_context", False):
             context = SendContext(
                 lead_id=lead.id,
                 draft_id=draft_id,
-                idempotency_key=_idempotency_key(session, lead.id, draft_id, text),
+                idempotency_key=_idempotency_key(session, lead.id, draft_id, text, buttons),
             )
-            external_id = channel.send_text(lead.external_id, text, context=context)
-        else:
-            external_id = channel.send_text(lead.external_id, text)
+            extra["context"] = context
+        external_id = channel.send_text(lead.external_id, text, **extra)
 
         # A channel that honours an idempotency key answers a repeat with the id it gave the
         # first time: that reply is already stored, so this send changes nothing.
@@ -299,6 +303,7 @@ class MessagingCore:
             direction="out",
             kind="text",
             body=text,
+            buttons=buttons or None,
             sender=sender,
             draft_id=draft_id,
             source=lead.source,
@@ -457,9 +462,16 @@ def _answered_already(session: Session, lead: Lead, message: Message) -> bool:
     )
 
 
-def _idempotency_key(session: Session, lead_id: int, draft_id: int | None, text: str) -> str:
+def _idempotency_key(
+    session: Session,
+    lead_id: int,
+    draft_id: int | None,
+    text: str,
+    buttons: Sequence[str] = (),
+) -> str:
     """The same for a retry of the same reply: same lead, same newest lead message (the reply
-    answers the same thing), same draft and same text. An edit or a new lead message changes it,
+    answers the same thing), same draft, same text and same buttons. An edit, sending without
+    the buttons or a new lead message changes it,
     and so does a reply to this lead reported failed: sending again after a failure is a new
     attempt, not a repeat of the one that failed."""
     latest_inbound = session.scalar(
@@ -475,4 +487,7 @@ def _idempotency_key(session: Session, lead_id: int, draft_id: int | None, text:
         )
     )
     seed = f"{lead_id}:{latest_inbound or 0}:{draft_id or ''}:{failed}:{text}"
+    if buttons:
+        # Only with buttons, so a reply without any keeps the key it always had.
+        seed += "\x1f" + "\x1f".join(buttons)
     return hashlib.sha256(seed.encode()).hexdigest()[:40]
