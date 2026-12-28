@@ -1,0 +1,183 @@
+"""The draft store (BW-113) under concurrency: saves run one at a time, a stale one is refused,
+and a sync that lands during a save rebases the draft once the save has been recorded."""
+
+import shutil
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from wingman_leads.db.base import Base, make_engine, make_session_factory
+from wingman_leads.db.models import KnowledgeDraft
+from wingman_leads.knowledge.drafts import DraftStore
+from wingman_leads.knowledge.github import Author
+from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, KnowledgeHolder, KnowledgeRepo
+from wingman_leads.knowledge.loader import FILES, file_version
+from wingman_leads.knowledge.versions import VersionLog
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "eventco"
+BRANCH = "wingman/draft"
+
+
+def example_files() -> dict[str, bytes]:
+    return {n: (EXAMPLES / n).read_bytes() for n in FILES if (EXAMPLES / n).exists()}
+
+
+class FakeGit:
+    """A repo in memory: the reader and the writer the holder and the store use."""
+
+    repo = "acme/knowledge"
+
+    def __init__(self, files: dict[str, bytes]):
+        self.commits: dict[str, dict[str, bytes]] = {"c1": dict(files)}
+        self.parents: dict[str, str | None] = {"c1": None}
+        self.refs = {"master": "c1"}
+        self.n = 1
+        self.slow = 0.0
+        self.on_commit = None
+        self.lock = threading.Lock()
+
+    def push(self, sha: str, files: dict[str, bytes]) -> None:
+        self.commits[sha] = dict(files)
+        self.parents[sha] = self.refs["master"]
+        self.refs["master"] = sha
+
+    def head(self, branch: str) -> str:
+        return self.refs[branch]
+
+    def files_at(self, commit, folder, names) -> dict[str, bytes]:
+        return dict(self.commits[commit])
+
+    def commit_files(self, parent, folder, changes, message, author) -> str:
+        if self.on_commit is not None:
+            hook, self.on_commit = self.on_commit, None
+            hook()
+        time.sleep(self.slow)
+        files = dict(self.commits[parent])
+        for name, content in changes.items():
+            if content is None:
+                files.pop(name, None)
+            else:
+                files[name] = content
+        with self.lock:
+            self.n += 1
+            sha = f"d{self.n}"
+        self.commits[sha] = files
+        self.parents[sha] = parent
+        return sha
+
+    def set_branch(self, branch, commit) -> None:
+        self.refs[branch] = commit
+
+    def delete_branch(self, branch) -> None:
+        self.refs.pop(branch, None)
+
+
+@pytest.fixture
+def sessions(tmp_path: Path):
+    engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
+    Base.metadata.create_all(engine)
+    yield make_session_factory(engine, events=True)
+    engine.dispose()
+
+
+@pytest.fixture
+def git():
+    return FakeGit(example_files())
+
+
+@pytest.fixture
+def holder(tmp_path, git, sessions):
+    folder = tmp_path / "knowledge"
+    shutil.copytree(EXAMPLES, folder)
+    h = KnowledgeHolder(folder, repo=KnowledgeRepo(git))
+    h.keep_versions(VersionLog(sessions))
+    h.keep_drafts(
+        DraftStore(h, sessions, git, branch=BRANCH, folder="knowledge", author=Author("W", "w@x"))
+    )
+    return h
+
+
+def row(sessions) -> KnowledgeDraft | None:
+    with sessions() as s:
+        return s.scalars(select(KnowledgeDraft)).first()
+
+
+def run_together(*calls):
+    results = [None] * len(calls)
+    start = threading.Barrier(len(calls))
+
+    def go(i, call):
+        start.wait()
+        results[i] = call()
+
+    threads = [threading.Thread(target=go, args=(i, c)) for i, c in enumerate(calls)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    return results
+
+
+def test_two_saves_of_different_files_both_land_one_after_the_other(holder, git, sessions):
+    faqs = example_files()["faqs.yaml"] + b"\n"
+    policies = example_files()["policies.md"] + b"\n"
+    git.slow = 0.2
+
+    a, b = run_together(
+        lambda: holder.edit("faqs.yaml", faqs, file_version(example_files()["faqs.yaml"])),
+        lambda: holder.edit("policies.md", policies, file_version(example_files()["policies.md"])),
+    )
+
+    assert a.ok and b.ok
+    head = git.refs[BRANCH]
+    assert git.commits[head]["faqs.yaml"] == faqs
+    assert git.commits[head]["policies.md"] == policies
+    # One after the other: the second commit is built on the first, which is built on live.
+    assert git.parents[git.parents[head]] == "c1"
+    assert row(sessions).head_commit == head
+    assert row(sessions).changed == ["faqs.yaml", "policies.md"]
+
+
+def test_two_saves_of_the_same_revision_one_is_refused(holder, git, sessions):
+    opened = file_version(example_files()["faqs.yaml"])
+    git.slow = 0.2
+
+    a, b = run_together(
+        lambda: holder.edit("faqs.yaml", example_files()["faqs.yaml"] + b"\n", opened),
+        lambda: holder.edit("faqs.yaml", example_files()["faqs.yaml"] + b"\n\n", opened),
+    )
+
+    assert sorted([a.ok, b.ok]) == [False, True]
+    refused = a if not a.ok else b
+    assert refused.errors == [CHANGED_SINCE_OPENED]
+    assert git.parents[git.refs[BRANCH]] == "c1"  # only one commit made it
+
+
+def test_a_sync_during_a_save_rebases_after_the_save_is_recorded(holder, git, sessions):
+    faqs = example_files()["faqs.yaml"] + b"\n"
+    policies = example_files()["policies.md"] + b"\n"
+    syncs = []
+
+    def new_base_arrives():
+        git.push("c2", {**example_files(), "policies.md": policies})
+        t = threading.Thread(target=lambda: syncs.append(holder.sync()))
+        t.start()
+        syncs.append(t)
+
+    git.on_commit = new_base_arrives
+    git.slow = 0.2
+
+    result = holder.edit("faqs.yaml", faqs, file_version(example_files()["faqs.yaml"]))
+    syncs[0].join(10)
+
+    assert result.ok
+    assert holder.live_commit == "c2"
+    stored = row(sessions)
+    assert stored.base_commit == "c2" and stored.state == "open"
+    head = git.refs[BRANCH]
+    assert git.parents[head] == "c2"
+    assert git.commits[head]["faqs.yaml"] == faqs
+    assert git.commits[head]["policies.md"] == policies

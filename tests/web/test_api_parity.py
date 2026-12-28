@@ -50,6 +50,7 @@ MAPPED: dict[tuple[str, str], tuple[str, str]] = {
         "POST",
         "/api/knowledge/versions/{version_id}/restore",
     ),
+    ("POST", "/knowledge/draft/discard"): ("DELETE", "/api/knowledge/draft"),
     # Setup.
     ("POST", "/setup/run"): ("POST", "/api/setup/runs"),
     ("POST", "/setup/{pid}/approve"): (

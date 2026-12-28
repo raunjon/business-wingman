@@ -8,7 +8,8 @@ names the repo and what GitHub said, never the token or a response body.
 import base64
 import binascii
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from urllib.parse import quote
 
 import httpx
@@ -48,7 +49,20 @@ class GitHubRateLimited(GitHubError):
 
 
 class GitHubUnreachable(GitHubError):
-    """No answer: a timeout, a network failure or a GitHub server error."""
+    """No answer: a timeout, a network failure or a GitHub server error. For a write, whether
+    it happened is unknown."""
+
+
+class GitHubRejected(GitHubError):
+    """422: GitHub refused a write (a branch that already exists, a ref that can't move)."""
+
+
+@dataclass(frozen=True)
+class Author:
+    """Who knowledge commits made in Wingman are by (BW-113)."""
+
+    name: str
+    email: str
 
 
 class GitHubClient:
@@ -77,6 +91,83 @@ class GitHubClient:
         if not isinstance(sha, str):
             raise GitHubError(f"GitHub: {self.repo} answered without a commit for {branch}")
         return sha
+
+    def branch_head(self, branch: str) -> str | None:
+        """The sha `branch` points at, or None if there is no such branch."""
+        try:
+            return self.head(branch)
+        except GitHubNotFound:
+            return None
+
+    def commit_files(
+        self,
+        parent: str,
+        folder: str,
+        changes: Mapping[str, bytes | None],
+        message: str,
+        author: Author,
+    ) -> str:
+        """Make one commit on top of `parent` that sets each of `changes` in `folder` (None:
+        delete it), through the Git Data API; returns its sha. No branch moves."""
+        base_tree = _field(
+            self._call("GET", f"/git/commits/{parent}", f"commit {parent[:7]}"), "tree", "sha"
+        )
+        entries = []
+        for name, content in changes.items():
+            path = f"{folder.strip('/')}/{name}" if folder.strip("/") else name
+            if content is None:
+                entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+                continue
+            blob = self._call(
+                "POST",
+                "/git/blobs",
+                name,
+                {"content": base64.b64encode(content).decode(), "encoding": "base64"},
+            )
+            entries.append(
+                {"path": path, "mode": "100644", "type": "blob", "sha": _sha(blob, self.repo)}
+            )
+        tree = self._call("POST", "/git/trees", "a tree", {"base_tree": base_tree, "tree": entries})
+        commit = self._call(
+            "POST",
+            "/git/commits",
+            "a commit",
+            {
+                "message": message,
+                "tree": _sha(tree, self.repo),
+                "parents": [parent],
+                "author": {"name": author.name, "email": author.email},
+            },
+        )
+        return _sha(commit, self.repo)
+
+    def set_branch(self, branch: str, commit: str) -> None:
+        """Point `branch` at `commit`, creating it if it doesn't exist. Forced: Wingman's own
+        record of the branch is what counts, so a commit left by a write whose outcome was
+        unknown is replaced."""
+        ref = quote(branch, safe="/")
+        try:
+            self._call(
+                "PATCH",
+                f"/git/refs/heads/{ref}",
+                f"branch {branch}",
+                {"sha": commit, "force": True},
+            )
+        except (GitHubNotFound, GitHubRejected):
+            # PATCH on a missing ref is 422 ("Reference does not exist") or 404: create it.
+            self._call(
+                "POST",
+                "/git/refs",
+                f"branch {branch}",
+                {"ref": f"refs/heads/{branch}", "sha": commit},
+            )
+
+    def delete_branch(self, branch: str) -> None:
+        """Delete `branch`; one already gone is fine."""
+        try:
+            self._call("DELETE", f"/git/refs/heads/{quote(branch, safe='/')}", f"branch {branch}")
+        except (GitHubNotFound, GitHubRejected):
+            pass
 
     def files_at(self, commit: str, folder: str, names: Iterable[str]) -> dict[str, bytes]:
         """The files called one of `names` directly in `folder` at `commit` (others are left
@@ -124,6 +215,9 @@ class GitHubClient:
             raise GitHubError(f"GitHub: the content of {name} could not be read") from None
 
     def _get(self, path: str, what: str) -> dict:
+        return self._call("GET", path, what)
+
+    def _call(self, method: str, path: str, what: str, body: dict | None = None) -> dict:
         url = f"{self._base}/repos/{self.repo}{path}"
         headers = {
             "Accept": "application/vnd.github+json",
@@ -131,7 +225,9 @@ class GitHubClient:
             "X-GitHub-Api-Version": "2022-11-28",
         }
         try:
-            response = self._client.get(url, headers=headers, timeout=self._timeout)
+            response = self._client.request(
+                method, url, headers=headers, json=body, timeout=self._timeout
+            )
         except httpx.TimeoutException:
             raise GitHubUnreachable(f"GitHub: no answer within {self._timeout:g} seconds") from None
         except httpx.HTTPError as exc:
@@ -139,7 +235,9 @@ class GitHubClient:
                 f"GitHub: could not be reached ({type(exc).__name__})"
             ) from None
         status = response.status_code
-        if status == 200:
+        if status == 204:
+            return {}
+        if status in (200, 201):
             try:
                 return response.json()
             except ValueError:
@@ -154,8 +252,11 @@ def _failure(repo: str, status: int, headers: httpx.Headers, what: str) -> GitHu
         return GitHubAuthError("GitHub: the token was refused (HTTP 401); check it is still valid")
     if status == 403:
         return GitHubForbidden(
-            f"GitHub: the token may not read {repo} (HTTP 403); give it Contents access to it"
+            f"GitHub: the token may not use {repo} for {what} (HTTP 403); give it Contents "
+            "access to it (read and write, to edit knowledge in Wingman)"
         )
+    if status == 422:
+        return GitHubRejected(f"GitHub: refused the change to {what} (HTTP 422)")
     if status == 404:
         return GitHubNotFound(
             f"GitHub: {repo} or its {what} was not found (HTTP 404), or the token can't see it"
@@ -163,6 +264,13 @@ def _failure(repo: str, status: int, headers: httpx.Headers, what: str) -> GitHu
     if status >= 500:
         return GitHubUnreachable(f"GitHub: answered HTTP {status}; it will retry")
     return GitHubError(f"GitHub: answered HTTP {status} for {what}")
+
+
+def _sha(data: object, repo: str) -> str:
+    sha = _field(data, "sha")
+    if not isinstance(sha, str):
+        raise GitHubError(f"GitHub: {repo} answered a write without an id")
+    return sha
 
 
 def _field(data: object, *keys: str) -> object:

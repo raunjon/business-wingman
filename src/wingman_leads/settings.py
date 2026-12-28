@@ -47,6 +47,19 @@ class KnowledgeSettings(BaseSettings):
     # once. The same value goes in the repo's webhook settings.
     knowledge_webhook_secret: SecretStr | None = None
 
+    # Dashboard edits in repo mode are commits on this branch (BW-113), by this identity.
+    knowledge_draft_branch: str = "wingman/draft"
+    knowledge_commit_name: str = "Wingman"
+    knowledge_commit_email: str = "wingman@users.noreply.github.com"
+
+    @field_validator("knowledge_draft_branch")
+    @classmethod
+    def _knowledge_draft_branch(cls, value: str) -> str:
+        value = value.strip()
+        if not value or ".." in value or not re.fullmatch(r"[A-Za-z0-9._/-]+", value):
+            raise ValueError("KNOWLEDGE_DRAFT_BRANCH must be a branch name, e.g. wingman/draft")
+        return value
+
     @field_validator("knowledge_webhook_secret", mode="before")
     @classmethod
     def _knowledge_webhook_secret(cls, value: object) -> object:
@@ -85,6 +98,11 @@ class KnowledgeSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _whole_knowledge_repo(self) -> Self:
+        if self.knowledge_draft_branch == self.knowledge_branch:
+            raise ValueError(
+                "KNOWLEDGE_DRAFT_BRANCH must differ from KNOWLEDGE_BRANCH: drafts never go "
+                "straight to the base branch"
+            )
         if self.knowledge_repo is not None and self.knowledge_github_token is None:
             raise ValueError(
                 "KNOWLEDGE_REPO is set but KNOWLEDGE_GITHUB_TOKEN is not. Set a fine-grained "

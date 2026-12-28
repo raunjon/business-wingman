@@ -24,8 +24,14 @@
 <section class="card panel" aria-labelledby="restore-heading">
   <h2 id="restore-heading">Restore</h2>
   <p>
+    {% if drafting %}
+    Puts this version's files into the draft, as one commit on the draft branch. They are checked
+    first, like an editor save; leads keep the live knowledge until the draft is published and
+    merged.
+    {% else %}
     Puts this version's files back in the folder. They are checked first, like an editor save;
     if they pass, they go live as a new version.
+    {% endif %}
     {% if from_api %}Offerings come from <code>{{ from_api }}</code> and are fetched again, not restored.{% endif %}
   </p>
   <form method="post" action="/knowledge/versions/{{ kept.id }}/restore">

@@ -183,6 +183,7 @@ class KnowledgeHolder:
         self._live_commit: str | None = None
         self.repo_status: RepoStatus | None = None
         self._start_how = "start"
+        self._drafts = None  # drafts.DraftStore, in repo mode once the app keeps drafts (BW-113)
         if repo is None:
             self._current, self._files = self._start()
         else:
@@ -203,9 +204,59 @@ class KnowledgeHolder:
             self._versions = recorder
             self._record(self._start_how, self._files, self._live_commit)
 
+    def keep_drafts(self, store) -> None:
+        """In repo mode, the dashboard's and API's edits go to `store` (a `drafts.DraftStore`)
+        instead of being refused, and each sync rebases the draft onto the new base (BW-113)."""
+        self._drafts = store
+        store.reconcile()
+
+    @property
+    def drafts(self):
+        return self._drafts
+
     @property
     def current(self) -> Knowledge:
         return self._current
+
+    def live_snapshot(self) -> tuple[str | None, dict[str, bytes]]:
+        """The live commit (repo mode) and the live files, read together."""
+        with self._lock:
+            return self._live_commit, dict(self._files.raw)
+
+    def check_set(self, raw: Mapping[str, bytes]) -> Knowledge:
+        """Check a whole set of knowledge files as a save would, fetching the offerings if
+        settings.yaml sets offerings_url; raises `KnowledgeError`. Changes nothing."""
+        files = self._repo_files(raw)
+        url = offerings_url(files)
+        body = None
+        if url is not None:
+            try:
+                body = self._api.fetch(url)
+            except OfferingsFetchError as exc:
+                raise KnowledgeError([str(exc)]) from None
+        return _checked(files, body)
+
+    def edit(self, name: str, content: bytes, opened: str):
+        """The owner's edit, from the dashboard or the API: saved live, or in repo mode into the
+        draft (BW-113). Wingman's own writers call `save()`, which repo mode refuses."""
+        if self._repo is not None and self._drafts is not None:
+            return self._drafts.save(name, content, opened)
+        return self.save(name, content, opened)
+
+    def edit_restore(self, files: Mapping[str, str]):
+        """The owner's restore of a kept version: live, or in repo mode into the draft."""
+        if self._repo is not None and self._drafts is not None:
+            return self._drafts.restore(files)
+        return self.restore(files)
+
+    def read_for_edit(self, name: str) -> tuple[bytes | None, str, bool]:
+        """`name` as the editor opens it, its `file_version`, and whether it is the draft's."""
+        if self._repo is not None and self._drafts is not None:
+            if name not in FILES:
+                raise ValueError(f"{name!r} is not a knowledge file")
+            return self._drafts.read_file(name)
+        content, revision = self.read_file(name)
+        return content, revision, False
 
     def reload(self) -> ReloadResult:
         """Read the files again (and fetch the offerings, if they come from an API). In repo
@@ -415,6 +466,8 @@ class KnowledgeHolder:
                 head = repo.reader.head(repo.branch)
                 if head == self._live_commit:
                     self._repo_checked([], synced=True)
+                    if self._drafts is not None:
+                        self._drafts.reconcile()  # an earlier rebase may have failed
                     return ReloadResult(ok=True, version=self._current.version)
                 fetched = repo.reader.files_at(head, repo.path, FILES)
             except GitHubError as exc:
@@ -448,7 +501,9 @@ class KnowledgeHolder:
                         "; ".join(result.errors),
                     )
                 self._repo_checked(result.errors, synced=result.ok)
-                return result
+            if self._drafts is not None:
+                self._drafts.reconcile()
+            return result
 
     def _repo_files(self, fetched: Mapping[str, bytes]) -> FolderFiles:
         return FolderFiles(
