@@ -301,3 +301,38 @@ def test_drafts_already_with_meta_count_as_announced_after_0026(tmp_path):
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM template_drafts")).scalar() == 3
     engine.dispose()
+
+
+def test_knowledge_versions_keep_their_rows_and_take_syncs_after_0028(tmp_path):
+    """0028 (BW-111) adds the commit and the `sync` way to existing knowledge versions."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0027")
+    engine = create_engine(url)
+    insert = (
+        "INSERT INTO knowledge_versions (id, version, went_live_at, how, changed, files)"
+        " VALUES (:id, :version, '2026-12-20', :how, '[]', '{}')"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(insert), {"id": 1, "version": "v1", "how": "start"})
+        conn.execute(text(insert), {"id": 2, "version": "v2", "how": "save"})
+        with pytest.raises(Exception):  # noqa: B017 - the old CHECK refuses `sync`
+            with conn.begin_nested():
+                conn.execute(text(insert), {"id": 9, "version": "v9", "how": "sync"})
+
+    command.upgrade(config, "head")
+    with engine.begin() as conn:
+        rows = conn.execute(text('SELECT id, how, "commit" FROM knowledge_versions')).all()
+        assert sorted(rows) == [(1, "start", None), (2, "save", None)]
+        conn.execute(
+            text(
+                "INSERT INTO knowledge_versions (id, version, went_live_at, how, changed, files,"
+                " \"commit\") VALUES (3, 'v3', '2026-12-21', 'sync', '[]', '{}', 'abc123')"
+            )
+        )
+
+    command.downgrade(config, "0027")
+    with engine.connect() as conn:
+        hows = dict(conn.execute(text("SELECT id, how FROM knowledge_versions")).all())
+    assert hows == {1: "start", 2: "save", 3: "reload"}
+    engine.dispose()

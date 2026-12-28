@@ -356,3 +356,38 @@ def test_half_or_bad_events_configuration_is_refused(required, monkeypatch, env,
 
     assert named in str(caught.value)
     assert "short-secret" not in str(caught.value)
+
+
+def test_knowledge_repo_settings(monkeypatch):
+    """BW-111: unset, there is no repo; set, it needs a token, and the parts are checked."""
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
+    monkeypatch.setenv("SESSION_SECRET", "s")
+    settings = get_settings()
+    assert settings.knowledge_repo is None and not settings.knowledge_repo_configured
+    assert (settings.knowledge_branch, settings.knowledge_path) == ("master", "knowledge")
+    assert settings.knowledge_sync_seconds == 300
+
+    monkeypatch.setenv("KNOWLEDGE_REPO", "acme/knowledge")
+    with pytest.raises(ValidationError, match="KNOWLEDGE_GITHUB_TOKEN is not"):
+        get_settings()
+
+    monkeypatch.setenv("KNOWLEDGE_GITHUB_TOKEN", "github_pat_secret")
+    monkeypatch.setenv("KNOWLEDGE_PATH", "/docs/knowledge/")
+    settings = get_settings()
+    assert settings.knowledge_repo_configured
+    assert settings.knowledge_path == "docs/knowledge"
+    assert "github_pat_secret" not in repr(settings)
+
+    for name, value in [
+        ("KNOWLEDGE_REPO", "not a repo"),
+        ("KNOWLEDGE_BRANCH", "../main"),
+        ("KNOWLEDGE_PATH", "../etc"),
+        ("KNOWLEDGE_SYNC_SECONDS", "0"),
+    ]:
+        with monkeypatch.context() as m:
+            m.setenv(name, value)
+            with pytest.raises(ValidationError):
+                get_settings()
+
+    monkeypatch.setenv("KNOWLEDGE_REPO", "  ")
+    assert get_settings().knowledge_repo is None

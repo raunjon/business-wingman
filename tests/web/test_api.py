@@ -714,6 +714,7 @@ def test_openapi_describes_the_event_webhooks(world):
         "lead.outcome_recorded",
         "lead.converted",
         "knowledge.changed",
+        "knowledge.synced",
         "setup.proposal_ready",
         "template.status_changed",
         "settings.changed",

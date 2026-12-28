@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from wingman_leads.assistant.models import SUPPORTED_MODELS, Effort, supported_model
 from wingman_leads.channels.whatsapp_cloud import DEFAULT_GRAPH_VERSION
+from wingman_leads.knowledge.github import REPO_PATTERN
 
 # Errors never repeat the values given: they can be secrets (a token next to a missing setting).
 _ENV = SettingsConfigDict(
@@ -32,6 +33,60 @@ class KnowledgeSettings(BaseSettings):
     knowledge_dir: Path = Path("./knowledge")
     # Sent as a bearer token when settings.yaml sets offerings_url.
     offerings_api_token: SecretStr | None = None
+
+    # Knowledge from a GitHub repo (BW-111): with a repo set, the folder above follows the
+    # files in `knowledge_path` on `knowledge_branch`, read through GitHub's API with a
+    # fine-grained token for that one repo. Unset: the folder is the knowledge, as before.
+    knowledge_repo: str | None = None
+    knowledge_branch: str = "master"
+    knowledge_path: str = "knowledge"
+    knowledge_github_token: SecretStr | None = None
+    # How often the base branch is checked for a new commit.
+    knowledge_sync_seconds: float = Field(default=300, gt=0)
+
+    @field_validator("knowledge_repo", "knowledge_github_token", mode="before")
+    @classmethod
+    def _knowledge_blank_is_unset(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
+    @field_validator("knowledge_repo")
+    @classmethod
+    def _knowledge_repo(cls, value: str | None) -> str | None:
+        if value is not None and not REPO_PATTERN.fullmatch(value):
+            raise ValueError("KNOWLEDGE_REPO must be a GitHub repo as owner/name")
+        return value
+
+    @field_validator("knowledge_branch")
+    @classmethod
+    def _knowledge_branch(cls, value: str) -> str:
+        value = value.strip()
+        if not value or ".." in value or not re.fullmatch(r"[A-Za-z0-9._/-]+", value):
+            raise ValueError("KNOWLEDGE_BRANCH must be a branch name, e.g. master")
+        return value
+
+    @field_validator("knowledge_path")
+    @classmethod
+    def _knowledge_path(cls, value: str) -> str:
+        value = value.strip().strip("/")
+        if ".." in value.split("/") or not re.fullmatch(r"[A-Za-z0-9._/ -]*", value):
+            raise ValueError("KNOWLEDGE_PATH must be a folder in the repo, e.g. knowledge")
+        return value
+
+    @model_validator(mode="after")
+    def _whole_knowledge_repo(self) -> Self:
+        if self.knowledge_repo is not None and self.knowledge_github_token is None:
+            raise ValueError(
+                "KNOWLEDGE_REPO is set but KNOWLEDGE_GITHUB_TOKEN is not. Set a fine-grained "
+                "token for that repo, or leave KNOWLEDGE_REPO empty to use the folder alone."
+            )
+        return self
+
+    @property
+    def knowledge_repo_configured(self) -> bool:
+        return self.knowledge_repo is not None
 
 
 class TemplatesSettings(KnowledgeSettings):
