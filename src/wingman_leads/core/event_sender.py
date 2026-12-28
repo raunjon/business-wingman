@@ -87,7 +87,10 @@ class EventSender:
         Only each lead's earliest undelivered event can go, so the pass starts from those that
         are due (oldest first), never from a window of the oldest events: a lead whose events
         wait for a retry must not keep every other lead's events out of the batch. After a
-        lead's event is delivered, its next event follows in the same pass if it is due."""
+        lead's event is delivered, its next event follows in the same pass if it is due.
+
+        The target is read again before each event: when it is cleared mid-pass (BW-129), the
+        pass stops and leaves the rest untouched, with no attempt counted."""
         delivered = attempts = 0
         if self._current() is None:
             return 0
@@ -101,8 +104,11 @@ class EventSender:
                         session.commit()
                         if not _still_first(session, event):
                             break
+                        current = self._current()
+                        if current is None:
+                            return delivered
                         attempts += 1
-                        ok = self._attempt(event, now)
+                        ok = self._attempt(event, now, current)
                         session.commit()
                     if not ok:
                         break
@@ -113,9 +119,9 @@ class EventSender:
                     break
         return delivered
 
-    def _attempt(self, event: Event, now: datetime) -> bool:
-        """Post one event and record the outcome on it (the caller commits)."""
-        error = self._post(event)
+    def _attempt(self, event: Event, now: datetime, current: tuple[str, bytes]) -> bool:
+        """Post one event to `current` and record the outcome on it (the caller commits)."""
+        error = self._post(event, current)
         event.attempts += 1
         event.last_attempt_at = now
         if event.first_attempt_at is None:
@@ -133,11 +139,8 @@ class EventSender:
             event.next_attempt_at = now + retry_delay(event.attempts)
         return False
 
-    def _post(self, event: Event) -> str | None:
+    def _post(self, event: Event, current: tuple[str, bytes]) -> str | None:
         """None when delivered; otherwise why not (a status code or an error type)."""
-        current = self._current()
-        if current is None:
-            return "no events URL"
         url, secret = current
         body = json.dumps(event.payload, ensure_ascii=False, separators=(",", ":")).encode()
         timestamp = str(int(self._clock()))

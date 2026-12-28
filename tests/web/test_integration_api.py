@@ -243,6 +243,35 @@ def test_an_event_waiting_is_signed_with_the_secret_current_when_sent(tmp_path):
         w.engine.dispose()
 
 
+def test_events_cleared_during_a_pass_stop_it_without_counting_attempts(tmp_path):
+    w = World(tmp_path, api_key=KEY)
+    try:
+        assert put(w, body(relay=None)).status_code == 200
+        w.inbound()
+        got = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            # Your system clears its events URL while the first event is being posted.
+            got.append(request)
+            assert put(w, body(relay=None, events=None)).status_code == 200
+            return httpx.Response(200)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        sender = EventSender(client=client, target=w.integration.events)
+
+        assert sender.deliver_due(w.factory, now=w.clock()) == 1
+
+        assert len(got) == 1
+        rest = [e for e in events(w) if e.status != "delivered"]
+        assert rest
+        for event in rest:
+            assert event.status == "pending"
+            assert event.attempts == 0
+            assert event.last_error is None
+    finally:
+        w.engine.dispose()
+
+
 def test_with_no_events_set_the_sender_waits_and_keeps_them(tmp_path):
     w = World(tmp_path, api_key=KEY, events=True)
     try:
