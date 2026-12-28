@@ -403,3 +403,85 @@ def test_a_save_racing_a_merge_is_refused_not_lost(world, github, monkeypatch):
     assert put.status_code == 409, put.text
     assert "merged" in put.text
     assert b"Free parking" not in github.branch_files("master")["faqs.yaml"]
+
+
+def test_a_reviewer_s_commit_survives_the_owner_s_next_save(world, github):
+    """Codex on #106: a save after a reviewer pushed to the published draft's branch builds on
+    the branch's head (a fast-forward), so the reviewer's change to another file stays."""
+    save(world)
+    publish(world)
+    files = dict(github.branch_files(DRAFT))
+    files["policies.md"] = files["policies.md"].replace(b"48 hours", b"24 hours")
+    github.push("r" * 40, files, branch=DRAFT)
+
+    save(world, old="Paid parking", new="Paid valet parking")
+
+    branch = github.branch_files(DRAFT)
+    assert b"24 hours" in branch["policies.md"]
+    assert b"Paid valet parking" in branch["faqs.yaml"]
+    assert "r" * 40 in github._ancestors(github.refs[DRAFT])
+    # The draft now carries the reviewer's change too, so the page shows what the PR holds.
+    opened = world.client.get("/api/knowledge/files/policies.md", headers=AUTH).json()
+    assert "24 hours" in opened["text"] and opened["draft"] is True
+
+
+def test_a_save_over_a_reviewer_s_edit_of_the_same_file_is_refused(world, github):
+    save(world)
+    publish(world)
+    before = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
+    files = dict(github.branch_files(DRAFT))
+    files["faqs.yaml"] = files["faqs.yaml"].replace(b"Paid parking", b"Free parking")
+    github.push("r" * 40, files, branch=DRAFT)
+
+    put = world.client.put(
+        "/api/knowledge/files/faqs.yaml",
+        headers=AUTH,
+        json={"text": before["text"] + "\n# more\n", "revision": before["revision"]},
+    )
+
+    assert put.status_code == 409, put.text
+    assert github.refs[DRAFT] == "r" * 40
+    again = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()
+    assert "Free parking" in again["text"]
+
+
+def test_a_base_move_after_publishing_is_merged_into_the_pr_branch(world, github):
+    """A published draft's branch is never rebuilt on the new base (that would drop a
+    reviewer's commit): the base is merged into it on GitHub."""
+    save(world)
+    publish(world)
+    files = dict(github.branch_files(DRAFT))
+    files["policies.md"] = files["policies.md"].replace(b"48 hours", b"24 hours")
+    github.push("r" * 40, files, branch=DRAFT)
+    base = dict(github.branch_files("master"))
+    base["settings.yaml"] = base["settings.yaml"] + b"# a base change\n"
+    github.push("b" * 40, base)
+
+    world.holder.sync()
+
+    branch = github.branch_files(DRAFT)
+    assert b"24 hours" in branch["policies.md"]
+    assert b"Paid parking" in branch["faqs.yaml"]
+    assert b"# a base change" in branch["settings.yaml"]
+    assert {"r" * 40, "b" * 40} <= set(github._ancestors(github.refs[DRAFT]))
+    row = draft(world)
+    assert row.base_commit == "b" * 40 and row.head_commit == github.refs[DRAFT]
+
+
+def test_publish_checks_the_draft_again_first(world, github, monkeypatch):
+    """Codex on #106: with offerings_url the draft can stop passing with no commit (the API
+    dropped an offering it names); Publish checks it again rather than trusting the row."""
+    from wingman_leads.knowledge.holder import KnowledgeError
+
+    save(world)
+
+    def failing(raw):
+        raise KnowledgeError(["path.yaml: offering 'ev9' is not in the offerings"])
+
+    monkeypatch.setattr(world.holder, "check_set", failing)
+    r = publish(world)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "draft_failing"
+    assert "ev9" in r.json()["error"]["problems"][0]
+    assert github.pulls == {} and pulls(world) == []
+    assert draft(world).problems == ["path.yaml: offering 'ev9' is not in the offerings"]

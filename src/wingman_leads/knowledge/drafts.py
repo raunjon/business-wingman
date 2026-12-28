@@ -243,6 +243,7 @@ class DraftStore:
             base, live = self._holder.live_snapshot()
             if base is None:
                 return self._refused([NOT_SYNCED])
+            self._take_reviews(live)
             with self._sessions() as session:
                 row = _row(session)
                 draft_files = dict(row.files) if row is not None else {}
@@ -269,6 +270,7 @@ class DraftStore:
             base, live = self._holder.live_snapshot()
             if base is None:
                 return self._refused([NOT_SYNCED])
+            self._take_reviews(live)
             with self._sessions() as session:
                 row = _row(session)
             draft = _overlay(live, row.files if row is not None else {})
@@ -311,6 +313,16 @@ class DraftStore:
                             code="pending",
                         )
                     return PublishResult(ok=True, pull=_pull_view(existing))
+                if not row.problems:
+                    # The row's problems are from its last write: with offerings_url the draft
+                    # can stop passing with no commit at all (the API dropped an offering).
+                    _, live = self._holder.live_snapshot()
+                    try:
+                        self._holder.check_set(_overlay(live, row.files))
+                    except KnowledgeError as exc:
+                        row.problems = list(exc.errors)
+                        row.updated_at = utcnow()
+                        session.commit()
                 if row.problems:
                     return PublishResult(ok=False, errors=list(row.problems), code="draft_failing")
                 if row.state == "conflict":
@@ -715,6 +727,62 @@ class DraftStore:
             lines.append(f"Wingman: {self._link.rstrip('/')}/knowledge")
         return "\n".join(lines)
 
+    def _is_published(self, branch: str) -> bool:
+        """Whether `branch` has an open (or opening) pull request: others may push to it."""
+        with self._sessions() as session:
+            return _open_pull(session, branch) is not None
+
+    def _take_reviews(self, live: Mapping[str, bytes], pr: PullRequest | None = None) -> None:
+        """When the draft is published, take in what was pushed to its PR branch since
+        Wingman's last commit there (a reviewer's fix, an "Update branch"): those files become
+        the draft's, and its head the PR's, so the next save builds on them. GitHub out of
+        reach changes nothing: a save then moves the branch by fast-forward only, which a
+        branch that moved refuses."""
+        with self._sessions() as session:
+            row = _row(session)
+            if row is None:
+                return
+            pull = _open_pull(session, row.branch)
+            if pull is None or pull.state != "open" or pull.number is None:
+                return
+            number, known, at_base = pull.number, row.head_commit, row.base_commit
+        try:
+            pr = pr if pr is not None else self._writer.get_pull(number)
+            if pr.state != "open" or pr.head_commit in (None, known):
+                return
+            theirs = self._writer.files_at(pr.head_commit, self._folder, FILES)
+            ours = self._writer.files_at(known, self._folder, FILES)
+            touched = [n for n in FILES if theirs.get(n) != ours.get(n)]
+            before = self._writer.files_at(at_base, self._folder, FILES) if touched else {}
+        except GitHubError as exc:
+            log.warning("knowledge draft PR #%s not read: %s", number, exc)
+            return
+        with self._sessions() as session:
+            row = _row(session)
+            if row is None or row.head_commit != known:
+                return
+            files, bases = dict(row.files), dict(row.bases)
+            for name in touched:
+                files[name] = _text(theirs.get(name))
+                bases.setdefault(name, file_version(before.get(name)))
+            files, bases, conflicts = _settle(files, bases, live)
+            try:
+                version, problems = self._holder.check_set(_overlay(live, files)).version, []
+            except KnowledgeError as exc:
+                version, problems = None, exc.errors
+            now = utcnow()
+            row.head_commit = pr.head_commit
+            if touched:
+                row.files, row.bases, row.conflicts = files, bases, conflicts
+                row.changed = [n for n in FILES if n in files and _bytes(files[n]) != live.get(n)]
+                row.version, row.problems = version, problems
+                row.state = "conflict" if conflicts else "open"
+                row.updated_at = now
+                session.flush()
+                _announce(session, row.changed, version, problems, row.state, now)
+            session.commit()
+        log.info("knowledge draft: PR #%s commits taken in (%s)", number, pr.head_commit[:7])
+
     def _published_merged(self, branch: str) -> bool:
         """Whether `branch`'s open PR has merged on GitHub (or can't be checked: unsafe)."""
         with self._sessions() as session:
@@ -860,6 +928,8 @@ class DraftStore:
 
         What conflicts is worked out here from the live files, never taken from the row: a
         sync may have made a new base live without its reconcile having run yet."""
+        from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
+
         if row is not None and self._published_merged(row.branch):
             # It merged after `_finish_merged` looked: refuse rather than add to what merged.
             return self._refused([PR_MERGED], code="pr_merged")
@@ -879,8 +949,15 @@ class DraftStore:
         except KnowledgeError as exc:
             return self._refused(exc.errors)
 
+        published = row is not None and self._is_published(row.branch)
         on_base = row is None or row.base_commit == base
-        if on_base:
+        if published:
+            # Others may push to a PR's branch: build on its head and move it by fast-forward
+            # only. A new base comes in by a merge on GitHub (`_reconcile`), never a rebuild.
+            parent = row.head_commit
+            commit_changes = changes
+            base = row.base_commit
+        elif on_base:
             parent = row.head_commit if row is not None else base
             commit_changes = changes
         elif not conflicts:
@@ -896,11 +973,18 @@ class DraftStore:
             head = self._writer.commit_files(
                 parent, self._folder, commit_changes, message, self._author
             )
-            # An existing draft keeps its own branch, even if KNOWLEDGE_DRAFT_BRANCH changed.
-            self._writer.set_branch(row.branch if row is not None else self.branch, head)
+            if published:
+                self._writer.advance_branch(row.branch, head)
+            else:
+                # An existing draft keeps its own branch, even if KNOWLEDGE_DRAFT_BRANCH changed.
+                self._writer.set_branch(row.branch if row is not None else self.branch, head)
         except GitHubUnreachable as exc:
             log.warning("knowledge draft: %s", exc)
             return self._refused([UNKNOWN_OUTCOME, str(exc)], code="github")
+        except GitHubRejected as exc:
+            # Someone pushed to the PR's branch meanwhile: nothing of theirs is overwritten.
+            log.warning("knowledge draft: the PR branch moved, not saved: %s", exc)
+            return self._refused([CHANGED_SINCE_OPENED], code="changed")
         except GitHubError as exc:
             log.warning("knowledge draft not saved: %s", exc)
             return self._refused([str(exc)], code="github")
@@ -937,15 +1021,23 @@ class DraftStore:
             if row is None or row.base_commit == base:
                 return
             pull = _open_pull(session, row.branch)
-            if pull is not None and pull.state == "open":
+            published = pull is not None and pull.state == "open"
+            if published:
                 # The base may have moved because this very PR merged: leave the draft to
                 # follow(), which clears it, rather than rebase what was just published.
                 try:
-                    if self._writer.get_pull(pull.number).state == "merged":
-                        return
+                    pr = self._writer.get_pull(pull.number)
                 except GitHubError as exc:
                     log.warning("knowledge draft not rebased: %s", exc)
                     return
+                if pr.state == "merged":
+                    return
+        if published:
+            self._take_reviews(live, pr)
+        with self._sessions() as session:
+            row = _row(session)
+            if row is None or row.base_commit == base:
+                return
             files = dict(row.files)
             bases = dict(row.bases)
             old_conflicts = list(row.conflicts)
@@ -961,7 +1053,22 @@ class DraftStore:
             version, problems = None, exc.errors
         changed = [n for n in FILES if n in files and _bytes(files[n]) != live.get(n)]
         head, new_base = row.head_commit, row.base_commit
-        if not conflicts:
+        if not conflicts and published:
+            # Others may have pushed to the PR's branch: bring the base in with a real merge
+            # on GitHub, which keeps every commit on it.
+            try:
+                merged = self._writer.merge_into(
+                    row.branch, base, f"Knowledge: bring {row.branch} up to date"
+                )
+                head = merged or self._writer.get_pull(pr.number).head_commit or head
+            except GitHubConflict as exc:
+                log.warning("knowledge draft PR conflicts with the new base: %s", exc)
+                return
+            except GitHubError as exc:
+                log.warning("knowledge draft not brought up to date: %s", exc)
+                return
+            new_base = base
+        elif not conflicts:
             try:
                 head = self._writer.commit_files(
                     base,
