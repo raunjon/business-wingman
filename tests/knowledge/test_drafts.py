@@ -181,3 +181,85 @@ def test_a_sync_during_a_save_rebases_after_the_save_is_recorded(holder, git, se
     assert git.parents[head] == "c2"
     assert git.commits[head]["faqs.yaml"] == faqs
     assert git.commits[head]["policies.md"] == policies
+
+
+# -- review findings (PR #110) -------------------------------------------------------------------
+
+
+def faqs_v(content: bytes) -> str:
+    return file_version(content)
+
+
+def test_a_save_after_the_base_moved_but_before_reconcile_still_finds_the_conflict(
+    holder, git, sessions
+):
+    """A save that gets the draft lock between a sync going live and its reconcile must not
+    rebuild a file changed on both sides onto the new base as if nothing conflicted."""
+    original = example_files()["faqs.yaml"]
+    mine = original.replace(b"limited street parking", b"Paid parking", 1)
+    assert holder.edit("faqs.yaml", mine, faqs_v(original)).ok
+    theirs = original.replace(b"limited street parking", b"valet", 1)
+    git.push("c2", {**example_files(), "faqs.yaml": theirs})
+    store = holder.drafts
+    holder._drafts = None  # the sync goes live without reconciling, as if it hadn't got there
+    holder.sync()
+    holder._drafts = store
+
+    policies = example_files()["policies.md"] + b"\n"
+    assert holder.edit("policies.md", policies, faqs_v(example_files()["policies.md"])).ok
+
+    stored = row(sessions)
+    assert stored.state == "conflict" and stored.conflicts == ["faqs.yaml"]
+    assert git.commits[git.refs[BRANCH]]["faqs.yaml"] == mine  # nothing rebuilt over theirs
+    holder.drafts.reconcile()
+    assert row(sessions).conflicts == ["faqs.yaml"]
+
+
+def test_a_file_saved_back_to_live_leaves_the_draft(holder, git, sessions):
+    original = example_files()["faqs.yaml"]
+    mine = original + b"\n"
+    holder.edit("faqs.yaml", mine, faqs_v(original))
+    policies = example_files()["policies.md"] + b"\n"
+    holder.edit("policies.md", policies, faqs_v(example_files()["policies.md"]))
+
+    assert holder.edit("faqs.yaml", original, faqs_v(mine)).ok
+
+    stored = row(sessions)
+    assert "faqs.yaml" not in stored.files and "faqs.yaml" not in stored.bases
+    assert stored.changed == ["policies.md"]
+    # A later live change to faqs.yaml is no conflict and shows in the editor.
+    theirs = original + b"\n\n"
+    git.push("c2", {**example_files(), "faqs.yaml": theirs})
+    holder.sync()
+    assert row(sessions).state == "open"
+    assert holder.read_for_edit("faqs.yaml")[0] == theirs
+
+
+def test_saving_every_file_back_to_live_removes_the_draft(holder, git, sessions):
+    original = example_files()["faqs.yaml"]
+    holder.edit("faqs.yaml", original + b"\n", faqs_v(original))
+
+    assert holder.edit("faqs.yaml", original, faqs_v(original + b"\n")).ok
+
+    assert row(sessions) is None and BRANCH not in git.refs
+
+
+def test_a_matched_file_is_dropped_even_while_another_stays_conflicted(holder, git, sessions):
+    faqs = example_files()["faqs.yaml"]
+    policies = example_files()["policies.md"]
+    my_faqs = faqs.replace(b"limited street parking", b"Paid parking", 1)
+    my_policies = policies + b"\n"
+    holder.edit("faqs.yaml", my_faqs, faqs_v(faqs))
+    holder.edit("policies.md", my_policies, faqs_v(policies))
+    their_faqs = faqs.replace(b"limited street parking", b"valet", 1)
+    git.push("c2", {**example_files(), "faqs.yaml": their_faqs})
+    holder.sync()
+    assert row(sessions).conflicts == ["faqs.yaml"]
+
+    # The base now says what the draft's policies.md does; faqs.yaml stays conflicted.
+    git.push("c3", {**example_files(), "faqs.yaml": their_faqs, "policies.md": my_policies})
+    holder.sync()
+
+    stored = row(sessions)
+    assert stored.conflicts == ["faqs.yaml"]
+    assert "policies.md" not in stored.files and stored.changed == ["faqs.yaml"]
