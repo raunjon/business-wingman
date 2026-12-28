@@ -150,6 +150,23 @@ def apply(
         try:
             _on_file(session, holder, update, row, now)
         except TemplatesFileNotSaved as exc:
+            if holder.repo is not None:
+                # Repo mode (BW-116): the file change is a pull request, which GitHub trouble
+                # or a conflict can hold up for long. Keep Meta's decision on the draft and
+                # answer Meta; the draft says what to do (a refresh brings the status in).
+                log.warning("Meta's update not in a knowledge PR: %s", exc)
+                if row is not None:
+                    with draft_store._CHANGING:
+                        session.refresh(row)
+                        row.error = (
+                            "Meta's decision is recorded, but no pull request has it yet ("
+                            + str(exc)[:80]
+                            + "). Refresh the templates to bring it in."
+                        )[:200]
+                        draft_store._changed(row, now)
+                        session.commit()
+                    _announce(session, row, now)
+                return decision
             if row is not None:
                 # Undo the draft's change so Meta's redelivery is seen as new: the file is
                 # written and the owner told then.
@@ -337,8 +354,13 @@ def _on_file(
     if update.status == "approved" and row.added_version is None:
         with draft_store._CHANGING:
             session.refresh(row)
-            # Written now, or already there as approved: this submission is published.
-            row.added_version = result.version if result is not None else holder.current.version
+            # Written now, or already there as approved: this submission is published. In repo
+            # mode only once it is live: a pull request with it isn't (BW-116); a later
+            # update or Check with WhatsApp finds it live after the merge and records it then.
+            if result is not None and result.pull is None:
+                row.added_version = result.version
+            elif result is None and _live_has(holder, update, row):
+                row.added_version = holder.current.version
             row.error = None
             draft_store._changed(row, now)
             session.commit()
@@ -348,6 +370,17 @@ def _on_file(
             row.error = None
             draft_store._changed(row, now)
             session.commit()
+
+
+def _live_has(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDraft) -> bool:
+    """Whether the live templates.yaml lists this submission as approved."""
+    name = update.name or (row.draft or {}).get("name")
+    language = update.language or (row.draft or {}).get("language")
+    content = holder.read_file(TEMPLATES_FILE)[0]
+    return any(
+        t.name == name and t.language == language and t.status == "approved"
+        for t in load_templates(content or b"")
+    )
 
 
 def _write_file(holder: KnowledgeHolder, update: TemplateUpdate, row: TemplateDraft | None):

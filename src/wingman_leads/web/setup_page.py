@@ -231,6 +231,8 @@ def _decide(request: Request, pid: int, action, change: str | None, every: str |
         return RedirectResponse("/setup", status_code=303)
     if outcome.code == "github":
         return _render(request, pid, failed=outcome, status_code=502)
+    if outcome.code in ("pending", "conflict"):
+        return _render(request, pid, failed=outcome, status_code=409)
     status = 409 if set(outcome.errors) & _CONFLICTS else 422
     return _render(request, pid, failed=outcome, status_code=status)
 
