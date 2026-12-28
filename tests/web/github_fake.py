@@ -134,7 +134,19 @@ class GitHub:
             return self._write(request, path)
         return self._read(path)
 
+    def _ancestors(self, sha: str | None) -> list[str]:
+        out = []
+        while sha is not None:
+            out.append(sha)
+            sha = self.parents.get(sha)
+        return out
+
     def _read(self, path: str) -> httpx.Response:
+        if path.startswith("/compare/"):
+            base, head = path.removeprefix("/compare/").split("...")
+            of_head = set(self._ancestors(head))
+            shared = next((c for c in self._ancestors(base) if c in of_head), None)
+            return httpx.Response(200, json={"merge_base_commit": {"sha": shared}})
         if path.startswith("/git/ref/heads/"):
             sha = self.refs.get(path.removeprefix("/git/ref/heads/"))
             if sha is None:
