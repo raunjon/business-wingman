@@ -106,10 +106,24 @@ class Offering(_Model):
     details: str = ""
 
 
+# WhatsApp's limits on reply buttons in a normal (session) message: knowledge/check.py holds an
+# FAQ to them, and the Cloud API channel refuses a send that breaks them.
+MAX_BUTTONS = 3
+MAX_BUTTON_TITLE = 20
+
+
 class Faq(_Model):
     id: str
     question: str
     answer: str
+    # Tap buttons sent with a reply that cites this FAQ (BW-94), e.g. call slots. A tapped button
+    # comes back as the lead's text message. Titles are stripped of surrounding spaces.
+    buttons: list[str] = []
+
+    @field_validator("buttons")
+    @classmethod
+    def _strip_buttons(cls, value: list[str]) -> list[str]:
+        return [title.strip() for title in value]
 
 
 class Section(_Model):

@@ -27,7 +27,7 @@ def test_loads_eventco():
     assert isinstance(current, Offering)
     assert current.price == Decimal("1500")
     assert current.starts_at is not None and current.starts_at.tzinfo is not None
-    assert len(k.faqs) == 8
+    assert len(k.faqs) == 9
     assert k.category("safety").sensitive is True
     assert k.category("price").sensitive is False
     assert k.category("nope") is None

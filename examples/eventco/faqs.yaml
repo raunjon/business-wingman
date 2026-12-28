@@ -47,3 +47,9 @@
     There is limited street parking nearby. Most guests take a cab or an
     auto-rickshaw.
 
+- id: call-time
+  question: When will you call me?
+  answer: >-
+    Our team calls between 11 AM and 9 PM, at the time that suits you. Tap the
+    slot you prefer and we'll call you then.
+  buttons: ["11 AM – 3 PM", "3 – 6 PM", "6 – 9 PM"]

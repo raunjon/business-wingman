@@ -124,19 +124,22 @@ def test_add_remove_and_reorder_change_the_form_and_save_in_that_order(world, fo
     fields = _form(world.client.get("/knowledge/form?file=faqs.yaml").text)
     page = _post(world, "faqs.yaml", fields, action="add")
     assert page.status_code == 200
-    assert 'value="faq-9"' in page.text  # a suggested, editable id
+    assert 'value="faq-10"' in page.text  # a suggested, editable id
 
     fields = _form(page.text)
-    fields = _set(fields, "f-8-id", "refunds")
-    fields = _set(fields, "f-8-question", "Can I get a refund?")
-    fields = _set(fields, "f-8-answer", "Up to 48 hours before the event.")
+    fields = _set(fields, "f-9-id", "refunds")
+    fields = _set(fields, "f-9-question", "Can I get a refund?")
+    fields = _set(fields, "f-9-answer", "Up to 48 hours before the event.")
     fields = _form(_post(world, "faqs.yaml", fields, action="remove-0").text)
-    fields = _form(_post(world, "faqs.yaml", fields, action="up-7").text)
+    fields = _form(_post(world, "faqs.yaml", fields, action="up-8").text)
 
     assert _post(world, "faqs.yaml", fields).status_code == 303
-    ids = [f.id for f in world.holder.current.faqs]
+    faqs = world.holder.current.faqs
+    ids = [f.id for f in faqs]
     assert ids[0] == "coming-alone" and "what-happens" not in ids
-    assert ids[-2:] == ["refunds", "parking"]
+    assert ids[-2:] == ["refunds", "call-time"]
+    # The form doesn't show reply buttons (BW-94), and a save keeps them.
+    assert faqs[-1].buttons == ["11 AM – 3 PM", "3 – 6 PM", "6 – 9 PM"]
 
 
 def test_add_does_not_save(world, folder):
@@ -300,8 +303,8 @@ def test_the_offerings_url_field_allows_http_for_localhost_like_the_model(world)
 def test_an_answer_yaml_would_read_as_another_type_is_saved_as_text(world, folder, answer):
     fields = _form(world.client.get("/knowledge/form?file=faqs.yaml").text)
     fields = _form(_post(world, "faqs.yaml", fields, action="add").text)
-    fields = _set(fields, "f-8-question", "Is it on?")
-    fields = _set(fields, "f-8-answer", answer)
+    fields = _set(fields, "f-9-question", "Is it on?")
+    fields = _set(fields, "f-9-answer", answer)
 
     assert _post(world, "faqs.yaml", fields).status_code == 303
     assert world.holder.current.faqs[-1].answer == answer

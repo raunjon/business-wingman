@@ -9,6 +9,8 @@ from collections.abc import Sequence
 
 from wingman_leads.knowledge.models import (
     BUILTIN_EVENTS,
+    MAX_BUTTON_TITLE,
+    MAX_BUTTONS,
     PLACEHOLDER,
     REQUIRED_FACTS,
     Knowledge,
@@ -60,7 +62,36 @@ def check_knowledge(k: Knowledge) -> list[str]:
                 f"{k.offerings_source}: '{offering.id}' payment_link must start with https:// "
                 f"(got '{offering.payment_link}')"
             )
+    problems += check_faq_buttons(k)
     return problems + check_templates(k.templates) + check_path(k) + check_rules(k)
+
+
+def check_faq_buttons(k: Knowledge) -> list[str]:
+    """An FAQ's tap buttons (BW-94) within WhatsApp's limits: at most three, each at most 20
+    characters, none blank, no two alike (ignoring case)."""
+    problems: list[str] = []
+    for faq in k.faqs:
+        where = f"faqs.yaml: '{faq.id}'"
+        if len(faq.buttons) > MAX_BUTTONS:
+            problems.append(
+                f"{where} has {len(faq.buttons)} buttons; WhatsApp allows at most {MAX_BUTTONS}"
+            )
+        seen: dict[str, str] = {}
+        for title in faq.buttons:
+            if not title:
+                problems.append(f"{where} has a blank button title")
+                continue
+            if len(title) > MAX_BUTTON_TITLE:
+                problems.append(
+                    f"{where} button '{title}' has {len(title)} characters; WhatsApp allows at "
+                    f"most {MAX_BUTTON_TITLE}"
+                )
+            key = title.casefold()
+            if key in seen:
+                problems.append(f"{where} has the button '{seen[key]}' more than once")
+            else:
+                seen[key] = title
+    return problems
 
 
 def check_rules(k: Knowledge) -> list[str]:

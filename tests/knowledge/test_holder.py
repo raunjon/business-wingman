@@ -26,7 +26,7 @@ def _edit_faq_answer(folder: Path) -> None:
 def test_loads_on_start(folder: Path):
     holder = KnowledgeHolder(folder)
 
-    assert len(holder.current.faqs) == 8
+    assert len(holder.current.faqs) == 9
 
 
 def test_refuses_to_start_with_bad_knowledge(folder: Path):
