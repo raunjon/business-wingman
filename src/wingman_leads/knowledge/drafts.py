@@ -111,13 +111,17 @@ class DraftStore:
             _, live = self._holder.live_snapshot()
             return _view(row, live)
 
-    def offerings_url(self) -> str | None:
-        """Where the draft set (the live files with the draft's changes) takes its offerings."""
+    def draft_set(self) -> dict[str, bytes]:
+        """The live files with the draft's changes on top (the live files with no draft)."""
         with self._sessions() as session:
             row = _row(session)
             files = dict(row.files) if row is not None else {}
         _, live = self._holder.live_snapshot()
-        return self._holder.offerings_url_of(_overlay(live, files))
+        return _overlay(live, files)
+
+    def offerings_url(self) -> str | None:
+        """Where the draft set takes its offerings from."""
+        return self._holder.offerings_url_of(self.draft_set())
 
     def read_file(self, name: str) -> tuple[bytes | None, str, bool]:
         """`name` as the editor should open it: the draft's text when the draft changes it, the
@@ -242,7 +246,8 @@ class DraftStore:
             head = self._writer.commit_files(
                 parent, self._folder, commit_changes, message, self._author
             )
-            self._writer.set_branch(self.branch, head)
+            # An existing draft keeps its own branch, even if KNOWLEDGE_DRAFT_BRANCH changed.
+            self._writer.set_branch(row.branch if row is not None else self.branch, head)
         except GitHubUnreachable as exc:
             log.warning("knowledge draft: %s", exc)
             return self._refused([UNKNOWN_OUTCOME, str(exc)], code="github")
@@ -305,7 +310,7 @@ class DraftStore:
                     "Knowledge: draft rebased in Wingman onto the new base",
                     self._author,
                 )
-                self._writer.set_branch(self.branch, head)
+                self._writer.set_branch(row.branch, head)
             except GitHubError as exc:
                 log.warning("knowledge draft not rebased: %s", exc)
                 return

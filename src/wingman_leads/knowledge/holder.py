@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from wingman_leads.knowledge.check import check_knowledge
 from wingman_leads.knowledge.github import GitHubError
@@ -54,6 +55,7 @@ from wingman_leads.knowledge.loader import (
     file_version,
     offerings_url,
     read_folder,
+    settings_of,
 )
 from wingman_leads.knowledge.models import Knowledge, KnowledgeError
 from wingman_leads.knowledge.offerings_api import OfferingsApi, OfferingsFetchError
@@ -257,6 +259,16 @@ class KnowledgeHolder:
         if self._repo is not None and self._drafts is not None:
             return self._drafts.offerings_url()
         return self.offerings_url
+
+    @property
+    def edit_zone(self) -> ZoneInfo:
+        """The timezone the files being edited use: the draft's settings in repo mode (a draft
+        may change it), the live one otherwise or when the draft's settings don't parse."""
+        if self._repo is not None and self._drafts is not None:
+            settings = settings_of(self._drafts.draft_set())
+            if settings is not None:
+                return settings.zone
+        return self._current.settings.zone
 
     def offerings_url_of(self, raw: Mapping[str, bytes]) -> str | None:
         """Where a set of knowledge files takes its offerings from (None: offerings.yaml)."""

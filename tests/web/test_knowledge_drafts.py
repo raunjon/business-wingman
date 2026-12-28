@@ -384,3 +384,37 @@ def test_the_token_never_reaches_the_draft_pages_or_events(world, caplog):
 def _versions(world) -> list[int]:
     with world.factory() as s:
         return list(s.scalars(select(KnowledgeVersion.id).order_by(KnowledgeVersion.id)))
+
+
+def test_the_offerings_form_shows_and_writes_dates_in_the_drafts_timezone(world, github):
+    """A draft that moves settings.yaml to another timezone: the form shows an offset-bearing
+    date in that zone, and a save writes it so the instant doesn't move."""
+    settings = (EVENTCO / "settings.yaml").read_bytes()
+    assert put(world, "settings.yaml", edited(settings, b"Asia/Kolkata", b"UTC")).status_code == 200
+    offerings = (EVENTCO / "offerings.yaml").read_bytes()
+    assert (
+        put(
+            world,
+            "offerings.yaml",
+            edited(offerings, b"starts_at: 2026-12-19T19:00", b"starts_at: 2026-12-19T19:00+05:30"),
+        ).status_code
+        == 200
+    )
+
+    page = world.client.get("/knowledge/form?file=offerings.yaml").text
+
+    assert "2026-12-19T13:30" in page and "2026-12-19T19:00" not in page
+
+
+def test_an_existing_draft_keeps_its_branch_when_the_setting_changes(world, github):
+    put(world, "faqs.yaml", edited((EVENTCO / "faqs.yaml").read_bytes(), *PARKING))
+    world.holder.drafts.branch = "renamed/draft"  # KNOWLEDGE_DRAFT_BRANCH changed and restarted
+
+    policies = (EVENTCO / "policies.md").read_bytes() + b"\n"
+    assert put(world, "policies.md", policies).status_code == 200
+
+    assert "renamed/draft" not in github.refs
+    assert github.branch_files(DRAFT)["policies.md"] == policies
+    assert draft_row(world).branch == DRAFT
+    assert world.client.delete("/api/knowledge/draft", headers=AUTH).status_code == 204
+    assert DRAFT not in github.refs
