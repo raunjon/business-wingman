@@ -512,3 +512,23 @@ def test_a_draft_whose_pr_closed_can_be_edited_again_at_once(world, github):
 
     assert b"Paid valet parking" in github.branch_files(DRAFT)["faqs.yaml"]
     assert [p.state for p in pulls(world)] == ["closed"]
+
+
+def test_a_reviewer_rewriting_the_pr_branch_leaves_no_draft_after_the_merge(world, github):
+    """Codex on #106: a reviewer amends the PR's commit (new history from the old base) and
+    fixes the draft's text; once merged, the draft is cleared, not rebuilt from the text the
+    reviewer corrected."""
+    save(world)
+    publish(world)
+    files = dict(github.branch_files(DRAFT))
+    files["faqs.yaml"] = files["faqs.yaml"].replace(NEW.encode(), b"Free parking", 1)
+    github.parents["f" * 40] = "a" * 40  # amended: built on the base, not on Wingman's commit
+    github.commits["f" * 40] = files
+    github.refs[DRAFT] = "f" * 40
+    github.merge(101)
+
+    follow(world)
+
+    assert draft(world) is None
+    live = world.client.get("/api/knowledge/files/faqs.yaml", headers=AUTH).json()["text"]
+    assert "Free parking" in live
