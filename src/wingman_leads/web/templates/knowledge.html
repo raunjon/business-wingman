@@ -21,6 +21,23 @@
     <dt>Last synced</dt><dd>{{ repo.synced_at.strftime("%d %b %H:%M:%S UTC") if repo.synced_at else "not yet" }}</dd>
     <dt>Last checked</dt><dd>{{ repo.checked_at.strftime("%d %b %H:%M:%S UTC") if repo.checked_at else "not yet" }}</dd>
   </dl>
+  {% if webhook %}
+  <h3>GitHub's webhook</h3>
+  {% if webhook.configured %}
+  <p class="muted small">
+    So a merge goes live within seconds, add a webhook in the repo's settings: payload URL
+    <code>{{ webhook.url }}</code>, content type <code>application/json</code>, the secret from
+    <code>KNOWLEDGE_WEBHOOK_SECRET</code>, and the events {{ webhook.events | join(" and ") }}.
+    Without it, the branch is still checked every few minutes.
+  </p>
+  <p id="webhook-delivery">{% if webhook.delivery %}Last signed delivery: <code>{{ webhook.delivery.event }}</code> at {{ webhook.delivery.at.strftime("%d %b %H:%M:%S UTC") }}.{% else %}No signed delivery has arrived since Wingman started.{% endif %}</p>
+  {% else %}
+  <p class="muted small">
+    Set <code>KNOWLEDGE_WEBHOOK_SECRET</code> to let GitHub tell Wingman about a merge at once;
+    until then the branch is checked every few minutes.
+  </p>
+  {% endif %}
+  {% endif %}
   {% if repo.problems %}
   <div class="error" role="status">
     <p>The last sync didn't go live; version <code>{{ k.version }}</code> stays.</p>

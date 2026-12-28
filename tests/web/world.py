@@ -143,6 +143,7 @@ class World:
         events: bool = False,
         templates_source=None,
         claude=None,
+        settings: dict | None = None,
     ):
         engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
         Base.metadata.create_all(engine)
@@ -172,6 +173,7 @@ class World:
             wingman_api_key=api_key,
             **(EVENTS_SETTINGS if events else {}),
             **(WHATSAPP_SETTINGS if whatsapp else {}),
+            **(settings or {}),
         )
         deps = AppDeps(
             settings=settings,

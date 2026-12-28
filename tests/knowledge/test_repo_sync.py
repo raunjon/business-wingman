@@ -415,3 +415,22 @@ def test_a_new_commit_with_the_same_files_but_new_offerings_is_announced(folder,
         ("knowledge.changed", {"version": result.version, "files": [], "how": "sync"}),
         ("knowledge.synced", {"version": result.version, "commit": "c2"}),
     ]
+
+
+def test_a_woken_thread_syncs_soon_and_stops_promptly(folder):
+    """BW-112: `wake()` syncs without waiting for the poll; `stop()` doesn't wait out a settle."""
+    repo = FakeRepo(example_files())
+    holder = holder_for(folder, repo)
+    repo.push("c2", edited(example_files(), "faqs.yaml", b"limited street parking", b"Paid"))
+    thread = SyncThread(holder, interval=3600, settle=0.05)
+    thread.start()
+    try:
+        thread.wake()
+        deadline = time.monotonic() + 5
+        while holder.live_commit != "c2" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert holder.live_commit == "c2"
+    finally:
+        started = time.monotonic()
+        thread.stop()
+    assert not thread.is_alive() and time.monotonic() - started < 2
