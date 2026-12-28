@@ -19,6 +19,7 @@ from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
 from wingman_leads.core import api_keys, settings_changes, template_sends
 from wingman_leads.core.automation import category_stats
 from wingman_leads.core.drafting import current_choice
+from wingman_leads.core.integration import Integration
 from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
 from wingman_leads.db.models import DeliveryReport, Event, Message
 from wingman_leads.knowledge.holder import ReloadResult
@@ -264,7 +265,8 @@ def _render(
         choice = current_choice(session, deps.settings)
         reply_wait = current_wait(session, knowledge.settings.debounce_seconds)
         whatsapp = whatsapp_status(session, deps.settings)
-        events = events_status(session, deps.settings)
+        integration = request.app.state.integration
+        events = events_status(session, integration)
         today = deps.clock().date()
         keys = api_keys.all_keys(session)
         usage = api_keys.usage(session, today - timedelta(days=api_keys.USAGE_DAYS - 1), today)
@@ -291,6 +293,9 @@ def _render(
             "refresh_seconds": deps.settings.offerings_refresh_seconds,
             "whatsapp": whatsapp,
             "events": events,
+            # Where replies to relay leads go (BW-129): a `Target` (never shown its secret), or
+            # None.
+            "relay": integration.relay(),
             # A `NumberCheck` when Meta answered, the sentence saying why when it didn't.
             "whatsapp_number": whatsapp_check if isinstance(whatsapp_check, NumberCheck) else None,
             "whatsapp_check_error": whatsapp_check if isinstance(whatsapp_check, str) else None,
@@ -307,6 +312,8 @@ def _render(
 @dataclass(frozen=True)
 class EventsStatus:
     url: str
+    # "api": your system set it (BW-129); "env": from .env.
+    source: str
     last_delivered_at: datetime | None
     # Not delivered yet (due, or waiting to be tried again).
     waiting: int
@@ -315,12 +322,15 @@ class EventsStatus:
     dead: list[Event]
 
 
-def events_status(session: Session, settings: Settings) -> EventsStatus | None:
-    """How events reach the business's system, or None when EVENTS_URL isn't set."""
-    if not settings.events_configured:
+def events_status(session: Session, integration: Integration) -> EventsStatus | None:
+    """How events reach the business's system, or None with no events URL (set over the API
+    or in .env)."""
+    target = integration.events()
+    if target is None:
         return None
     return EventsStatus(
-        url=settings.events_url,
+        url=target.url,
+        source=target.source,
         last_delivered_at=session.scalar(select(func.max(Event.delivered_at))),
         waiting=session.scalar(
             select(func.count()).select_from(Event).where(Event.status == "pending")

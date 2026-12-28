@@ -16,6 +16,7 @@ from wingman_leads.channels.base import ChannelError
 from wingman_leads.channels.relay import RelayChannel
 from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
+from wingman_leads.core.integration import Integration
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import process_due
 from wingman_leads.db.base import Base, make_engine, make_session_factory
@@ -143,31 +144,12 @@ class World:
         whatsapp: bool = False,
         api_key: str | None = None,
         relay: RelayChannel | None = None,
+        relay_client=None,
         events: bool = False,
         templates_source=None,
         claude=None,
         settings: dict | None = None,
     ):
-        engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
-        Base.metadata.create_all(engine)
-        self.engine = engine
-        # With `events`, every change also writes its events (EVENTS_URL is set).
-        self.factory = make_session_factory(engine, events=events)
-        self.channel = WhatsAppRecordingChannel() if whatsapp else RecordingChannel()
-        # What the app (not the worker) tells the owner, e.g. a reply that wasn't delivered.
-        self.notifier = RecordingNotifier()
-        channels = {"simulator": self.channel}
-        if whatsapp:
-            # Replies to WhatsApp leads are recorded on the same channel.
-            channels["whatsapp_cloud"] = self.channel
-        # Leads a business's own system passes in through the API. Unconfigured by default:
-        # replies to them are refused with a sentence.
-        channels["relay"] = relay if relay is not None else RelayChannel(None, None)
-        self.core = MessagingCore(channels, lambda: DEBOUNCE)
-        self.holder = holder if holder is not None else KnowledgeHolder(EVENTCO)
-        self.clock = Clock(START)
-        # The app's drafter: tests queue results on it with `queue_drafts`.
-        self.drafter = FakeDrafter([])
         settings = Settings(
             dashboard_password=PASSWORD,
             session_secret="test",
@@ -178,6 +160,32 @@ class World:
             **(WHATSAPP_SETTINGS if whatsapp else {}),
             **(settings or {}),
         )
+        engine = make_engine(f"sqlite:///{tmp_path / 'wingman.db'}")
+        Base.metadata.create_all(engine)
+        self.engine = engine
+        # Where relay replies and events go (BW-129): `.env`'s values (with `events`, EVENTS_URL
+        # is set), or what a test sets over the API. Every change writes its events while there
+        # is an events URL.
+        self.integration = Integration(settings)
+        self.factory = make_session_factory(engine, events=self.integration.events_enabled)
+        self.integration.load(self.factory)
+        self.channel = WhatsAppRecordingChannel() if whatsapp else RecordingChannel()
+        # What the app (not the worker) tells the owner, e.g. a reply that wasn't delivered.
+        self.notifier = RecordingNotifier()
+        channels = {"simulator": self.channel}
+        if whatsapp:
+            # Replies to WhatsApp leads are recorded on the same channel.
+            channels["whatsapp_cloud"] = self.channel
+        # Leads a business's own system passes in through the API. With `relay_client`, replies
+        # go where the integration says now; unconfigured by default, they are refused.
+        if relay is None:
+            relay = RelayChannel(client=relay_client, target=self.integration.relay)
+        channels["relay"] = relay
+        self.core = MessagingCore(channels, lambda: DEBOUNCE)
+        self.holder = holder if holder is not None else KnowledgeHolder(EVENTCO)
+        self.clock = Clock(START)
+        # The app's drafter: tests queue results on it with `queue_drafts`.
+        self.drafter = FakeDrafter([])
         deps = AppDeps(
             settings=settings,
             holder=self.holder,
@@ -188,6 +196,7 @@ class World:
             clock=self.clock,
             templates_source=templates_source,
             claude=claude,
+            integration=self.integration,
         )
         self.client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
 

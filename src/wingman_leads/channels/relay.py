@@ -16,7 +16,9 @@ A 2xx answer with `{"message_id": "<the system's id, e.g. Meta's wamid>"}` means
 system reports delivery later on `POST /api/messages/{id}/status`. Every other answer becomes a
 `ChannelError`. Nothing is retried here: after a timeout the system may have sent the reply.
 
-Without RELAY_SEND_URL every reply to such a lead is refused with a sentence (`no_relay`).
+Without a relay URL every reply to such a lead is refused with a sentence (`no_relay`). The URL
+and secret come from `target` on each send when it is given (`core/integration.py`: what your
+system set over the API, else `.env`), so a change applies to the next reply with no restart.
 """
 
 import hashlib
@@ -25,6 +27,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Sequence
+from typing import Protocol
 
 import httpx
 
@@ -47,6 +50,11 @@ _NOT_SENT = (
 )
 
 
+class _Target(Protocol):
+    url: str
+    secret: str
+
+
 class RelayChannel:
     name = "relay"
     # The system reports delivered, read and failed later.
@@ -55,21 +63,31 @@ class RelayChannel:
 
     def __init__(
         self,
-        send_url: str | None,
-        secret: str | None,
+        send_url: str | None = None,
+        secret: str | None = None,
         *,
         client: httpx.Client | None = None,
         clock: Callable[[], float] = time.time,
+        target: Callable[[], _Target | None] | None = None,
     ):
         self._url = send_url
         self._secret = secret.encode() if secret else b""
         self._client = client
         self._clock = clock
+        self._target = target
+
+    def _current(self) -> tuple[str | None, bytes]:
+        """The URL and secret for this send: `target`'s now, else the fixed ones."""
+        if self._target is None:
+            return self._url, self._secret
+        target = self._target()
+        return (None, b"") if target is None else (target.url, target.secret.encode())
 
     def send_text(
         self, to: str, text: str, *, context: SendContext, buttons: Sequence[str] = ()
     ) -> str:
-        if not self._url or self._client is None:
+        url, secret = self._current()
+        if not url or self._client is None:
             raise ChannelError("no_relay")
         payload: dict = {
             "lead": {"external_id": to, "wingman_id": context.lead_id},
@@ -90,10 +108,10 @@ class RelayChannel:
             "Content-Type": "application/json",
             "Idempotency-Key": context.idempotency_key,
             "X-Wingman-Timestamp": timestamp,
-            "X-Wingman-Signature-256": "sha256=" + sign(self._secret, timestamp, body),
+            "X-Wingman-Signature-256": "sha256=" + sign(secret, timestamp, body),
         }
         try:
-            response = self._client.post(self._url, content=body, headers=headers, timeout=TIMEOUT)
+            response = self._client.post(url, content=body, headers=headers, timeout=TIMEOUT)
         except _NOT_SENT as error:
             raise _failed("relay_unreachable", type(error).__name__) from None
         except (httpx.ReadTimeout, httpx.WriteTimeout) as error:

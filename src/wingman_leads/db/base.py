@@ -1,5 +1,6 @@
 """Engine, sessions and the declarative base shared by every model."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -83,9 +84,12 @@ def make_engine(url: str) -> Engine:
     return engine
 
 
-def make_session_factory(engine: Engine, *, events: bool = False) -> sessionmaker[Session]:
+def make_session_factory(
+    engine: Engine, *, events: bool | Callable[[], bool] = False
+) -> sessionmaker[Session]:
     """Sessions for `engine`. With `events`, every commit also writes its events for the
-    business's own system (`core.events`)."""
+    business's own system (`core.events`); given a callable, whenever it answers True at commit
+    (`Integration.events_enabled`, so events set over the API start at once)."""
     factory = sessionmaker(engine, expire_on_commit=False)
     # A new message, signal or lead event marks the lead for the path's stages (BW-78).
     from wingman_leads.core.stages import watch as watch_stages  # the models import this module
@@ -94,5 +98,5 @@ def make_session_factory(engine: Engine, *, events: bool = False) -> sessionmake
     if events:
         from wingman_leads.core.events import watch  # the models import this module
 
-        watch(factory)
+        watch(factory, None if events is True else events)
     return factory

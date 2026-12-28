@@ -304,6 +304,7 @@ Everything the dashboard can do, your system can do through the API, except sign
 | [Knowledge](#knowledge) | The knowledge files, their versions, reloading and the template list (`/api/knowledge`) |
 | [Setup](#setup) | The setup agent's runs and proposals, and template drafts for Meta (`/api/setup`) |
 | [Settings](#settings) | Automatic sending, drafting, the reply wait and the WhatsApp check (`/api/settings`) |
+| [Your system](#your-system-where-replies-and-events-go) | Where replies to your leads and events go, and the secrets that sign them (`/api/integration`) |
 | [Metrics](#metrics) | The Overview's numbers and the events still waiting or dead (`/api/metrics`, `/api/events`) |
 | [Events](#events-what-happens-in-wingman-posted-to-your-system) | What Wingman posts to your system when something happens |
 
@@ -318,6 +319,21 @@ On the Settings page, under *API keys*, give the key the name of the system that
 **Usage.** Every call made with a key is recorded against it: the method, the route's pattern (such as `/api/messages/{ref}/status`, never the raw path, so no phone number or id is kept), the status and how long it took, never anything from the body. The Settings page shows calls and errors per key per day for the last 30 days, and `GET /api/usage?from=2026-12-01&to=2026-12-23&key=3` gives the same (UTC days, both included; the last 30 days by default). Usage is kept for 90 days.
 
 **Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself.
+
+### Your system: where replies and events go
+
+Your system tells Wingman where to hand replies to the leads it passed in (the relay) and where to post [events](#events-what-happens-in-wingman-posted-to-your-system), with the secret that signs each, in one call. Nothing goes in Wingman's `.env` and nothing needs a restart: the next reply and the next event use the new values, and an event still waiting is signed with the secret current when it goes out.
+
+```bash
+curl -X PUT https://wingman.example.com/api/integration \
+  -H "Authorization: Bearer $WINGMAN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"relay": {"send_url": "https://your-system.example.com/wingman/send", "secret": "..."},
+       "events": {"url": "https://your-system.example.com/wingman/events", "secret": "..."}}'
+```
+
+Send both parts every time; each replaces the last, and `null` clears one. Each address must be `http://` or `https://` and each secret at least 32 characters (`openssl rand -hex 32`); anything else is `422` and changes nothing. Make the secrets in your system and keep them there: Wingman never shows one again. `GET /api/integration` says what applies now, without the secrets: `{"relay": {"send_url", "secret_set", "source"}, "events": {"url", "secret_set", "source"}, "updated_at"}`, where `source` is `api` (set here), `env` (from `.env`) or null (nothing set).
+
+What your system sets here wins over `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/`EVENTS_SECRET` in `.env`; with a part set to `null`, `.env`'s values apply again. Those stay for running Wingman without a system that sets them. The Settings page shows each address and where it came from.
 
 ### Messages
 
@@ -342,7 +358,7 @@ On the Settings page, under *API keys*, give the key the name of the system that
           "text": "Hi Asha! Tickets are ₹1500.", "template": "mixer_offer",
           "sent_at": "2026-12-21T10:02:00+05:30"}'
    ```
-3. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Set both, then restart:
+3. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Your system sets the address and its secret with [`PUT /api/integration`](#your-system-where-replies-and-events-go); without such a system, set both in `.env` and restart:
 
    ```
    RELAY_SEND_URL=https://your-system.example.com/wingman/send
@@ -519,7 +535,7 @@ The Overview's numbers and conversions, and the outgoing events still waiting or
 
 ### Events: what happens in Wingman, posted to your system
 
-Set `EVENTS_URL` and `EVENTS_SECRET` (both, or neither; the secret at least 32 characters) and Wingman posts each of these as it happens, whatever channel the lead is on:
+Once your system sets an events address and secret with [`PUT /api/integration`](#your-system-where-replies-and-events-go) (or `EVENTS_URL` and `EVENTS_SECRET` are set in `.env`: both, or neither; the secret at least 32 characters), Wingman posts each of these as it happens, whatever channel the lead is on:
 
 | Event | When | `data` |
 |---|---|---|
@@ -571,8 +587,8 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
 | `WINGMAN_API_KEY` | | An API key for your own system (at least 32 characters), kept as the key "from .env". Prefer keys made on the Settings page; see [Use Wingman from your own system](#use-wingman-from-your-own-system). |
-| `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. |
-| `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. |
+| `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. Your system's values set with `PUT /api/integration` win over these. |
+| `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. Your system's values set with `PUT /api/integration` win over these. |
 | `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
 | `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |

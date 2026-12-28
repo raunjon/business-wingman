@@ -1,5 +1,9 @@
 """Posting events from the outbox to EVENTS_URL, in order per lead.
 
+The URL and secret come from `target` when it is given (`core/integration.py`: what your system
+set over the API, else `.env`), read for each event, so an event waiting is signed with the
+secret current when it goes out. With none set, a pass sends nothing and the events wait.
+
 Each event is one JSON `POST` of its payload, signed like the relay
 (`X-Wingman-Timestamp`, `X-Wingman-Signature-256` over `<timestamp>.<body>` with EVENTS_SECRET),
 with `X-Wingman-Event` (its type) and `X-Wingman-Event-Id` (unique, for de-duplication: a
@@ -23,6 +27,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import Protocol
 
 import httpx
 from sqlalchemy import func, or_, select
@@ -47,19 +52,33 @@ def retry_delay(attempts: int) -> timedelta:
     return _DELAYS[attempts - 1] if attempts <= len(_DELAYS) else timedelta(hours=1)
 
 
+class _Target(Protocol):
+    url: str
+    secret: str
+
+
 class EventSender:
     def __init__(
         self,
-        url: str,
-        secret: str,
+        url: str | None = None,
+        secret: str | None = None,
         *,
         client: httpx.Client,
         clock: Callable[[], float] = time.time,
+        target: Callable[[], _Target | None] | None = None,
     ):
         self._url = url
-        self._secret = secret.encode()
+        self._secret = secret.encode() if secret else b""
         self._client = client
         self._clock = clock
+        self._target = target
+
+    def _current(self) -> tuple[str, bytes] | None:
+        """Where to post and the secret to sign with now; None with nowhere to post."""
+        if self._target is None:
+            return (self._url, self._secret) if self._url else None
+        target = self._target()
+        return None if target is None else (target.url, target.secret.encode())
 
     def deliver_due(self, factory: sessionmaker[Session], *, now: datetime) -> int:
         """Try what is due, one commit per event, at most `_BATCH` attempts. Returns how many
@@ -70,6 +89,8 @@ class EventSender:
         wait for a retry must not keep every other lead's events out of the batch. After a
         lead's event is delivered, its next event follows in the same pass if it is due."""
         delivered = attempts = 0
+        if self._current() is None:
+            return 0
         with factory() as session:
             for head in session.scalars(_due_heads(now)).all():
                 event: Event | None = head
@@ -114,6 +135,10 @@ class EventSender:
 
     def _post(self, event: Event) -> str | None:
         """None when delivered; otherwise why not (a status code or an error type)."""
+        current = self._current()
+        if current is None:
+            return "no events URL"
+        url, secret = current
         body = json.dumps(event.payload, ensure_ascii=False, separators=(",", ":")).encode()
         timestamp = str(int(self._clock()))
         headers = {
@@ -121,10 +146,10 @@ class EventSender:
             "X-Wingman-Event": event.type,
             "X-Wingman-Event-Id": event.event_id,
             "X-Wingman-Timestamp": timestamp,
-            "X-Wingman-Signature-256": "sha256=" + sign(self._secret, timestamp, body),
+            "X-Wingman-Signature-256": "sha256=" + sign(secret, timestamp, body),
         }
         try:
-            response = self._client.post(self._url, content=body, headers=headers, timeout=TIMEOUT)
+            response = self._client.post(url, content=body, headers=headers, timeout=TIMEOUT)
         except httpx.HTTPError as error:
             return type(error).__name__
         if response.is_success:
