@@ -391,3 +391,21 @@ def test_knowledge_repo_settings(monkeypatch):
 
     monkeypatch.setenv("KNOWLEDGE_REPO", "  ")
     assert get_settings().knowledge_repo is None
+
+
+def test_knowledge_webhook_secret(monkeypatch):
+    """BW-112: the webhook is served only with a repo and a long secret."""
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
+    monkeypatch.setenv("SESSION_SECRET", "s")
+    monkeypatch.setenv("KNOWLEDGE_WEBHOOK_SECRET", "x" * 32)
+    assert not get_settings().knowledge_webhook_configured  # no repo
+
+    monkeypatch.setenv("KNOWLEDGE_REPO", "acme/knowledge")
+    monkeypatch.setenv("KNOWLEDGE_GITHUB_TOKEN", "github_pat_secret")
+    assert get_settings().knowledge_webhook_configured
+
+    monkeypatch.setenv("KNOWLEDGE_WEBHOOK_SECRET", "short")
+    with pytest.raises(ValidationError, match="KNOWLEDGE_WEBHOOK_SECRET is shorter"):
+        get_settings()
+    monkeypatch.setenv("KNOWLEDGE_WEBHOOK_SECRET", " ")
+    assert not get_settings().knowledge_webhook_configured

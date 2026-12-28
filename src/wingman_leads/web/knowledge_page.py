@@ -40,6 +40,7 @@ from wingman_leads.knowledge.models import Knowledge, Offering, Stage
 from wingman_leads.knowledge.templates_refresh import RefreshOutcome, refresh_holder
 from wingman_leads.knowledge.versions import KEEP, SavedVersion, VersionLog, as_text
 from wingman_leads.setup_agent.submission import meta_reasons
+from wingman_leads.web import github_webhook
 from wingman_leads.web.auth import require_login
 
 router = APIRouter(dependencies=[Depends(require_login)])
@@ -233,8 +234,22 @@ def knowledge_page(request: Request) -> Response:
             "rules_file": RULES_FILE in live_files,
             "repo": request.app.state.deps.holder.repo_status,
             "commit_url": commit_url,
+            "webhook": _webhook(request),
         },
     )
+
+
+def _webhook(request: Request) -> dict | None:
+    """What setting up GitHub's webhook needs (BW-112); None outside repo mode."""
+    settings = request.app.state.deps.settings
+    if not settings.knowledge_repo_configured:
+        return None
+    return {
+        "configured": settings.knowledge_webhook_configured,
+        "url": settings.public_base_url.rstrip("/") + github_webhook.PATH,
+        "events": github_webhook.EVENTS,
+        "delivery": request.app.state.github_delivery,
+    }
 
 
 _EVENT_WORDS = {
