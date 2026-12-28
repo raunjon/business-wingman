@@ -170,6 +170,7 @@ def test_openapi_document(world):
         "/api/drafts/{draft_id}/send",
         "/api/drafts/{draft_id}/reply",
         "/api/drafts/{draft_id}/handled-outside",
+        "/api/drafts/{draft_id}/check",
         "/api/usage",
         "/api/knowledge",
         "/api/knowledge/files/{name}",
