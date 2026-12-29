@@ -6,7 +6,8 @@ Wingman is an open-source, self-hosted lead assistant for businesses that sell o
 
 [![Wingman in 22 seconds: a draft answers a lead from the knowledge, its date, price and link checked green before Send (click to play the video)](docs/images/launch-video.jpg)](docs/video/wingman-launch.mp4)
 
-*Wingman in 22 seconds ([play the video](docs/video/wingman-launch.mp4)). The leads are the fictional EventCo example.*
+https://github.com/user-attachments/assets/2a002e42-0238-4576-bee1-d2d28a36e711
+*Wingman in 22 seconds. The leads are the fictional EventCo example.*
 
 > Status: phases 1 to 6 of 8 are done: real WhatsApp, the setup agent, the conversion path, an API for everything the dashboard does, and knowledge kept in a GitHub repo, where every change is a pull request ([Knowledge in a GitHub repo](#knowledge-in-a-github-repo)). Next are evals, metrics and learning from what converted ([Coming next](#coming-next)). Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
 
