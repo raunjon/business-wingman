@@ -22,6 +22,14 @@ fi
 exit 0
 """
 
+# Where previews are served and routed: from the environment or the server's .env, never hard-coded.
+ROUTING = (
+    "PREVIEW_DOMAIN=example.test\n"
+    "PREVIEW_NETWORK=staging_default\n"
+    "PREVIEW_TRAEFIK_CONTAINER=staging-traefik-1\n"
+)
+ENV = "DRAFTER=fake\n" + ROUTING
+
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 
 
@@ -31,7 +39,7 @@ def server(tmp_path):
     folder = tmp_path / "wingman"
     folder.mkdir()
     shutil.copy(SCRIPT, folder / "preview.sh")
-    (folder / ".env").write_text("DRAFTER=fake\n")
+    (folder / ".env").write_text(ENV)
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / "Dockerfile").write_text("FROM scratch\n")
@@ -42,7 +50,7 @@ def server(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
 
-    def run(*args, volumes=(), env=None):
+    def run(*args, volumes=(), env=None, ok=True):
         for volume in volumes:
             (state / f"volume-{volume}").touch()
         result = subprocess.run(
@@ -56,7 +64,7 @@ def server(tmp_path):
                 **(env or {}),
             },
         )
-        assert result.returncode == 0, result.stdout + result.stderr
+        assert (result.returncode == 0) == ok, result.stdout + result.stderr
         return result.stdout + result.stderr
 
     run.folder = folder
@@ -90,7 +98,7 @@ def test_a_redeploy_keeps_the_previews_own_data(server):
 
 
 def test_can_be_turned_off_in_the_env_file(server):
-    (server.folder / ".env").write_text("DRAFTER=fake\nPREVIEW_COPY_STAGING_DATA=no\n")
+    (server.folder / ".env").write_text(ENV + "PREVIEW_COPY_STAGING_DATA=no\n")
 
     out = server("up", "BW-7-thing", server.checkout, volumes=["wingman-wingman-data"])
 
@@ -128,3 +136,43 @@ def test_staging_checks_its_knowledge_read_only_and_runs_with_it_writable(server
     assert f"-v {knowledge}:/app/knowledge:ro" in check
     assert f"-v {knowledge}:/app/knowledge " in start
     assert ":ro" not in start
+
+
+def test_routing_comes_from_the_env_file(server):
+    out = server("up", "BW-7-thing", server.checkout)
+
+    assert "--network staging_default" in out
+    assert "PUBLIC_BASE_URL=https://bw-7.example.test" in out
+    assert "Host(`bw-7.example.test`)" in out
+
+
+def test_the_environment_wins_over_the_env_file(server):
+    out = server(
+        "up",
+        "BW-7-thing",
+        server.checkout,
+        env={"PREVIEW_DOMAIN": "previews.test", "PREVIEW_NETWORK": "other_net"},
+    )
+
+    assert "--network other_net" in out
+    assert "PUBLIC_BASE_URL=https://bw-7.previews.test" in out
+
+
+def test_an_empty_environment_value_falls_back_to_the_env_file(server):
+    """A workflow passes an unset repository variable as an empty string."""
+    out = server("up", "BW-7-thing", server.checkout, env={"PREVIEW_DOMAIN": ""})
+
+    assert "PUBLIC_BASE_URL=https://bw-7.example.test" in out
+
+
+@pytest.mark.parametrize(
+    "missing", ["PREVIEW_DOMAIN", "PREVIEW_NETWORK", "PREVIEW_TRAEFIK_CONTAINER"]
+)
+def test_a_deploy_without_routing_settings_stops(server, missing):
+    lines = [line for line in ENV.splitlines() if not line.startswith(missing + "=")]
+    (server.folder / ".env").write_text("\n".join(lines) + "\n")
+
+    out = server("up", "BW-7-thing", server.checkout, ok=False)
+
+    assert missing in out
+    assert "docker run -d" not in out

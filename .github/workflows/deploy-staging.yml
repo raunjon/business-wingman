@@ -1,7 +1,8 @@
 name: Deploy staging
 
-# Every push to master rebuilds https://wingman.ranwinlabs.com on the staging server (10.0.0.135), via the
-# self-hosted wingman runner and /var/www/docker/wingman/preview.sh. Its data volume survives redeploys.
+# Every push to master rebuilds https://wingman.<PREVIEW_DOMAIN> on the staging server, via the self-hosted wingman
+# runner and /var/www/docker/wingman/preview.sh. Its data volume survives redeploys. The domain, network and Traefik
+# container come from the repository variables below, else from the server's .env.
 # Skipped until master has a Dockerfile (BW-23). Setup: deploy/README.md.
 on:
   push:
@@ -28,6 +29,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Deploy master
+        env:
+          PREVIEW_DOMAIN: ${{ vars.PREVIEW_DOMAIN }}
+          PREVIEW_NETWORK: ${{ vars.PREVIEW_NETWORK }}
+          PREVIEW_TRAEFIK_CONTAINER: ${{ vars.PREVIEW_TRAEFIK_CONTAINER }}
         run: |
           if [ ! -f Dockerfile ]; then
             echo "::notice::No Dockerfile on master yet (BW-23); nothing to deploy."

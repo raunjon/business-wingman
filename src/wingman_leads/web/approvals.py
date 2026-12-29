@@ -1,5 +1,5 @@
-"""The approval API: a business's own system lists Wingman's drafts and decides them in its own
-UI (for ThirtyPlus, the operator panel), with the same rules and records as the Desk.
+"""The approval API: a system connected over the API lists Wingman's drafts and decides them in
+its own UI, with the same rules and records as the Desk.
 
 `GET /api/drafts` is for catching up; the `draft.needs_approval` and `draft.decided` events do
 the pushing. Every action is scoped to one draft and calls the same `core.actions` function as

@@ -7,16 +7,15 @@ new kind of bug.
 
 - **Repo / base:** `raunjon/business-wingman`, PRs into `master` (there is no `develop`). Merge commits
   (`gh pr merge <n> --merge --match-head-commit <sha>`).
-- **Jira:** site thirtyplus.atlassian.net, project BW, cloudId `c6a796dc-db97-4a03-ac19-dd59d3104970`;
-  transitions 21 To Do, 31 In Progress, 41 Testing, 51 Done. Designs and plans live in `docs/superpowers/`.
+- **Jira:** project BW; the site, cloud id, transition ids and assignee are in `CLAUDE.local.md` (git-ignored,
+  kept by each maintainer). Designs and plans live in `docs/superpowers/`.
 - **Verify:** `uv run ruff format src tests scripts`; `uv run ruff check src tests scripts` (100-character
   lines); `uv run pytest -q` (about 2–3 minutes).
 - **Review:** Codex, by commenting `@codex review` on the PR.
 - **Merge:** Claude merges when Codex's review of the head commit has no findings and CI is green, then moves on
   to the next ticket.
-- **Planning:** (read by `planning-an-epic`) issue types Epic and Task; assignee
-  `712020:84043f7b-71f8-4ef0-ab03-e80282d222e9`; new tickets go to 21 To Do; roadmap: README "Coming next";
-  designs: `docs/superpowers/`.
+- **Planning:** (read by `planning-an-epic`) issue types Epic and Task; assignee and the To Do transition in
+  `CLAUDE.local.md`; roadmap: README "Coming next"; designs: `docs/superpowers/`.
 - **Standing rules:**
   - Real outward actions (a template sent to a real number, even Meta's test number on staging) are the owner's;
     never do them.

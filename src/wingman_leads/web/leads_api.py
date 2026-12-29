@@ -1,10 +1,10 @@
 """The leads on the messaging API.
 
-`GET /api/leads` (BW-77): the Leads page's list for the business's own system, in the same
-order (warm, then cool, then cold; whoever wrote last first) and with the same filters. For
-ThirtyPlus, the operator panel's call list. `lead.interest_changed` events push changes; this
-is for showing the list and catching up. Interest moves while you page, so a lead can move
-between pages; page through quickly or narrow the list with filters.
+`GET /api/leads` (BW-77): the Leads page's list for a system connected over the API (a call
+list, say), in the same order (warm, then cool, then cold; whoever wrote last first) and with
+the same filters. `lead.interest_changed` events push changes; this is for showing the list and
+catching up. Interest moves while you page, so a lead can move between pages; page through
+quickly or narrow the list with filters.
 
 `GET /api/leads/{id}`, `GET /api/leads/{id}/messages` and `POST /api/leads/{id}/offering`
 (BW-86): one lead as the Desk shows it, its conversation, and the Desk's offering choice.

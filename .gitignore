@@ -13,3 +13,6 @@ data/
 .env.*
 !.env.example
 .superpowers/
+
+# Each maintainer's own agent notes (Jira site and ids)
+CLAUDE.local.md

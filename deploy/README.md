@@ -1,11 +1,12 @@
 # Staging and PR previews
 
-Wingman runs on the staging server (10.0.0.135), apart from the rwlabs stack:
+Wingman runs on a staging server, apart from anything else hosted there. `example.com` below stands for the
+domain in `PREVIEW_DOMAIN`:
 
 | What | URL | Built by |
 | --- | --- | --- |
-| master | https://wingman.ranwinlabs.com | `.github/workflows/deploy-staging.yml`, on every push to master |
-| each open PR | https://bw-&lt;n&gt;.ranwinlabs.com (`pr-<n>` if the branch has no BW number) | `.github/workflows/preview.yml`; removed when the PR closes |
+| master | https://wingman.example.com | `.github/workflows/deploy-staging.yml`, on every push to master |
+| each open PR | https://bw-&lt;n&gt;.example.com (`pr-<n>` if the branch has no BW number) | `.github/workflows/preview.yml`; removed when the PR closes |
 
 Both are skipped until the branch has a `Dockerfile` (BW-23). Each container gets its own SQLite database on a
 Docker volume: a preview's is deleted with it, master's survives redeploys. All of them read one `.env` on the
@@ -54,7 +55,7 @@ WHATSAPP_APP_SECRET=...
 WHATSAPP_VERIFY_TOKEN=...
 ```
 
-Meta's webhook is `https://wingman.ranwinlabs.com/webhooks/whatsapp`; the rest of the setup is the README's
+Meta's webhook is `https://wingman.example.com/webhooks/whatsapp`; the rest of the setup is the README's
 "Connect WhatsApp". After changing `master.env`, redeploy master (re-run the latest *Deploy staging* workflow) or
 run `./preview.sh staging <checkout>` on the server; `docker restart` keeps the old settings.
 
@@ -66,10 +67,20 @@ docker logs --tail=50 wingman-bw-23
 ```
 
 After changing `deploy/preview.sh`, copy it to the server:
-`scp deploy/preview.sh raunak@10.0.0.135:/var/www/docker/wingman/preview.sh`.
+`scp deploy/preview.sh <user>@<staging-server>:/var/www/docker/wingman/preview.sh`.
 
-Routing reuses the rwlabs staging Traefik (the Cloudflare tunnel sends `*.ranwinlabs.com` to it): the containers
-join the `rwlabs-staging_default` network and carry `traefik.*` labels. Nothing else of rwlabs is shared.
+**Routing** reuses a Traefik that already runs on the server, with a wildcard `*.example.com` reaching it (a
+Cloudflare tunnel, say): the containers join its Docker network and carry `traefik.*` labels. Three settings say
+which, and `preview.sh` refuses to deploy without them:
+
+| Setting | Example |
+| --- | --- |
+| `PREVIEW_DOMAIN` | `example.com` |
+| `PREVIEW_NETWORK` | `staging_default` |
+| `PREVIEW_TRAEFIK_CONTAINER` | `staging-traefik-1` |
+
+Set them as repository variables (Settings > Secrets and variables > Actions > Variables), which the workflows
+pass in, or in the server's `.env`; a repository variable wins when both are set.
 
 ## Security: this repo is public
 
