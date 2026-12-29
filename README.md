@@ -303,6 +303,13 @@ Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsa
 
 If your business already runs its own system in front of its WhatsApp number (it receives Meta's webhook, sends through a provider, runs flows), Wingman can be the conversation layer behind it: your system passes leads' messages in, Wingman drafts, and you approve in Wingman's Desk.
 
+**Connecting a system built for Wingman** takes two steps:
+
+1. On the Settings page, under *API keys*, make a key named after the system and copy it (see [Keys and usage](#keys-and-usage)).
+2. Give your system Wingman's address and that key.
+
+That's all. The system sets where replies and events go, with secrets it makes itself ([`PUT /api/integration`](#your-system-where-replies-and-events-go)), and sends its offerings whenever they change ([`PUT /api/offerings`](#offerings-from-your-own-system)). Nothing goes in Wingman's `.env` or `settings.yaml`, and nothing needs a restart. The Settings page then shows the relay and events as "set over the API" and the offerings as "sent by your system". The `.env` values and `offerings_url` described below are only for a system that can't make those calls.
+
 Everything the dashboard can do, your system can do through the API, except signing in, making and revoking keys, and the simulator (a test, `tests/web/test_api_parity.py`, keeps it that way). The API is grouped by area:
 
 | Area | What it covers |
@@ -368,7 +375,7 @@ What your system sets here wins over `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS
           "text": "Hi Asha! Tickets are ₹1500.", "template": "mixer_offer",
           "sent_at": "2026-12-21T10:02:00+05:30"}'
    ```
-3. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Your system sets the address and its secret with [`PUT /api/integration`](#your-system-where-replies-and-events-go); without such a system, set both in `.env` and restart:
+3. **Let Wingman hand replies to your system.** When you (or an automatic category) send a reply to a lead your system passed in, Wingman posts it to your endpoint and your system delivers it. A lead that came through the Cloud API is always answered through the Cloud API; a lead your system passed in always goes through your system. Your system sets the address and its secret with [`PUT /api/integration`](#your-system-where-replies-and-events-go). Only if no system sets them over the API, set both in `.env` and restart:
 
    ```
    RELAY_SEND_URL=https://your-system.example.com/wingman/send
@@ -598,14 +605,14 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
 | `WINGMAN_API_KEY` | | An API key for your own system (at least 32 characters), kept as the key "from .env". Prefer keys made on the Settings page; see [Use Wingman from your own system](#use-wingman-from-your-own-system). |
-| `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. Your system's values set with `PUT /api/integration` win over these. |
-| `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. Your system's values set with `PUT /api/integration` win over these. |
+| `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. Only if no system sets them over the API: values set with `PUT /api/integration` win over these. |
+| `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. Only if no system sets them over the API: values set with `PUT /api/integration` win over these. |
 | `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
 | `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |
 | `AUTO_READY_MIN_UNEDITED_RATE` | `0.9` | ...and sent at least this share of them unedited. |
-| `OFFERINGS_API_TOKEN` | | Sent as a bearer token when `settings.yaml` sets `offerings_url`. |
+| `OFFERINGS_API_TOKEN` | | Sent as a bearer token when `settings.yaml` sets `offerings_url`. Only if no system sends the offerings over the API (`PUT /api/offerings`). |
 | `OFFERINGS_REFRESH_SECONDS` | `300` | How often offerings from `offerings_url` are fetched again. |
 | `KNOWLEDGE_REPO` | | A GitHub repo (`owner/name`) the knowledge follows; see [Knowledge in a GitHub repo](#knowledge-in-a-github-repo). Unset: the folder is the knowledge. |
 | `KNOWLEDGE_BRANCH` | `master` | The repo's base branch: what is live. |
