@@ -148,6 +148,7 @@ def _render(
             values = template_sends.fill(chosen, lead, link.offering if link else None, k)
         context["fields"] = template_sends.fields(chosen, values)
         context["text"] = template_sends.render(chosen, values)
+        context["header_note"] = template_sends.header_note(chosen)
     return request.app.state.templates.TemplateResponse(
         request, "send_template.html", context, status_code=status_code
     )

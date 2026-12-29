@@ -190,6 +190,10 @@ class TemplateVariable(_Model):
     source: ValueSource | None = None
 
 
+# Header formats sent as a link to the file (BW-109).
+MEDIA_HEADERS = ("image", "video", "document")
+
+
 class Template(_Model):
     name: str
     language: str
@@ -200,6 +204,9 @@ class Template(_Model):
     purpose: TemplatePurpose | None = None
     # text, image, video, document or location; None when there is no header.
     header_format: str | None = None
+    # The owner's link to the image, video or document sent in a media header (BW-109): Meta
+    # refuses a send that leaves it out. Kept by a refresh, like the purpose.
+    header_media: str | None = Field(default=None, pattern=r"^https://\S+$")
     header: str = ""
     body: str
     footer: str = ""
@@ -209,6 +216,11 @@ class Template(_Model):
     @property
     def label(self) -> str:
         return f"{self.name} ({self.language})"
+
+    @property
+    def media_header(self) -> str | None:
+        """ "image", "video" or "document" when the header is one, else None."""
+        return self.header_format if self.header_format in MEDIA_HEADERS else None
 
     def part_text(self, part: str) -> str | None:
         """The text a variable's `part` points at, or None if there is no such part."""

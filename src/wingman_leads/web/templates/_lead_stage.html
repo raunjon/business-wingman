@@ -25,6 +25,7 @@
   {% set p = stage.proposal %}
   <form method="post" action="/leads/{{ lead.lead_id }}/templates/{{ p.id }}" class="stage-proposal" id="stage-proposal">
     <p class="small"><strong>{{ p.stage }}</strong> proposes sending <code>{{ p.template }}</code>:</p>
+    {% if p.header_note %}<p class="small muted template-media">{{ p.header_note }}</p>{% endif %}
     <blockquote class="small proposal-text template-text">{{ p.text }}</blockquote>
     {% if p.blocked_on %}<p class="small facts-blocked" role="note">This asks for money before the lead has seen the {{ p.blocked_on | join(", ") }}. It won't go out by itself; send it only if you're sure.</p>{% endif %}
     {% if p.error %}<p class="small error" role="alert">{{ p.error }}</p>{% endif %}

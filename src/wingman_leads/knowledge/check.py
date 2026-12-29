@@ -220,7 +220,8 @@ def _path_templates(k: Knowledge) -> list[str]:
 
 def path_notices(k: Knowledge) -> list[str]:
     """Things about the path worth knowing that don't make the knowledge unsafe: a template the
-    path sends that isn't approved on WhatsApp right now. Meta approves, pauses and disables
+    path sends with a media header and no link to send in it (BW-109), or one that isn't
+    approved on WhatsApp right now. Meta approves, pauses and disables
     templates on its own, so that can't stop a Reload, a refresh or an edit; phase 4 won't send
     such a template, and this says so."""
     path = k.path
@@ -238,6 +239,15 @@ def path_notices(k: Knowledge) -> list[str]:
         named.append((f"the confirmation template '{confirmation}'", confirmation))
     for which, name in named:
         entries = [t for t in k.templates if t.name == name]
+        for t in entries:
+            # Meta refuses a media header sent without its file (BW-109). A notice, so knowledge
+            # that loaded before this check still does.
+            if t.media_header is not None and t.header_media is None:
+                language = f" ({t.language})" if len(entries) > 1 else ""
+                notices.append(
+                    f"{PATH_FILE}: {which}{language} has {_a(t.media_header)} header but no "
+                    f"header_media link in {TEMPLATES_FILE}, so WhatsApp would refuse it"
+                )
         if entries and not any(t.status == "approved" for t in entries):
             statuses = " or ".join(sorted({t.status for t in entries}))
             notices.append(
@@ -335,3 +345,7 @@ def _duplicate_ids(file_name: str, ids: Sequence[str]) -> list[str]:
             duplicates.append(item_id)
         seen.add(item_id)
     return [f"{file_name}: id '{item_id}' is used more than once" for item_id in duplicates]
+
+
+def _a(noun: str) -> str:
+    return f"an {noun}" if noun[0] in "aeiou" else f"a {noun}"

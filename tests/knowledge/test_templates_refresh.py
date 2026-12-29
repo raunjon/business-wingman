@@ -326,3 +326,22 @@ def test_refresh_holder_reports_a_failed_fetch_and_changes_nothing(folder):
     assert outcome.report is None
     assert "access token" in outcome.errors[0]
     assert (folder / "templates.yaml").read_bytes() == before
+
+
+def test_the_owners_header_media_link_survives_a_refresh():
+    link = "https://example.com/mixer.jpg"
+    old = owned(header_format="image", header_media=link)
+
+    merged, report = merge([old], [template(header_format="image")])
+
+    assert merged[0].header_media == link
+    assert report.changed == []
+    assert yaml.safe_load(to_yaml(merged).decode())[0]["header_media"] == link
+
+
+def test_a_header_media_link_is_dropped_when_the_header_is_no_longer_media():
+    old = owned(header_format="image", header_media="https://example.com/mixer.jpg")
+
+    merged, _ = merge([old], [template(header_format="text", header="Hello")])
+
+    assert merged[0].header_media is None

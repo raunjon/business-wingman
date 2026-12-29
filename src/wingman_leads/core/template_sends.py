@@ -149,9 +149,41 @@ def fresh(
     return fill(template, lead, link.offering if link else None, k)
 
 
+def header_note(template: Template) -> str | None:
+    """What goes with the text when the header is an image, video or document (BW-109), for the
+    Desk; None for any other header."""
+    media = template.media_header
+    if media is None:
+        return None
+    if template.header_media is None:
+        return f"Its {media} header has no link: add header_media to it in templates.yaml"
+    return f"With the {media}: {template.header_media}"
+
+
+def media_gap(template: Template) -> str | None:
+    """Why the template can't be sent as it stands in templates.yaml: a media header with no
+    link (BW-109). None when nothing is missing."""
+    media = template.media_header
+    if media is None or template.header_media is not None:
+        return None
+    return (
+        f"Not sent: {template.name} has {_a(media)} header, and WhatsApp won't send it "
+        f"without the {media}. Add its link as header_media in templates.yaml."
+    )
+
+
 def components(template: Template, values: dict[str, str]) -> list[dict]:
-    """The `components` of a Cloud API template message."""
+    """The `components` of a Cloud API template message. A media header goes as its link
+    (BW-109); Meta refuses a send without it."""
     found: list[dict] = []
+    media = template.media_header
+    if media is not None and template.header_media is not None:
+        found.append(
+            {
+                "type": "header",
+                "parameters": [{"type": media, media: {"link": template.header_media}}],
+            }
+        )
     for part in ("header", "body"):
         params = [
             _param(v.key, values.get(key(part, v.key), "")) for v in _in_order(template, part)
@@ -257,6 +289,9 @@ def send(
     """Send `template` with `values` to `lead`; return the stored message's id. Raises
     `CantSend` (nothing sent) when a value is missing or the lead's channel sends no
     templates, and `ChannelError` when the channel failed. Flushes; the caller commits."""
+    gap = media_gap(template)
+    if gap is not None:
+        raise CantSend(gap)
     if not sends_templates(core, lead):
         raise CantSend(
             "Not sent: this lead writes through your own system, which sends its templates. "
@@ -635,3 +670,7 @@ def _param(variable: str, value: str) -> dict:
 
 def _and(items: list[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _a(noun: str) -> str:
+    return f"an {noun}" if noun[0] in "aeiou" else f"a {noun}"

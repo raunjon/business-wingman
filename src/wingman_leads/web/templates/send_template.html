@@ -16,6 +16,7 @@
   {% if chosen %}
   <section class="brief-part">
     <h2>{{ chosen.name }} <span class="muted small">({{ chosen.language }}, {{ chosen.category }})</span></h2>
+    {% if header_note %}<p class="small muted template-media">{{ header_note }}</p>{% endif %}
     <blockquote class="brief-suggestion template-text">{{ text }}</blockquote>
     {% if error %}<p class="small error" role="alert">{{ error }}</p>{% endif %}
     <form method="post" action="/leads/{{ lead.id }}/templates" class="brief-form">

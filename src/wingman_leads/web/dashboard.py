@@ -883,6 +883,7 @@ def _proposal(session: Session, lead: Lead, k: Knowledge) -> dict | None:
         "template": template.name,
         "stage": stage.name,
         "text": template_sends.render(template, values),
+        "header_note": template_sends.header_note(template),
         "fields": template_sends.fields(template, values),
         "missing": template_sends.missing(template, values),
         "blocked_on": lead_facts.labels(template_sends.blocked_on(session, lead, stage, k)),

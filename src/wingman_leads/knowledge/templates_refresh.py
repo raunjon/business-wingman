@@ -38,6 +38,7 @@ HEADING = """\
 # Meta's side (text, status, category, buttons, variables) is replaced, and each template's
 # purpose and each variable's source are kept.
 # purpose: welcome, payment_link, confirmation, reminder, follow_up, thank_you or other.
+# header_media: for an image, video or document header, the https link to the file to send.
 # source: lead.name, lead.phone, business.name, offering.name, offering.date, offering.time,
 #   offering.location, offering.price, offering.payment_link, or given (supplied when sending).
 """
@@ -161,11 +162,15 @@ def _carry_over(old: Template, new: Template, report: RefreshReport, in_use: set
             where = v.part if v.part.startswith("button") else f"the {v.part}"
             report.given.append(f"{new.label}: {{{{{v.key}}}}} in {where}")
         variables.append(v.model_copy(update={"source": source}))
-    return new.model_copy(update={"purpose": old.purpose, "variables": variables})
+    # The media link only means something while the header is still media (BW-109).
+    media = old.header_media if new.media_header else None
+    return new.model_copy(
+        update={"purpose": old.purpose, "header_media": media, "variables": variables}
+    )
 
 
 def _meta_side(t: Template) -> dict:
-    data = t.model_dump(exclude={"purpose"})
+    data = t.model_dump(exclude={"purpose", "header_media"})
     for v in data["variables"]:
         v.pop("source")
     return data
@@ -192,6 +197,8 @@ def _entry(t: Template) -> dict:
     entry["purpose"] = t.purpose
     if t.header_format is not None:
         entry["header_format"] = t.header_format
+    if t.header_media is not None:
+        entry["header_media"] = t.header_media
     if t.header:
         entry["header"] = t.header
     entry["body"] = t.body
