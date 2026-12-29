@@ -333,7 +333,7 @@ The full description is the OpenAPI document at `/api/openapi.json` (it needs th
 
 ### Keys and usage
 
-On the Settings page, under *API keys*, give the key the name of the system that will use it (for example "ThirtyPlus operator") and copy the secret it shows: it starts with `wm_live_` and is shown only this once (Wingman keeps only a hash of it). Every `/api/` call sends it as `Authorization: Bearer <key>`; a missing, wrong or revoked key gets `401`. Give each system its own key, so you can see what each one does and revoke one without touching the others; revoking takes effect at once, with no restart. A key never opens the dashboard.
+On the Settings page, under *API keys*, give the key the name of the system that will use it (for example "Your CRM") and copy the secret it shows: it starts with `wm_live_` and is shown only this once (Wingman keeps only a hash of it). Every `/api/` call sends it as `Authorization: Bearer <key>`; a missing, wrong or revoked key gets `401`. Give each system its own key, so you can see what each one does and revoke one without touching the others; revoking takes effect at once, with no restart. A key never opens the dashboard.
 
 `WINGMAN_API_KEY` in `.env` (at least 32 characters) still works: it is listed as the key "from .env". It is the fallback for setups from before keys; prefer keys made in the dashboard. Changing or removing it in `.env` revokes the old value at the next start.
 

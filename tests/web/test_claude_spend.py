@@ -100,7 +100,7 @@ def test_list_price():
 
 
 def test_a_relay_drafts_cost_lands_on_the_key_that_passed_in_the_message(world):
-    operator_id, operator = make_key(world, "ThirtyPlus operator")
+    operator_id, operator = make_key(world, "Your CRM")
     _, other = make_key(world, "other")
     pass_in(world, operator)
     pass_in(world, other, lead="919800000000")
@@ -373,7 +373,7 @@ def test_unpriced_calls_are_counted_apart(world):
 
 
 def test_the_settings_page_shows_spend_per_key_per_day(world):
-    _, secret = make_key(world, "ThirtyPlus operator")
+    _, secret = make_key(world, "Your CRM")
     pass_in(world, secret)
     world.draft(outcome())
     receive(world, "whatsapp_cloud", lead="lead-9")
@@ -383,7 +383,7 @@ def test_the_settings_page_shows_spend_per_key_per_day(world):
     table = page[page.index('id="api-usage"') :]
 
     assert "Wingman itself" in table
-    assert "ThirtyPlus operator" in table
+    assert "Your CRM" in table
     assert f"${HAIKU_COST:.4f}" in table
     assert "1000 / 200" in table
 

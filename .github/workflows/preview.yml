@@ -1,8 +1,8 @@
 name: PR preview
 
-# A preview of every pull request at https://bw-<n>.ranwinlabs.com (from the branch's BW-<n>; pr-<n> if it has none),
-# built on the staging server's self-hosted wingman runner by /var/www/docker/wingman/preview.sh. Setup and server
-# commands: deploy/README.md.
+# A preview of every pull request at https://bw-<n>.<PREVIEW_DOMAIN> (from the branch's BW-<n>; pr-<n> if it has
+# none), built on the staging server's self-hosted wingman runner by /var/www/docker/wingman/preview.sh. Setup and
+# server commands: deploy/README.md.
 #
 #   - Opening a PR builds its preview, every push rebuilds it, closing or merging the PR removes it.
 #   - Actions > PR preview > Run workflow (pick a branch): deploy or remove a preview without a PR.
@@ -29,6 +29,10 @@ permissions:
 
 env:
   PREVIEW: /var/www/docker/wingman/preview.sh
+  # Where previews are served and routed; unset ones fall back to the server's .env (deploy/README.md).
+  PREVIEW_DOMAIN: ${{ vars.PREVIEW_DOMAIN }}
+  PREVIEW_NETWORK: ${{ vars.PREVIEW_NETWORK }}
+  PREVIEW_TRAEFIK_CONTAINER: ${{ vars.PREVIEW_TRAEFIK_CONTAINER }}
 
 # Explicit bash makes GitHub add pipefail, so `preview.sh | tee` fails when preview.sh does.
 defaults:

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Wingman on the staging server (10.0.0.135): a preview per pull request at https://<key>.ranwinlabs.com, and master
-# at https://wingman.ranwinlabs.com. Installed at /var/www/docker/wingman/preview.sh (see deploy/README.md).
+# Wingman on a staging server: a preview per pull request at https://<key>.<domain>, and master at
+# https://wingman.<domain>. Installed at /var/www/docker/wingman/preview.sh (see deploy/README.md).
 #
 #   ./preview.sh up <branch> <source-dir> [--pr <n>] [--sha <sha>] [--open-prs "<n> <n>" [--open-prs-as-of <epoch>]]
-#   ./preview.sh staging <source-dir> [--sha <sha>]   # (re)deploy master at wingman.ranwinlabs.com, data kept
+#   ./preview.sh staging <source-dir> [--sha <sha>]   # (re)deploy master at wingman.<domain>, data kept
 #   ./preview.sh down <key|branch> [--pr <n>]          # e.g. bw-23, or the branch (only if it still owns the slot)
 #   ./preview.sh list
 #   ./preview.sh prune [--max-age-days 7] [--open-prs "<n> <n>" [--open-prs-as-of <epoch>]]
@@ -12,15 +12,13 @@
 #
 # Usually run by the preview and deploy-staging workflows on the wingman runner.
 #
-# Routing borrows the rwlabs staging stack's Traefik: the Cloudflare tunnel sends *.ranwinlabs.com to it, and it
-# routes any container on its network that carries traefik.* labels. Nothing else of rwlabs is shared.
+# Routing borrows an existing Traefik: a wildcard *.<domain> reaches it, and it routes any container on its network
+# that carries traefik.* labels. PREVIEW_DOMAIN, PREVIEW_NETWORK and PREVIEW_TRAEFIK_CONTAINER say which, from the
+# environment (the workflows pass the repository variables) or else from .env on the server.
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
-DOMAIN=ranwinlabs.com
-NETWORK=rwlabs-staging_default
-TRAEFIK_CONTAINER=rwlabs-staging-traefik-1
 ENV_FILE=$PWD/.env                 # DASHBOARD_PASSWORD, SESSION_SECRET, DRAFTER, ... shared by every container
 MASTER_ENV_FILE=$PWD/master.env    # if present, read by master only, after .env: the WhatsApp number's secrets
 KNOWLEDGE_DIR=$PWD/knowledge       # if present, master uses it instead of the image's eventco example; the
@@ -32,9 +30,6 @@ MAX_PREVIEWS=5
 MAX_AGE_DAYS=7
 LABEL=wingman.preview
 LOCK_FILE="${TMPDIR:-/tmp}/wingman-deploy.lock"
-# A preview's fresh volume starts from a copy of master's database (yes), or empty (no). Read from the environment or
-# .env on this server; the copy holds staging's real leads, shown behind the dashboard password.
-COPY_STAGING_DATA=${PREVIEW_COPY_STAGING_DATA:-}
 HEALTH_TRIES=${PREVIEW_HEALTH_TRIES:-40}
 HEALTH_SLEEP=${PREVIEW_HEALTH_SLEEP:-3}
 
@@ -45,13 +40,35 @@ usage() {
 
 dry_run=false
 
-# PREVIEW_COPY_STAGING_DATA from the environment, else from .env; yes unless it says no.
-copy_staging_data() {
-  local value=$COPY_STAGING_DATA
+# A setting of this script: $1 from the environment, else from .env on this server (empty counts as unset, since a
+# workflow passes an unset repository variable as an empty string).
+setting() {
+  local value=${!1:-}
   if [ -z "$value" ] && [ -f "$ENV_FILE" ]; then
-    value=$(sed -n 's/^PREVIEW_COPY_STAGING_DATA=//p' "$ENV_FILE" | tail -n 1 | tr -d "\"'[:space:]")
+    value=$(sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | tr -d "\"'[:space:]")
   fi
-  case "$value" in no|false|0) echo no ;; *) echo yes ;; esac
+  printf '%s' "$value"
+}
+
+# A preview's fresh volume starts from a copy of master's database (yes), or empty (no): PREVIEW_COPY_STAGING_DATA,
+# yes unless it says no. The copy holds staging's real leads, shown behind the dashboard password.
+copy_staging_data() {
+  case "$(setting PREVIEW_COPY_STAGING_DATA)" in no|false|0) echo no ;; *) echo yes ;; esac
+}
+
+# Where previews are served and routed (see the header). Only a deploy needs them; list, down and prune work without.
+load_routing() {
+  DOMAIN=$(setting PREVIEW_DOMAIN)
+  NETWORK=$(setting PREVIEW_NETWORK)
+  TRAEFIK_CONTAINER=$(setting PREVIEW_TRAEFIK_CONTAINER)
+}
+
+require_routing() {
+  local name
+  for name in PREVIEW_DOMAIN PREVIEW_NETWORK PREVIEW_TRAEFIK_CONTAINER; do
+    [ -n "$(setting "$name")" ] ||
+      die "$name is not set: set it in $ENV_FILE (see deploy/preview.env.example) or as a repository variable."
+  done
 }
 
 # Echoes to stderr so the line still shows when the command's own output is discarded.
@@ -79,7 +96,7 @@ key_for() {
 container_for() { echo "wingman-$1"; }
 image_for() { echo "wingman/app:$1"; }
 volume_for() { echo "wingman-$1-data"; }
-url_for() { echo "https://$1.$DOMAIN"; }
+url_for() { if [ -n "$DOMAIN" ]; then echo "https://$1.$DOMAIN"; else echo "$1"; fi; }
 
 # One line per existing preview container (not staging): key|branch|pr|built-at.
 previews() {
@@ -189,10 +206,11 @@ build_and_run() {
   container=$(container_for "$key")
   image=$(image_for "$key")
   volume=$(volume_for "$key")
+  [ -f "$ENV_FILE" ] || die "Missing $ENV_FILE (copy deploy/preview.env.example there and fill it in)."
+  require_routing
   host="$key.$DOMAIN"
 
   [ -f "$source_dir/Dockerfile" ] || die "$source_dir has no Dockerfile; nothing to deploy."
-  [ -f "$ENV_FILE" ] || die "Missing $ENV_FILE (copy deploy/preview.env.example there and fill it in)."
   # Previews never get master's secrets: a PR's code must not hold the number's token.
   if [ "$key" = "$STAGING_KEY" ] && [ -f "$MASTER_ENV_FILE" ]; then
     env_files+=(--env-file "$MASTER_ENV_FILE")
@@ -379,6 +397,8 @@ cmd_prune() {
 [ $# -eq 0 ] && usage 1
 if [ "$1" = "--dry-run" ]; then dry_run=true; shift; fi
 [ $# -eq 0 ] && usage 1
+
+load_routing
 
 command=$1
 shift

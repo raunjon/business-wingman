@@ -31,7 +31,7 @@ def bearer(secret: str) -> dict:
     return {"Authorization": f"Bearer {secret}"}
 
 
-def make_key(world: World, name: str = "ThirtyPlus operator") -> str:
+def make_key(world: World, name: str = "Your CRM") -> str:
     page = world.client.post("/settings/api-keys", data={"name": name})
     assert page.status_code == 200
     match = re.search(r'<code class="api-secret">([^<]+)</code>', page.text)
@@ -65,7 +65,7 @@ def test_only_the_hash_of_the_secret_is_stored(world):
 
     [key] = keys(world)
     assert key.secret_hash == hashlib.sha256(secret.encode()).hexdigest()
-    assert key.name == "ThirtyPlus operator"
+    assert key.name == "Your CRM"
     assert key.source == "dashboard"
     assert key.created_at == START
     assert secret not in key.hint and key.hint.startswith("wm_live_")
@@ -78,7 +78,7 @@ def test_the_secret_is_shown_once(world):
     secret = make_key(world)
 
     page = world.client.get("/settings")
-    assert "ThirtyPlus operator" in page.text
+    assert "Your CRM" in page.text
     assert secret not in page.text
 
 
@@ -133,7 +133,7 @@ def test_the_settings_page_lists_keys_with_their_last_use(world):
     page = world.client.get("/settings").text
 
     assert 'id="api-keys"' in page
-    assert "ThirtyPlus operator" in page
+    assert "Your CRM" in page
     assert "16 Dec 12:00 UTC" in page
 
 
