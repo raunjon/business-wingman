@@ -40,7 +40,8 @@ fails. To change it, replace the files and press **Reload** on the Settings page
 `docker restart wingman-wingman`). Previews always use the example knowledge built into their image.
 If its `settings.yaml` sets `offerings_url`, the offerings are fetched from that API (with `OFFERINGS_API_TOKEN`
 from `.env`) on start, on Reload and every five minutes, and the deploy check fetches them too; the last
-accepted copy is kept on master's data volume.
+accepted copy is kept on master's data volume. A system that sends the offerings itself (`PUT /api/offerings`)
+replaces both, with no `offerings_url` and no token.
 
 **WhatsApp.** The staging number's settings go in `master.env`, never in `.env` (every preview reads `.env`,
 and a pull request's code must not hold the number's token) and never in this repo:
