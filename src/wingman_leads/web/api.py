@@ -686,7 +686,9 @@ class TemplateSent(BaseModel):
     },
     summary="Send a template",
     description="Sends an approved template to a lead on Wingman's own WhatsApp number, after "
-    "the 24-hour window too. `template_not_approved` or `missing_value` (422) send nothing.",
+    "the 24-hour window too. A template with an image, video or document header is sent with "
+    "the file its `header_media` link in templates.yaml points at. `template_not_approved`, "
+    "`missing_header_media` (that link isn't set) or `missing_value` (422) send nothing.",
 )
 def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
     deps = request.app.state.deps
@@ -717,6 +719,9 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
         template = template_sends.pick(k, body.template)
         if template is None:
             raise ApiError(422, "template_not_approved", "No approved template with this name.")
+        gap = template_sends.media_gap(template)
+        if gap is not None:
+            raise ApiError(422, "missing_header_media", gap)
         link = lead_offerings.current(session, lead.id, k)
         values = template_sends.fill(template, lead, link.offering if link else None, k)
         values |= template_sends.clean(template, {**values, **body.values})

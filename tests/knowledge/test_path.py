@@ -359,3 +359,29 @@ def test_a_path_that_isnt_a_mapping(folder):
         "path.yaml: should be a set of 'field: value' lines (ending, confirmation_template, "
         "stages, ...)"
     ]
+
+
+def test_a_media_header_template_the_path_sends_needs_a_link(folder):
+    # A notice, not a problem: Meta refuses the send, but the rest of the knowledge still works.
+    text = (folder / "templates.yaml").read_text()
+    (folder / "templates.yaml").write_text(
+        text.replace("  purpose: welcome\n", "  purpose: welcome\n  header_format: image\n", 1)
+    )
+
+    k = load_knowledge(folder)
+
+    assert check_knowledge(k) == []
+    assert path_notices(k) == [
+        "path.yaml: stage 'welcome' sends template 'event_welcome', which has an image header "
+        "but no header_media link in templates.yaml, so WhatsApp would refuse it"
+    ]
+
+    (folder / "templates.yaml").write_text(
+        text.replace(
+            "  purpose: welcome\n",
+            "  purpose: welcome\n  header_format: image\n"
+            "  header_media: https://example.com/mixer.jpg\n",
+            1,
+        )
+    )
+    assert path_notices(load_knowledge(folder)) == []

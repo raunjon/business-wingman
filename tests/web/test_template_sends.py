@@ -848,3 +848,74 @@ def test_a_proposal_dealt_with_in_another_tab_leaves_an_open_desk(world):
     live = world.client.get("/live", params=_poller(page))
     assert live.status_code == 200
     assert 'id="lead-path"' in live.text and "proposes sending" not in live.text
+
+
+# ---------------------------------------------------------------- header media (BW-109)
+
+IMAGE = "https://example.com/mixer.jpg"
+
+
+def welcome_with(fmt: str, link: str | None):
+    template = next(
+        t for t in KnowledgeHolder(EVENTCO).current.templates if t.name == "event_welcome"
+    )
+    return template.model_copy(update={"header_format": fmt, "header_media": link})
+
+
+@pytest.mark.parametrize("fmt", ["image", "video", "document"])
+def test_a_media_header_is_sent_with_its_link(fmt):
+    template = welcome_with(fmt, IMAGE)
+
+    found = template_sends.components(template, WELCOME)
+
+    assert found[0] == {"type": "header", "parameters": [{"type": fmt, fmt: {"link": IMAGE}}]}
+    assert found[1]["type"] == "body"
+
+
+def test_a_media_header_with_no_link_cant_be_sent():
+    template = welcome_with("image", None)
+
+    with pytest.raises(template_sends.CantSend, match="image"):
+        template_sends.send(None, None, None, template, WELCOME, sender="desk", now=None)
+
+
+def test_the_media_header_is_shown_with_the_template():
+    assert template_sends.header_note(welcome_with("image", IMAGE)) == f"With the image: {IMAGE}"
+    assert template_sends.header_note(welcome_with("image", None)) == (
+        "Its image header has no link: add header_media to it in templates.yaml"
+    )
+    assert template_sends.header_note(welcome_with(None, None)) is None
+
+
+@pytest.fixture
+def image_world(tmp_path):
+    """EventCo with event_welcome given an image header and no link yet."""
+    import shutil
+
+    folder = tmp_path / "eventco"
+    shutil.copytree(EVENTCO, folder)
+    path = folder / "templates.yaml"
+    text = path.read_text()
+    path.write_text(
+        text.replace("  purpose: welcome\n", "  purpose: welcome\n  header_format: image\n", 1)
+    )
+    w = World(tmp_path, api_key=KEY, holder=KnowledgeHolder(folder))
+    w.login()
+    w.folder = folder
+    yield w
+    w.engine.dispose()
+
+
+def test_the_desk_and_api_show_and_refuse_an_image_template_with_no_link(image_world):
+    world = image_world
+    lead_id = welcomed(world)
+    assert "Its image header has no link" in desk(world, lead_id)
+    page = unescape(world.client.get(f"/leads/{lead_id}/templates?template=event_welcome").text)
+    assert "Its image header has no link" in page
+
+    r = api_send(world, lead_id=lead_id, external_send_id="s1", template="event_welcome")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "missing_header_media"
+    [send] = rows(world)
+    decide(world, lead_id, send.id)
+    assert world.channel.templates == []
+    assert "header_media" in desk(world, lead_id)
