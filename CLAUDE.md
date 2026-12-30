@@ -44,6 +44,9 @@ new kind of bug.
     workspace's. Knowledge and settings are each workspace's own: a route declares
     `needs("knowledge")` and reads `holder_of(request)` and `resolved_of(request)`, never
     `deps.holder` or `deps.resolved`, which are the default workspace's.
+  - **Replaced objects:** a holder (or store) rebuilt when settings change can still be in the hands
+    of a request that got it before. Every method of the old one that writes a row or calls
+    GitHub checks, inside the lock, that it wasn't retired: the rows are the new one's now.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade

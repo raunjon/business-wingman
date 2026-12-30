@@ -554,7 +554,8 @@ def pulls(
         404: {"model": ErrorBody, "description": "`no_draft` or `not_from_repo`."},
         409: {
             "model": ErrorBody,
-            "description": "`draft_failing` (`error.problems`), `conflict`, or `pending`: an "
+            "description": "`draft_failing` (`error.problems`), `conflict`, `settings_changed` "
+            "(where the knowledge comes from changed while this ran), or `pending`: an "
             "earlier publish got no answer from GitHub and Wingman is still looking it up.",
         },
         502: {
@@ -580,6 +581,8 @@ def publish_draft(request: Request, response: Response, body: PublishBody | None
             unknown = result.errors == [drafts.PUBLISH_UNKNOWN]
             code = "github_unknown" if unknown else "github_failed"
             raise ApiError(502, code, " ".join(result.errors))
+        if result.code == "retired":
+            raise ApiError(409, "settings_changed", result.errors[0])
         extra = {"problems": result.errors} if result.code == "draft_failing" else None
         raise ApiError(409, result.code or "refused", result.errors[0], extra=extra)
     if not result.created:
@@ -590,7 +593,16 @@ def publish_draft(request: Request, response: Response, body: PublishBody | None
 @router.delete(
     "/draft",
     status_code=204,
-    responses={**_AUTH, 404: _NO_DRAFT[404], 502: _REFUSED[502]},
+    responses={
+        **_AUTH,
+        404: _NO_DRAFT[404],
+        409: {
+            "model": ErrorBody,
+            "description": "`settings_changed`: where the knowledge comes from changed while "
+            "this ran; nothing was discarded.",
+        },
+        502: _REFUSED[502],
+    },
     summary="Discard the draft",
     description="Deletes the draft branch, then the draft; `knowledge.draft_changed` is sent "
     "with state `discarded`. When GitHub fails, both are kept.",
@@ -600,6 +612,8 @@ def discard_draft(request: Request) -> Response:
     if store.view() is None:
         raise ApiError(404, "no_draft", "There is no draft: the files are as they are live.")
     result = store.discard()
+    if result.code == "retired":
+        raise ApiError(409, "settings_changed", result.errors[0])
     if not result.ok:
         raise ApiError(502, "github_failed", result.errors[0])
     return Response(status_code=204)

@@ -257,6 +257,12 @@ class KnowledgeHolder:
         What is asked of this one later is refused."""
         self._retired = True
 
+    @property
+    def retired(self) -> bool:
+        """Whether another holder took over. The draft store asks under its own lock, which
+        `paused()` takes, so the answer holds until it lets go."""
+        return self._retired
+
     def keep_drafts(self, store) -> None:
         """In repo mode, the dashboard's and API's edits go to `store` (a `drafts.DraftStore`)
         instead of being refused, and each sync rebases the draft onto the new base (BW-113)."""

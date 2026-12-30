@@ -306,7 +306,12 @@ class DraftStore:
 
     def discard(self) -> DraftResult:
         """Delete the draft branch, then the record. A GitHub failure keeps both."""
+        from wingman_leads.knowledge.holder import RETIRED
+
         with self._lock:
+            if self._holder.retired:
+                # The record is the new holder's now, perhaps of a draft in another repo.
+                return self._refused([RETIRED], code="retired")
             with self._sessions() as session:
                 row = self._row(session)
             return self._remove(row, "knowledge draft discarded")
@@ -319,8 +324,12 @@ class DraftStore:
         PR row is reserved before GitHub is asked: on an unknown outcome it stays `opening` and
         `follow()` looks the PR up by branch; only a sure failure removes it. A draft that already
         has an open PR answers with it (further saves update that PR)."""
+        from wingman_leads.knowledge.holder import RETIRED
+
         result = self._holder.sync()
         with self._lock:
+            if self._holder.retired:
+                return PublishResult(ok=False, errors=[RETIRED], code="retired")
             with self._sessions() as session:
                 row = self._row(session)
                 if row is None:
@@ -789,6 +798,8 @@ class DraftStore:
     def _check_pull(self, pull_id: int) -> PullRequest | None:
         """Bring one PR row up to date with GitHub. Returns GitHub's PR when it has merged and
         the row isn't marked yet (the caller finishes it outside the lock); None otherwise."""
+        if self._holder.retired:
+            return None  # the row may be another repo's: its number means nothing in this one
         with self._sessions() as session:
             stored = get_in_workspace(session, KnowledgePull, pull_id, self._workspace_id)
             if stored is None or stored.state not in ("opening", "open"):
@@ -848,6 +859,8 @@ class DraftStore:
             log.warning("merged knowledge PR #%d not live yet: %s", pr.number, result.errors)
             return
         with self._lock:
+            if self._holder.retired:
+                return  # the new holder follows what is still open
             with self._sessions() as session:
                 stored = get_in_workspace(session, KnowledgePull, pull_id, self._workspace_id)
                 if stored is None or stored.state != "open":

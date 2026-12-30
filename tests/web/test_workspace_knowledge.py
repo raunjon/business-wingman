@@ -465,6 +465,32 @@ def test_leaving_a_repo_leaves_its_draft_and_pull_request(repos):
     assert states[ACME] != "open" and states[ZEN] == "open"
 
 
+def test_a_store_kept_past_a_change_of_repo_leaves_the_new_repos_draft_alone(repos):
+    """A request that got its holder before the change and runs after it."""
+    assert edit(repos, ACME).status_code == 200
+    stale = repos.deps.holders.get(ACME).drafts
+    old_hub = repos.hubs[ACME]
+    save_settings(repos, ZEN, knowledge_repo=None, knowledge_github_token=None)
+    save_settings(
+        repos, ACME, knowledge_repo="zen/knowledge", knowledge_github_token="github_pat_zen"
+    )
+    assert edit(repos, ACME).status_code == 200
+    assert call(repos, ACME, "post", "/knowledge/draft/publish").status_code == 201
+    # The old repo has a PR of the same number, closed, and still the old draft's branch.
+    old_hub.pulls[101] = {"head": "wingman/draft", "base": "master", "state": "closed"}
+    writes = list(old_hub.writes)
+
+    stale.follow()
+    assert stale.publish().code == "retired"
+    assert stale.discard().code == "retired"
+
+    assert old_hub.writes == writes
+    with repos.factory() as session:
+        assert session.scalars(select(KnowledgeDraft.workspace_id)).all() == [ACME]
+        [pull] = session.scalars(select(KnowledgePull)).all()
+        assert (pull.number, pull.state) == (101, "open")
+
+
 # ---------------------------------------------------------------- while it changes
 
 
