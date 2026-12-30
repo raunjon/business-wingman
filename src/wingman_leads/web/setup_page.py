@@ -28,6 +28,7 @@ from wingman_leads.core import events
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.live import cursor
 from wingman_leads.db.models import SetupProposal
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
 from wingman_leads.knowledge.loader import build_knowledge, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
@@ -222,7 +223,7 @@ async def reject(
 def _decide(request: Request, pid: int, action, change: str | None, every: str | None):
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        row = session.get(SetupProposal, pid)
+        row = get_in_workspace(session, SetupProposal, pid, DEFAULT_WORKSPACE_ID)
         if row is None:
             raise HTTPException(status_code=404)
         ids = review.open_ids(row) if every else [change] if change else []
@@ -255,11 +256,15 @@ def _render(
     runner: SetupRunner = request.app.state.setup_runner
     with deps.session_factory() as session:
         newest = review.latest(session)
-        row = newest if pid is None else session.get(SetupProposal, pid)
+        row = (
+            newest
+            if pid is None
+            else get_in_workspace(session, SetupProposal, pid, DEFAULT_WORKSPACE_ID)
+        )
         if pid is not None and row is None:
             raise HTTPException(status_code=404)
         older = session.scalars(
-            select(SetupProposal)
+            for_workspace(select(SetupProposal), SetupProposal, DEFAULT_WORKSPACE_ID)
             .where(SetupProposal.id != (row.id if row else 0))
             .order_by(SetupProposal.id.desc())
             .limit(OLDER)

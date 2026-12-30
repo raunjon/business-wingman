@@ -40,6 +40,7 @@ from wingman_leads.core.messaging import REPLY_WINDOW, MessagingCore, WindowClos
 from wingman_leads.core.priority import ROUTING_CODES, Priority, chat_priority
 from wingman_leads.core.views import ChatFilter, ChatSummary, LeadView, all_chats, lead_view
 from wingman_leads.db.models import Draft, Lead, LeadEvent, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.check import RESERVED_CATEGORY
 from wingman_leads.knowledge.models import BUILTIN_SIGNALS, Faq, Knowledge, Offering, Section
 from wingman_leads.web.auth import require_login
@@ -377,14 +378,20 @@ def live(
             return Response(status_code=204)
         k = deps.holder.current
         q = (q or "").strip() or None
-        row = session.get(Lead, lead) if lead is not None else None
+        row = (
+            get_in_workspace(session, Lead, lead, DEFAULT_WORKSPACE_ID)
+            if lead is not None
+            else None
+        )
         if row is not None and viewing:
             mark_seen(session, row.id)
             session.commit()
             now_at = cursor(session)
         context: dict = {
             "waiting": session.scalar(
-                select(func.count()).select_from(Draft).where(Draft.status == "pending")
+                for_workspace(select(func.count()), Draft, DEFAULT_WORKSPACE_ID)
+                .select_from(Draft)
+                .where(Draft.status == "pending")
             ),
             "list": bool(list),
             "lead": None,
@@ -432,14 +439,14 @@ def _live_chat(
     """The open chat's part of a live update."""
     zone = k.settings.zone
     pending = session.scalar(
-        select(Draft)
+        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
         .where(Draft.lead_id == lead.id, Draft.status == "pending")
         .order_by(Draft.id.desc())
         .limit(1)
     )
     window_open = MessagingCore.window_open(lead, now)
     new = messages_after(session, lead.id, after)
-    previous = session.get(Message, after) if after else None
+    previous = get_in_workspace(session, Message, after, DEFAULT_WORKSPACE_ID) if after else None
     # The deliveries tally says that a tick moved, not which: redraw those the page shows.
     moved = seen is None or seen.deliveries != now_at.deliveries
     ticks = delivered(session, lead.id, first + 1, after) if moved else []
@@ -561,7 +568,11 @@ def send_draft(
     """
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead_id = session.scalar(select(Draft.lead_id).where(Draft.id == draft_id))
+        lead_id = session.scalar(
+            for_workspace(select(Draft.lead_id), Draft, DEFAULT_WORKSPACE_ID).where(
+                Draft.id == draft_id
+            )
+        )
         if lead_id is None:
             raise HTTPException(404, "No such draft")
         if final_text is not None:
@@ -600,7 +611,11 @@ def send_draft(
             # The draft stays pending; the page comes back with what the owner meant to send,
             # in the composer: their edit, or the draft itself when they sent it as drafted.
             if final_text is None:
-                final_text = session.scalar(select(Draft.reply).where(Draft.id == draft_id))
+                final_text = session.scalar(
+                    for_workspace(select(Draft.reply), Draft, DEFAULT_WORKSPACE_ID).where(
+                        Draft.id == draft_id
+                    )
+                )
             return _send_failed(
                 request,
                 lead_id,
@@ -660,11 +675,12 @@ def record_event(request: Request, lead_id: int, event: Annotated[str, Form()] =
     deps = request.app.state.deps
     now = deps.clock()
     with deps.session_factory() as session:
-        lead = session.get(Lead, lead_id, with_for_update=True)
+        lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID, with_for_update=True)
         if lead is None:
             raise HTTPException(404, "No such lead")
         session.add(
             LeadEvent(
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 lead_id=lead_id,
                 external_id=f"{stages.DESK_PREFIX}{uuid.uuid4()}",
                 event=event,
@@ -688,7 +704,7 @@ def handled(request: Request, lead_id: int) -> Response:
 
 
 def _require_lead(session: Session, lead_id: int) -> None:
-    if session.get(Lead, lead_id) is None:
+    if get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID) is None:
         raise HTTPException(404, "No such lead")
 
 
@@ -910,7 +926,7 @@ LEAD_EVENTS = 10
 def _lead_events(session: Session, lead_id: int, now: datetime, zone: ZoneInfo) -> list[dict]:
     """What the business's own system said happened to the lead (BW-73), newest first."""
     rows = session.scalars(
-        select(LeadEvent)
+        for_workspace(select(LeadEvent), LeadEvent, DEFAULT_WORKSPACE_ID)
         .where(LeadEvent.lead_id == lead_id)
         .order_by(LeadEvent.occurred_at.desc(), LeadEvent.id.desc())
         .limit(LEAD_EVENTS)

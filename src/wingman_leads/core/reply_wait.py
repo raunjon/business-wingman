@@ -9,11 +9,12 @@ knowledge's settings.yaml applies.
 from dataclasses import dataclass
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wingman_leads.db.models import ReplyWaitSetting
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 
-_ROW_ID = 1
 # Five minutes: past that a lead is left waiting long after they stopped typing.
 MAX_SECONDS = 300
 
@@ -25,8 +26,15 @@ class ReplyWait:
     from_settings_page: bool
 
 
+def _row(session: Session) -> ReplyWaitSetting | None:
+    """The workspace's only row, if it has one."""
+    return session.scalar(
+        for_workspace(select(ReplyWaitSetting), ReplyWaitSetting, DEFAULT_WORKSPACE_ID)
+    )
+
+
 def stored_seconds(session: Session) -> int | None:
-    row = session.get(ReplyWaitSetting, _ROW_ID)
+    row = _row(session)
     return None if row is None else row.seconds
 
 
@@ -46,9 +54,11 @@ def save_wait(session: Session, raw: str, *, now: datetime) -> int:
             f"The wait must be a whole number of seconds from 0 to {MAX_SECONDS}, not '{text}'."
         )
     seconds = int(text)
-    row = session.get(ReplyWaitSetting, _ROW_ID)
+    row = _row(session)
     if row is None:
-        session.add(ReplyWaitSetting(id=_ROW_ID, seconds=seconds, changed_at=now))
+        session.add(
+            ReplyWaitSetting(workspace_id=DEFAULT_WORKSPACE_ID, seconds=seconds, changed_at=now)
+        )
     else:
         row.seconds, row.changed_at = seconds, now
     session.commit()
@@ -57,7 +67,7 @@ def save_wait(session: Session, raw: str, *, now: datetime) -> int:
 
 def clear_wait(session: Session) -> None:
     """Forget the owner's choice: settings.yaml applies again."""
-    row = session.get(ReplyWaitSetting, _ROW_ID)
+    row = _row(session)
     if row is not None:
         session.delete(row)
     session.commit()

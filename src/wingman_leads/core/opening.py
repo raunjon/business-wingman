@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.assistant.models import DraftingChoice, supported_model
 from wingman_leads.core import spend
 from wingman_leads.db.models import LeadBrief, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import Knowledge, Offering
 
 log = logging.getLogger(__name__)
@@ -62,7 +63,11 @@ class Opening:
 
 def current(session: Session, lead_id: int) -> Opening:
     """The cached line, and whether the conversation moved on since."""
-    brief = session.scalar(select(LeadBrief).where(LeadBrief.lead_id == lead_id))
+    brief = session.scalar(
+        for_workspace(select(LeadBrief), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+            LeadBrief.lead_id == lead_id
+        )
+    )
     if brief is None or brief.opening_line is None:
         return Opening(None, False, None)
     stale = brief.opening_message_id != _newest(session, lead_id)
@@ -103,21 +108,29 @@ def suggest(
 
 def brief_row(session: Session, lead_id: int) -> LeadBrief:
     """The lead's brief row, made when first needed."""
-    brief = session.scalar(select(LeadBrief).where(LeadBrief.lead_id == lead_id))
+    brief = session.scalar(
+        for_workspace(select(LeadBrief), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+            LeadBrief.lead_id == lead_id
+        )
+    )
     if brief is None:
-        brief = LeadBrief(lead_id=lead_id, notes="")
+        brief = LeadBrief(workspace_id=DEFAULT_WORKSPACE_ID, lead_id=lead_id, notes="")
         session.add(brief)
         session.flush()
     return brief
 
 
 def _newest(session: Session, lead_id: int) -> int | None:
-    return session.scalar(select(func.max(Message.id)).where(Message.lead_id == lead_id))
+    return session.scalar(
+        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+            Message.lead_id == lead_id
+        )
+    )
 
 
 def _turns(session: Session, lead_id: int) -> list[Turn]:
     rows = session.scalars(
-        select(Message)
+        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
         .where(Message.lead_id == lead_id, Message.body.is_not(None))
         .order_by(Message.id.desc())
         .limit(HISTORY)

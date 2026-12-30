@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.schema import Signal
 from wingman_leads.db.models import LeadSignal, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import BUILTIN_SIGNALS, SignalDef
 
 # How far back a quote is looked for: the messages the drafter sees, with room to spare.
@@ -46,7 +47,7 @@ def verified(
     """The listed signals whose quote is in the lead's text messages up to `up_to_message_id`,
     each with the newest such message's id. One per type: the first the model gave."""
     messages = session.execute(
-        select(Message.id, Message.body)
+        for_workspace(select(Message.id, Message.body), Message, DEFAULT_WORKSPACE_ID)
         .where(
             Message.lead_id == lead_id,
             Message.direction == "in",
@@ -88,14 +89,16 @@ def checked(
 def current(session: Session, lead_id: int) -> list[LeadSignal]:
     """The lead's latest signal of each type, newest first."""
     latest = (
-        select(func.max(LeadSignal.id))
+        for_workspace(select(func.max(LeadSignal.id)), LeadSignal, DEFAULT_WORKSPACE_ID)
         .where(LeadSignal.lead_id == lead_id)
         .group_by(LeadSignal.type)
         .scalar_subquery()
     )
     return list(
         session.scalars(
-            select(LeadSignal).where(LeadSignal.id.in_(latest)).order_by(LeadSignal.id.desc())
+            for_workspace(select(LeadSignal), LeadSignal, DEFAULT_WORKSPACE_ID)
+            .where(LeadSignal.id.in_(latest))
+            .order_by(LeadSignal.id.desc())
         )
     )
 
@@ -119,6 +122,7 @@ def record(
         if before is not None and (before.strength, before.kind) == (signal.strength, signal.kind):
             continue
         row = LeadSignal(
+            workspace_id=DEFAULT_WORKSPACE_ID,
             lead_id=lead_id,
             type=signal.type,
             strength=signal.strength,

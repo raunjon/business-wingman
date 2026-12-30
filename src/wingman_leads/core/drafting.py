@@ -8,6 +8,7 @@ model is used.
 
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.models import (
@@ -18,9 +19,15 @@ from wingman_leads.assistant.models import (
     supported_model,
 )
 from wingman_leads.db.models import DraftingSetting
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.settings import Settings
 
-_ROW_ID = 1
+
+def _row(session: Session) -> DraftingSetting | None:
+    """The workspace's only row, if it has one."""
+    return session.scalar(
+        for_workspace(select(DraftingSetting), DraftingSetting, DEFAULT_WORKSPACE_ID)
+    )
 
 
 def starting_choice(settings: Settings) -> DraftingChoice:
@@ -29,7 +36,7 @@ def starting_choice(settings: Settings) -> DraftingChoice:
 
 
 def current_choice(session: Session, settings: Settings) -> DraftingChoice:
-    row = session.get(DraftingSetting, _ROW_ID)
+    row = _row(session)
     # A stored model that this version no longer supports falls back to the starting values,
     # rather than failing every draft.
     if row is None or supported_model(row.model) is None:
@@ -45,9 +52,14 @@ def save_choice(session: Session, model: str, effort: str, *, now: datetime) -> 
         raise ValueError(f"'{model}' is not a model Wingman supports. Choose one of: {names}.")
     if effort not in EFFORTS:
         raise ValueError(f"'{effort}' is not an effort level. Choose low, medium or high.")
-    row = session.get(DraftingSetting, _ROW_ID)
+    row = _row(session)
     if row is None:
-        row = DraftingSetting(id=_ROW_ID, model=model, effort=effort, changed_at=now)
+        row = DraftingSetting(
+            workspace_id=DEFAULT_WORKSPACE_ID,
+            model=model,
+            effort=effort,
+            changed_at=now,
+        )
         session.add(row)
     else:
         row.model, row.effort, row.changed_at = model, effort, now

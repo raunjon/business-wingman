@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.channels.base import ChannelError
 from wingman_leads.core import lead_offerings, template_sends
 from wingman_leads.db.models import Lead, TemplateSend
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, get_in_workspace
 from wingman_leads.web.auth import require_login
 
 router = APIRouter(dependencies=[Depends(require_login)])
@@ -52,6 +53,7 @@ def _send_by_hand(request: Request, lead_id: int, name: str, given: dict[str, st
             template_sends.retire(session, lead.id, template.name, deps.clock())
             session.add(
                 TemplateSend(
+                    workspace_id=DEFAULT_WORKSPACE_ID,
                     lead_id=lead.id,
                     template=template.name,
                     language=template.language,
@@ -107,7 +109,7 @@ def _decide(
 
 
 def _lead(session: Session, lead_id: int) -> Lead:
-    lead = session.get(Lead, lead_id)
+    lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID)
     if lead is None:
         raise HTTPException(404, "No such lead")
     return lead

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.core import redraft
 from wingman_leads.core.views import OfferingChoice
 from wingman_leads.db.models import Lead, LeadOffering
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge, Offering
 
 # Rows that settle a lead's offering: once one exists, the model's guess no longer counts.
@@ -49,7 +50,9 @@ def current_many(session: Session, lead_ids: Iterable[int], k: Knowledge) -> dic
     rows: dict[int, list[LeadOffering]] = defaultdict(list)
     if ids:
         found = session.scalars(
-            select(LeadOffering).where(LeadOffering.lead_id.in_(ids)).order_by(LeadOffering.id)
+            for_workspace(select(LeadOffering), LeadOffering, DEFAULT_WORKSPACE_ID)
+            .where(LeadOffering.lead_id.in_(ids))
+            .order_by(LeadOffering.id)
         )
         for row in found:
             rows[row.lead_id].append(row)
@@ -77,7 +80,12 @@ def from_ad(session: Session, lead_id: int, ad_id: str | None, k: Knowledge, now
     _before_change(session, lead_id, k, now)
     session.add(
         LeadOffering(
-            lead_id=lead_id, offering_id=offering_id, how="ad", ad_id=ad_id, created_at=now
+            workspace_id=DEFAULT_WORKSPACE_ID,
+            lead_id=lead_id,
+            offering_id=offering_id,
+            how="ad",
+            ad_id=ad_id,
+            created_at=now,
         )
     )
     session.flush()
@@ -93,7 +101,7 @@ def from_model(
     if not offering_id or _offering(k, offering_id) is None or _settled(session, lead_id, k):
         return
     last = session.scalar(
-        select(LeadOffering.offering_id)
+        for_workspace(select(LeadOffering.offering_id), LeadOffering, DEFAULT_WORKSPACE_ID)
         .where(LeadOffering.lead_id == lead_id, LeadOffering.how == "model")
         .order_by(LeadOffering.id.desc())
         .limit(1)
@@ -101,7 +109,15 @@ def from_model(
     if last == offering_id:
         return
     _before_change(session, lead_id, k, now)
-    session.add(LeadOffering(lead_id=lead_id, offering_id=offering_id, how="model", created_at=now))
+    session.add(
+        LeadOffering(
+            workspace_id=DEFAULT_WORKSPACE_ID,
+            lead_id=lead_id,
+            offering_id=offering_id,
+            how="model",
+            created_at=now,
+        )
+    )
     session.flush()
 
 
@@ -116,10 +132,14 @@ def choose(session: Session, lead_id: int, offering_id: str, k: Knowledge, now: 
     if _offering(k, offering_id) is None:
         raise ValueError(f"unknown offering '{offering_id}'")
     # Locked first, as receiving a message and publishing a draft do, so they take turns.
-    lead = session.scalars(select(Lead).where(Lead.id == lead_id).with_for_update()).one()
+    lead = session.scalars(
+        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        .where(Lead.id == lead_id)
+        .with_for_update()
+    ).one()
     before = current(session, lead_id, k)
     last = session.scalar(
-        select(LeadOffering.offering_id)
+        for_workspace(select(LeadOffering.offering_id), LeadOffering, DEFAULT_WORKSPACE_ID)
         .where(LeadOffering.lead_id == lead_id, LeadOffering.how == "owner")
         .order_by(LeadOffering.id.desc())
         .limit(1)
@@ -127,7 +147,15 @@ def choose(session: Session, lead_id: int, offering_id: str, k: Knowledge, now: 
     if last == offering_id:
         return
     _before_change(session, lead_id, k, now)
-    session.add(LeadOffering(lead_id=lead_id, offering_id=offering_id, how="owner", created_at=now))
+    session.add(
+        LeadOffering(
+            workspace_id=DEFAULT_WORKSPACE_ID,
+            lead_id=lead_id,
+            offering_id=offering_id,
+            how="owner",
+            created_at=now,
+        )
+    )
     session.flush()
     if before is not None and before.offering_id == offering_id:
         return
@@ -150,7 +178,7 @@ def _settled(session: Session, lead_id: int, k: Knowledge) -> bool:
     known = [o.id for o in k.offerings]
     return (
         session.scalar(
-            select(LeadOffering.id)
+            for_workspace(select(LeadOffering.id), LeadOffering, DEFAULT_WORKSPACE_ID)
             .where(
                 LeadOffering.lead_id == lead_id,
                 LeadOffering.how.in_(_SETTLED),
@@ -171,6 +199,6 @@ def _before_change(session: Session, lead_id: int, k: Knowledge, now: datetime) 
     before the lead's offering changes, not at the next worker pass."""
     from wingman_leads.core import conversions  # it reads this module
 
-    lead = session.get(Lead, lead_id)
+    lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID)
     if lead is not None:
         conversions.detect(session, lead, k, now)

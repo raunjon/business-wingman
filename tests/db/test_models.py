@@ -153,7 +153,7 @@ def test_category_setting(session, now):
     session.commit()
     session.expunge_all()
 
-    assert session.get(CategorySetting, "pricing").mode == "auto"
+    assert session.get(CategorySetting, (1, "pricing")).mode == "auto"
 
 
 def test_delete_lead_with_message_linked_to_draft(session):

@@ -20,6 +20,7 @@ from wingman_leads.assistant.schema import DraftOutcome, HistoryItem, LeadStatus
 from wingman_leads.checks.run import run_checks
 from wingman_leads.core import lead_facts, lead_offerings, lead_status, spend
 from wingman_leads.db.models import Lead, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge
 
 # As many messages as a real draft reads (core.worker.HISTORY_MESSAGES).
@@ -124,11 +125,11 @@ def try_draft(
 
 
 def _lead_inputs(session: Session, lead_id: int, k: Knowledge) -> _Inputs:
-    lead = session.get(Lead, lead_id)
+    lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID)
     if lead is None:
         raise TryRefused("unknown_lead", NOT_A_LEAD)
     recent = session.scalars(
-        select(Message)
+        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
         .where(Message.lead_id == lead_id)
         .order_by(Message.id.desc())
         .limit(HISTORY_MESSAGES)

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.core import spend
 from wingman_leads.db.models import TemplateDraft
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.setup_agent.drafter import DraftRun
 from wingman_leads.setup_agent.drafts import Draft, check_draft
 
@@ -64,7 +65,7 @@ def current(session: Session) -> list[TemplateDraft]:
     """The drafts still in play (not discarded), newest first."""
     return list(
         session.scalars(
-            select(TemplateDraft)
+            for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID)
             .where(TemplateDraft.state != DISCARDED)
             .order_by(TemplateDraft.id.desc())
         )
@@ -75,6 +76,7 @@ def start(
     session: Session, run: DraftRun, now: datetime, api_key_id: int | None = None
 ) -> TemplateDraft:
     row = TemplateDraft(
+        workspace_id=DEFAULT_WORKSPACE_ID,
         created_at=now,
         updated_at=now,
         purpose=run.purpose,

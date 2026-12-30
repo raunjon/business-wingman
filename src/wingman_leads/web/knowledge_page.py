@@ -30,6 +30,7 @@ from sqlalchemy import select
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.core import draft_try
 from wingman_leads.db.models import Lead
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge import forms
 from wingman_leads.knowledge.check import RULES_FILE, SIGNALS_FILE, path_notices
 from wingman_leads.knowledge.github import commit_url
@@ -360,7 +361,9 @@ def _render_try(
     deps = request.app.state.deps
     with deps.session_factory() as session:
         leads = session.execute(
-            select(Lead.id, Lead.display_name, Lead.external_id)
+            for_workspace(
+                select(Lead.id, Lead.display_name, Lead.external_id), Lead, DEFAULT_WORKSPACE_ID
+            )
             .order_by(Lead.id.desc())
             .limit(TRY_LEADS)
         ).all()

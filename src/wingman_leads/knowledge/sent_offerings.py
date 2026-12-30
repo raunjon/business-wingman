@@ -10,12 +10,12 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.models import SentOfferings
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 
-ROW_ID = 1
 # The event's `how` for a version made live by sending offerings or forgetting them.
 HOW = "sent"
 
@@ -31,6 +31,11 @@ def canonical(offerings: list) -> bytes:
     return json.dumps(offerings, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
+def _row(session: Session) -> SentOfferings | None:
+    """The workspace's only row, if it has one."""
+    return session.scalar(for_workspace(select(SentOfferings), SentOfferings, DEFAULT_WORKSPACE_ID))
+
+
 class SentOfferingsStore:
     def __init__(self, session_factory: sessionmaker[Session]):
         self._sessions = session_factory
@@ -41,16 +46,22 @@ class SentOfferingsStore:
         with self._sessions() as session:
             if not inspect(session.connection()).has_table(SentOfferings.__tablename__):
                 return None
-            row = session.get(SentOfferings, ROW_ID)
+            row = _row(session)
             return Sent(row.body.encode("utf-8"), row.sent_at) if row is not None else None
 
     def save(self, body: bytes, at: datetime, went_live: str | None) -> None:
         """Keep `body` as the sent offerings; with `went_live`, the new version it made live is
         announced in the same commit."""
         with self._sessions() as session:
-            row = session.get(SentOfferings, ROW_ID)
+            row = _row(session)
             if row is None:
-                session.add(SentOfferings(id=ROW_ID, body=body.decode("utf-8"), sent_at=at))
+                session.add(
+                    SentOfferings(
+                        workspace_id=DEFAULT_WORKSPACE_ID,
+                        body=body.decode("utf-8"),
+                        sent_at=at,
+                    )
+                )
             else:
                 row.body, row.sent_at = body.decode("utf-8"), at
             self._announce(session, went_live, at)
@@ -60,7 +71,7 @@ class SentOfferingsStore:
         """Forget the sent offerings; with `went_live`, announce the version the folder's made
         live, in the same commit."""
         with self._sessions() as session:
-            row = session.get(SentOfferings, ROW_ID)
+            row = _row(session)
             if row is not None:
                 session.delete(row)
             self._announce(session, went_live, at)

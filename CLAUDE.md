@@ -35,10 +35,16 @@ new kind of bug.
     `desk.js` must keep what the owner is typing (`keepTypedBox`, `keepEditedProposal`).
   - **Offering and knowledge changes:** judge things against the lead's offering and the knowledge at the time
     they happen. A change of offering (`core/lead_offerings.py`) settles what was pending first.
+  - **Workspaces:** every table of business data has a `workspace_id`; every query goes through
+    `db/scope.py` (`for_workspace`, `get_in_workspace`) and every insert sets it
+    (`tests/db/test_scope.py` checks both). Uniqueness is within a workspace. Scope the select that
+    reads the table, never an outer select of subqueries or an outer-joined model.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade
-    on a database with rows that reference the table.
+    on a database with rows that reference the table. A downgrade must leave rows the older code
+    can find (a one-row setting it reads by id 1), and rows written with an explicit id leave
+    Postgres's sequence behind: move it before inserts rely on it.
   - **Events after a change:** an event written in a later commit than the change it reports
     is lost if Wingman stops in between, and a retry sees no change. Write it in the same
     commit, or keep a mark on the row of what was announced so a retry sends it.

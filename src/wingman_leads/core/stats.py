@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, aliased
 
 from wingman_leads.core.messaging import REPLY_WINDOW
 from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 
 PERIODS = ("today", "week")
 
@@ -70,19 +71,27 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
         )
 
     # New leads.
-    t, w = session.execute(select(*per_period(Lead.created_at))).one()
+    t, w = session.execute(
+        for_workspace(select(*per_period(Lead.created_at)), Lead, DEFAULT_WORKSPACE_ID)
+    ).one()
     numbers["today"].new_leads, numbers["week"].new_leads = t, w
 
     # Messages in and out.
     t_in, w_in = per_period(Message.created_at, Message.direction == "in")
     t_out, w_out = per_period(Message.created_at, Message.direction == "out")
-    row = session.execute(select(t_in, w_in, t_out, w_out).where(Message.created_at >= week)).one()
+    row = session.execute(
+        for_workspace(select(t_in, w_in, t_out, w_out), Message, DEFAULT_WORKSPACE_ID).where(
+            Message.created_at >= week
+        )
+    ).one()
     numbers["today"].messages_in, numbers["week"].messages_in = row[0], row[1]
     numbers["today"].messages_out, numbers["week"].messages_out = row[2], row[3]
 
     # Replies by how they went out.
     rows = session.execute(
-        select(Draft.status, *per_period(Message.created_at))
+        for_workspace(
+            select(Draft.status, *per_period(Message.created_at)), Message, DEFAULT_WORKSPACE_ID
+        )
         .select_from(Message)
         .outerjoin(Draft, Draft.id == Message.draft_id)
         .where(went_out, Message.created_at >= week)
@@ -105,7 +114,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
     # closes 24 elapsed hours after it, so compare the message's time with the period's start
     # moved back 24 h, in UTC (in local time a DST change would make that 23 or 25 h).
     replied = aliased(Message)
-    answered = exists().where(
+    answered = for_workspace(exists(), replied, DEFAULT_WORKSPACE_ID).where(
         replied.lead_id == Lead.id,
         replied.direction == "out",
         or_(replied.delivery_status.is_(None), replied.delivery_status != "failed"),
@@ -117,7 +126,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
         for start in (today_from, week_from)
     )
     t, w = session.execute(
-        select(closed_today, closed_week).where(
+        for_workspace(select(closed_today, closed_week), Lead, DEFAULT_WORKSPACE_ID).where(
             Lead.last_inbound_at.is_not(None),
             Lead.last_inbound_at >= week_from,
             Lead.last_inbound_at <= now - REPLY_WINDOW,
@@ -140,24 +149,32 @@ def _first_reply_waits(session: Session, *, since: datetime) -> list[tuple[datet
     # Leads we replied to since `since`, with their last reply before it (None if there's none).
     earlier = aliased(Message)
     anchors = (
-        select(
-            Message.lead_id.label("lead_id"),
-            select(func.max(earlier.created_at))
-            .where(
-                earlier.lead_id == Message.lead_id,
-                earlier.direction == "out",
-                or_(earlier.delivery_status.is_(None), earlier.delivery_status != "failed"),
-                earlier.created_at < since,
-            )
-            .scalar_subquery()
-            .label("anchor"),
+        for_workspace(
+            select(
+                Message.lead_id.label("lead_id"),
+                for_workspace(select(func.max(earlier.created_at)), earlier, DEFAULT_WORKSPACE_ID)
+                .where(
+                    earlier.lead_id == Message.lead_id,
+                    earlier.direction == "out",
+                    or_(earlier.delivery_status.is_(None), earlier.delivery_status != "failed"),
+                    earlier.created_at < since,
+                )
+                .scalar_subquery()
+                .label("anchor"),
+            ),
+            Message,
+            DEFAULT_WORKSPACE_ID,
         )
         .where(went_out, Message.created_at >= since)
         .group_by(Message.lead_id)
         .subquery()
     )
     rows = session.execute(
-        select(Message.lead_id, Message.direction, Message.created_at, went_out)
+        for_workspace(
+            select(Message.lead_id, Message.direction, Message.created_at, went_out),
+            Message,
+            DEFAULT_WORKSPACE_ID,
+        )
         .join(anchors, anchors.c.lead_id == Message.lead_id)
         .where(or_(anchors.c.anchor.is_(None), Message.created_at > anchors.c.anchor))
         .order_by(Message.lead_id, Message.created_at, Message.id)

@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.core import signals
 from wingman_leads.db.models import Lead, LeadInterest, LeadSignal
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import InterestRule, InterestRules
 
 # How stale a lead's interest may get before a worker pass works it out again.
@@ -93,6 +94,7 @@ def rescore(
     if not changed:
         return None
     snapshot = LeadInterest(
+        workspace_id=DEFAULT_WORKSPACE_ID,
         lead_id=lead.id,
         level=level,
         reasons=reasons,
@@ -119,7 +121,7 @@ def sweep_query(rules: InterestRules, now: datetime) -> Select[tuple[Lead]]:
     the same lead (and send its change twice): a lead another pass, or a draft being published,
     holds is skipped and left for the next pass."""
     return (
-        select(Lead)
+        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
         .where(
             # A lead waiting for a draft is scored when the draft is written.
             Lead.draft_due_at.is_(None),

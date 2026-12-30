@@ -20,6 +20,7 @@ from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.core.events import emit, message_data
 from wingman_leads.db.models import DeliveryReport, Draft, Lead, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
 
 log = logging.getLogger(__name__)
@@ -83,14 +84,16 @@ def record_status(
     # Twice at most: the message can commit between the UPDATE and the check that it exists.
     for _ in range(2):
         changed = session.execute(
-            update(Message)
+            for_workspace(update(Message), Message, DEFAULT_WORKSPACE_ID)
             .where(*same_message, allowed)
             .values(**values)
             .execution_options(synchronize_session=False)
         )
         if changed.rowcount == 1:
             session.expire_all()
-            message = session.scalars(select(Message).where(*same_message)).one()
+            message = session.scalars(
+                for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID).where(*same_message)
+            ).one()
             emit(
                 session,
                 "message.status_changed",
@@ -105,10 +108,13 @@ def record_status(
                 at,
             )
             return message if status == "failed" else None
-        if session.scalar(select(exists().where(*same_message))):
+        if session.scalar(
+            select(for_workspace(exists(), Message, DEFAULT_WORKSPACE_ID).where(*same_message))
+        ):
             continue
         session.add(
             DeliveryReport(
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 channel=channel,
                 external_message_id=external_message_id,
                 status=status,
@@ -129,9 +135,9 @@ def apply_waiting_reports(
     """Apply the waiting reports whose message is stored now, oldest first, and drop those
     nobody claimed within REPORT_TTL. Returns the failures that reopened a lead. Flushes."""
     claimed = session.scalars(
-        select(DeliveryReport)
+        for_workspace(select(DeliveryReport), DeliveryReport, DEFAULT_WORKSPACE_ID)
         .where(
-            exists().where(
+            for_workspace(exists(), Message, DEFAULT_WORKSPACE_ID).where(
                 Message.channel == DeliveryReport.channel,
                 Message.external_id == DeliveryReport.external_message_id,
                 Message.direction == "out",
@@ -156,7 +162,11 @@ def apply_waiting_reports(
             failure = handle_failure(session, failed, now=now, knowledge_version=knowledge_version)
             if failure is not None:
                 failures.append(failure)
-    session.execute(delete(DeliveryReport).where(DeliveryReport.received_at < now - REPORT_TTL))
+    session.execute(
+        for_workspace(delete(DeliveryReport), DeliveryReport, DEFAULT_WORKSPACE_ID).where(
+            DeliveryReport.received_at < now - REPORT_TTL
+        )
+    )
     session.flush()
     return failures
 
@@ -206,7 +216,7 @@ def needs_answer_again(
     # Serialised with the worker publishing a draft and with the owner's actions for this lead
     # (they take the same lock), so each sees what the other committed.
     session.execute(
-        update(Lead)
+        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
         .where(Lead.id == lead.id)
         .values(draft_claimed_at=Lead.draft_claimed_at)
         .execution_options(synchronize_session=False)
@@ -216,7 +226,7 @@ def needs_answer_again(
     # this one (`record_outbound`). The id only breaks a tie between equal times.
     answered_since = session.scalar(
         select(
-            exists().where(
+            for_workspace(exists(), Message, DEFAULT_WORKSPACE_ID).where(
                 Message.lead_id == lead.id,
                 Message.direction == "out",
                 or_(
@@ -232,7 +242,7 @@ def needs_answer_again(
         return None
     warning = f"Your reply didn't reach {lead.display_name or 'the lead'}. {reason}"
     draft = session.scalar(
-        select(Draft)
+        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
         .where(Draft.lead_id == lead.id, Draft.status == "pending")
         .execution_options(populate_existing=True)
         .order_by(Draft.id.desc())
@@ -240,11 +250,12 @@ def needs_answer_again(
     )
     if draft is None:
         latest_inbound = session.scalar(
-            select(func.max(Message.id)).where(
+            for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
                 Message.lead_id == lead.id, Message.direction == "in"
             )
         )
         draft = Draft(
+            workspace_id=DEFAULT_WORKSPACE_ID,
             lead_id=lead.id,
             reply="",
             needs_human=True,

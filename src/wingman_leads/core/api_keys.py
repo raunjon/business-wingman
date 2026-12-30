@@ -20,6 +20,7 @@ from sqlalchemy import Engine, case, delete, func, insert, or_, select, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.db.models import ApiCall, ApiKey, ClaudeCall
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 
 # Every secret made here starts with this, so a leaked one is easy to recognise.
 SECRET_PREFIX = "wm_live_"
@@ -79,6 +80,7 @@ def create(session: Session, name: str, now: datetime) -> tuple[ApiKey, str]:
         raise ValueError(f"A key's name can be at most {NAME_MAX} characters.")
     secret = SECRET_PREFIX + secrets.token_urlsafe(32)
     key = ApiKey(
+        workspace_id=DEFAULT_WORKSPACE_ID,
         name=name,
         source="dashboard",
         secret_hash=hash_secret(secret),
@@ -93,7 +95,7 @@ def create(session: Session, name: str, now: datetime) -> tuple[ApiKey, str]:
 def revoke(session: Session, key_id: int, now: datetime) -> ApiKey | None:
     """Revoke the key at once; None if there is no such key. Revoking twice keeps the first
     time."""
-    key = session.get(ApiKey, key_id)
+    key = get_in_workspace(session, ApiKey, key_id, DEFAULT_WORKSPACE_ID)
     if key is None:
         return None
     if key.revoked_at is None:
@@ -105,7 +107,11 @@ def revoke(session: Session, key_id: int, now: datetime) -> ApiKey | None:
 def all_keys(session: Session) -> list[ApiKey]:
     """Every key, live ones first, then newest first."""
     return list(
-        session.scalars(select(ApiKey).order_by(ApiKey.revoked_at.is_not(None), ApiKey.id.desc()))
+        session.scalars(
+            for_workspace(select(ApiKey), ApiKey, DEFAULT_WORKSPACE_ID).order_by(
+                ApiKey.revoked_at.is_not(None), ApiKey.id.desc()
+            )
+        )
     )
 
 
@@ -114,7 +120,7 @@ def find(session: Session, secret: str) -> Caller | None:
     if not secret:
         return None
     row = session.execute(
-        select(ApiKey.id, ApiKey.name).where(
+        for_workspace(select(ApiKey.id, ApiKey.name), ApiKey, DEFAULT_WORKSPACE_ID).where(
             ApiKey.secret_hash == hash_secret(secret), ApiKey.revoked_at.is_(None)
         )
     ).first()
@@ -125,14 +131,21 @@ def sync_env_key(session: Session, secret: str | None, now: datetime) -> None:
     """Keep `WINGMAN_API_KEY` as the key "from .env". A key from an earlier `.env` value (or
     from `.env` when it no longer sets one) is revoked; one the owner revoked stays revoked."""
     wanted = hash_secret(secret) if secret else None
-    for key in session.scalars(select(ApiKey).where(ApiKey.source == "env")):
+    for key in session.scalars(
+        for_workspace(select(ApiKey), ApiKey, DEFAULT_WORKSPACE_ID).where(ApiKey.source == "env")
+    ):
         if key.secret_hash != wanted and key.revoked_at is None:
             key.revoked_at = now
     if wanted is not None:
-        known = session.scalar(select(ApiKey).where(ApiKey.secret_hash == wanted))
+        known = session.scalar(
+            for_workspace(select(ApiKey), ApiKey, DEFAULT_WORKSPACE_ID).where(
+                ApiKey.secret_hash == wanted
+            )
+        )
         if known is None:
             session.add(
                 ApiKey(
+                    workspace_id=DEFAULT_WORKSPACE_ID,
                     name=ENV_NAME,
                     source="env",
                     secret_hash=wanted,
@@ -159,6 +172,7 @@ def record_call(
     with engine.begin() as connection:
         connection.execute(
             insert(ApiCall).values(
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 api_key_id=key_id,
                 method=method,
                 route=(route or NO_ROUTE)[:200],
@@ -169,7 +183,7 @@ def record_call(
             )
         )
         connection.execute(
-            update(ApiKey)
+            for_workspace(update(ApiKey), ApiKey, DEFAULT_WORKSPACE_ID)
             .where(ApiKey.id == key_id)
             .where(or_(ApiKey.last_used_at.is_(None), ApiKey.last_used_at < at))
             .values(last_used_at=at)
@@ -179,7 +193,9 @@ def record_call(
 def prune(session: Session, now: datetime) -> int:
     """Delete usage rows older than `RETENTION_DAYS`; how many went."""
     gone = session.execute(
-        delete(ApiCall).where(ApiCall.at < now - timedelta(days=RETENTION_DAYS))
+        for_workspace(delete(ApiCall), ApiCall, DEFAULT_WORKSPACE_ID).where(
+            ApiCall.at < now - timedelta(days=RETENTION_DAYS)
+        )
     ).rowcount
     session.commit()
     return gone or 0
@@ -190,7 +206,11 @@ def usage(session: Session, start: date, end: date, key_id: int | None = None) -
     and above), and Claude calls, cost and tokens. Spend no key caused is under Wingman itself,
     left out when `key_id` picks one key. Newest day first, then by key (Wingman itself last)."""
     days: dict[tuple[date, int | None], UsageDay] = {}
-    names = dict(session.execute(select(ApiKey.id, ApiKey.name)).all())
+    names = dict(
+        session.execute(
+            for_workspace(select(ApiKey.id, ApiKey.name), ApiKey, DEFAULT_WORKSPACE_ID)
+        ).all()
+    )
 
     def row(day: date, kid: int | None) -> UsageDay:
         if (day, kid) not in days:
@@ -199,20 +219,28 @@ def usage(session: Session, start: date, end: date, key_id: int | None = None) -
 
     errors = func.sum(case((ApiCall.status >= 400, 1), else_=0))
     api = (
-        select(ApiCall.day, ApiCall.api_key_id, func.count(), errors)
+        for_workspace(
+            select(ApiCall.day, ApiCall.api_key_id, func.count(), errors),
+            ApiCall,
+            DEFAULT_WORKSPACE_ID,
+        )
         .where(ApiCall.day >= start, ApiCall.day <= end)
         .group_by(ApiCall.day, ApiCall.api_key_id)
     )
     unpriced = func.sum(case((ClaudeCall.cost_usd.is_(None), 1), else_=0))
     claude = (
-        select(
-            ClaudeCall.day,
-            ClaudeCall.api_key_id,
-            func.count(),
-            func.sum(ClaudeCall.cost_usd),
-            unpriced,
-            func.sum(ClaudeCall.input_tokens),
-            func.sum(ClaudeCall.output_tokens),
+        for_workspace(
+            select(
+                ClaudeCall.day,
+                ClaudeCall.api_key_id,
+                func.count(),
+                func.sum(ClaudeCall.cost_usd),
+                unpriced,
+                func.sum(ClaudeCall.input_tokens),
+                func.sum(ClaudeCall.output_tokens),
+            ),
+            ClaudeCall,
+            DEFAULT_WORKSPACE_ID,
         )
         .where(ClaudeCall.day >= start, ClaudeCall.day <= end)
         .group_by(ClaudeCall.day, ClaudeCall.api_key_id)

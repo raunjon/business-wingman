@@ -40,6 +40,7 @@ from wingman_leads.core.opening import ClaudeOpener, FakeOpener, OpeningWriter
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.drafts import DraftStore
 from wingman_leads.knowledge.github import Author, GitHubClient
 from wingman_leads.knowledge.holder import (
@@ -357,7 +358,9 @@ def _waiting_count(request: Request) -> int:
     """Drafts waiting for the owner, for the Queue link in every page's navigation."""
     with request.app.state.deps.session_factory() as session:
         return session.scalar(
-            select(func.count()).select_from(Draft).where(Draft.status == "pending")
+            for_workspace(select(func.count()), Draft, DEFAULT_WORKSPACE_ID)
+            .select_from(Draft)
+            .where(Draft.status == "pending")
         )
 
 

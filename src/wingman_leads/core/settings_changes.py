@@ -22,6 +22,7 @@ from wingman_leads.core import automation, events, template_sends
 from wingman_leads.core.drafting import current_choice, save_choice
 from wingman_leads.core.reply_wait import clear_wait, current_wait, save_wait, stored_seconds
 from wingman_leads.db.models import SettingsChange
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.settings import Settings
 
@@ -115,7 +116,11 @@ def reply_wait(
 
 def history(session: Session, limit: int = 100) -> list[SettingsChange]:
     """The latest changes, newest first."""
-    query = select(SettingsChange).order_by(SettingsChange.id.desc()).limit(limit)
+    query = (
+        for_workspace(select(SettingsChange), SettingsChange, DEFAULT_WORKSPACE_ID)
+        .order_by(SettingsChange.id.desc())
+        .limit(limit)
+    )
     return list(session.scalars(query))
 
 
@@ -149,6 +154,7 @@ def _note(
         return
     session.add(
         SettingsChange(
+            workspace_id=DEFAULT_WORKSPACE_ID,
             at=now,
             setting=setting,
             target=target,

@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from wingman_leads.channels.whatsapp_templates import TemplatesFetchError
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.db.models import SetupProposal, TemplateDraft
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, get_in_workspace
 from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
 from wingman_leads.knowledge.loader import read_folder
 from wingman_leads.setup_agent import draft_store, review, submission
@@ -259,7 +260,7 @@ def _run(request: Request, run: setup_page.RunState) -> RunOut:
     proposal = None
     if run.proposal_id is not None:
         with deps.session_factory() as session:
-            row = session.get(SetupProposal, run.proposal_id)
+            row = get_in_workspace(session, SetupProposal, run.proposal_id, DEFAULT_WORKSPACE_ID)
             proposal = _proposal(session, deps, row) if row is not None else None
     return RunOut(
         id=run.id,
@@ -272,7 +273,7 @@ def _run(request: Request, run: setup_page.RunState) -> RunOut:
 
 
 def _row(session, pid: int) -> SetupProposal:
-    row = session.get(SetupProposal, pid)
+    row = get_in_workspace(session, SetupProposal, pid, DEFAULT_WORKSPACE_ID)
     if row is None:
         raise ApiError(404, "proposal_not_found", "No setup proposal with this id.")
     return row
@@ -630,7 +631,7 @@ def _existing(deps) -> list[str]:
 
 
 def _draft_row(session, did: int) -> TemplateDraft:
-    row = session.get(TemplateDraft, did)
+    row = get_in_workspace(session, TemplateDraft, did, DEFAULT_WORKSPACE_ID)
     if row is None:
         raise ApiError(404, "draft_not_found", "No template draft with this id.")
     return row

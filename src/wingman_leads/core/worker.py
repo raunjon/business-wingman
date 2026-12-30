@@ -48,6 +48,7 @@ from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import CategorySetting, Draft, Lead, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
 
@@ -169,7 +170,9 @@ def process_due(
     _rescore_interest(session, now, knowledge)
 
     due_ids = session.scalars(
-        select(Lead.id).where(Lead.draft_due_at <= now).order_by(Lead.draft_due_at, Lead.id)
+        for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID)
+        .where(Lead.draft_due_at <= now)
+        .order_by(Lead.draft_due_at, Lead.id)
     ).all()
     session.commit()
 
@@ -273,7 +276,7 @@ def _claim(session: Session, lead_id: int, pass_now: datetime, now: datetime) ->
     """Claim the lead at `now` and return its due time, or None if someone else holds it."""
     lease_start = now - timedelta(seconds=CLAIM_LEASE_SECONDS)
     claimed = session.execute(
-        update(Lead)
+        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
         .where(
             Lead.id == lead_id,
             Lead.draft_due_at <= pass_now,
@@ -285,7 +288,11 @@ def _claim(session: Session, lead_id: int, pass_now: datetime, now: datetime) ->
     if claimed.rowcount != 1:
         session.rollback()
         return None
-    due_at = session.scalar(select(Lead.draft_due_at).where(Lead.id == lead_id))
+    due_at = session.scalar(
+        for_workspace(select(Lead.draft_due_at), Lead, DEFAULT_WORKSPACE_ID).where(
+            Lead.id == lead_id
+        )
+    )
     session.commit()
     return due_at
 
@@ -297,7 +304,9 @@ def _read(
     now: nothing unanswered, or a message since the claim has postponed the due time."""
     lead = _fresh_lead(session, lead_id)
     # Only inbound ids count: an outbound reply sent late must never hide a newer inbound.
-    unanswered = select(Message).where(Message.lead_id == lead_id, Message.direction == "in")
+    unanswered = for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID).where(
+        Message.lead_id == lead_id, Message.direction == "in"
+    )
     if lead.resolved_up_to_message_id is not None:
         unanswered = unanswered.where(Message.id > lead.resolved_up_to_message_id)
     pending = session.scalars(unanswered.order_by(Message.id)).all()
@@ -305,7 +314,7 @@ def _read(
         return None
 
     recent = session.scalars(
-        select(Message)
+        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
         .where(Message.lead_id == lead_id)
         .order_by(Message.id.desc())
         .limit(HISTORY_MESSAGES)
@@ -392,7 +401,9 @@ def _publish(
     spend.for_draft(session, draft, outcome, now)
 
     latest_inbound = session.scalar(
-        select(func.max(Message.id)).where(Message.lead_id == lead.id, Message.direction == "in")
+        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+            Message.lead_id == lead.id, Message.direction == "in"
+        )
     )
     resolved = lead.resolved_up_to_message_id
     covers = work.covers_up_to_message_id
@@ -439,7 +450,11 @@ def _publish(
         modes = {
             category_id: mode
             for category_id, mode in session.execute(
-                select(CategorySetting.category_id, CategorySetting.mode)
+                for_workspace(
+                    select(CategorySetting.category_id, CategorySetting.mode),
+                    CategorySetting,
+                    DEFAULT_WORKSPACE_ID,
+                )
             )
         }
         route = decide(outcome.result, failures, modes, k, window_open=core.window_open(lead, now))
@@ -490,7 +505,7 @@ def _held_failures(session: Session, lead_id: int, covers: int) -> list[Draft]:
     Read under the lead's lock, which `needs_answer_again` takes too."""
     return list(
         session.scalars(
-            select(Draft).where(
+            for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID).where(
                 Draft.lead_id == lead_id,
                 Draft.status == "pending",
                 Draft.needs_human_reason == NOT_DELIVERED,
@@ -508,6 +523,7 @@ def _new_draft(
     now: datetime,
 ) -> Draft:
     draft = Draft(
+        workspace_id=DEFAULT_WORKSPACE_ID,
         lead_id=work.lead_id,
         reply="",
         knowledge_version=k.version,
@@ -591,12 +607,16 @@ def _fresh_lead(session: Session, lead_id: int, lock: bool = False) -> Lead:
         # A no-op write: a row lock on Postgres, and the database write lock on SQLite, which
         # ignores FOR UPDATE and would otherwise only lock at the first flush, after the read.
         session.execute(
-            update(Lead)
+            for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
             .where(Lead.id == lead_id)
             .values(draft_claimed_at=Lead.draft_claimed_at)
             .execution_options(synchronize_session=False)
         )
-    query = select(Lead).where(Lead.id == lead_id).execution_options(populate_existing=True)
+    query = (
+        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        .where(Lead.id == lead_id)
+        .execution_options(populate_existing=True)
+    )
     if lock:
         query = query.with_for_update()
     return session.scalars(query).one()

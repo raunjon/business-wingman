@@ -33,6 +33,7 @@ from wingman_leads.db.models import (
     TemplateDraft,
     TemplateSend,
 )
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 
 # A message's delivery status only moves forward (and `failed` only once), so the sum of these
 # ranks over every message grows with each status change.
@@ -99,28 +100,85 @@ def cursor(session: Session) -> Cursor:
     rank = case(*((Message.delivery_status == s, r) for s, r in _STATUS_RANK.items()), else_=0)
     row = session.execute(
         select(
-            select(func.max(Message.id)).scalar_subquery(),
-            select(func.max(Draft.id)).scalar_subquery(),
-            select(func.sum(rank)).scalar_subquery(),
-            select(func.count()).where(Draft.status != "pending").scalar_subquery(),
-            select(func.sum(Lead.resolved_up_to_message_id)).scalar_subquery(),
-            select(func.sum(Lead.owner_seen_up_to_message_id)).scalar_subquery(),
-            type_coerce(select(func.max(Lead.handled_at)).scalar_subquery(), UTCDateTime),
-            select(func.max(SetupProposal.id)).scalar_subquery(),
-            select(func.sum(TemplateDraft.revision)).scalar_subquery(),
-            select(func.max(LeadOffering.id)).scalar_subquery(),
-            select(func.sum(Lead.interest_revision)).scalar_subquery(),
-            select(func.max(LeadStage.id)).scalar_subquery(),
-            select(func.max(LeadEvent.id)).scalar_subquery(),
-            select(func.max(LeadOutcome.id)).scalar_subquery(),
-            select(func.max(LeadConversion.id)).scalar_subquery(),
-            select(func.sum(TemplateSend.revision)).scalar_subquery(),
-            type_coerce(select(func.max(KnowledgeDraft.updated_at)).scalar_subquery(), UTCDateTime),
-            type_coerce(select(func.max(KnowledgePull.updated_at)).scalar_subquery(), UTCDateTime),
+            for_workspace(
+                select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.max(Draft.id)), Draft, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(select(func.sum(rank)), Message, DEFAULT_WORKSPACE_ID).scalar_subquery(),
+            for_workspace(select(func.count()), Draft, DEFAULT_WORKSPACE_ID)
+            .where(Draft.status != "pending")
+            .scalar_subquery(),
+            for_workspace(
+                select(func.sum(Lead.resolved_up_to_message_id)), Lead, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.sum(Lead.owner_seen_up_to_message_id)), Lead, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
             type_coerce(
-                select(func.max(IntegrationSetting.updated_at)).scalar_subquery(), UTCDateTime
+                for_workspace(
+                    select(func.max(Lead.handled_at)), Lead, DEFAULT_WORKSPACE_ID
+                ).scalar_subquery(),
+                UTCDateTime,
             ),
-            type_coerce(select(func.max(SentOfferings.sent_at)).scalar_subquery(), UTCDateTime),
+            for_workspace(
+                select(func.max(SetupProposal.id)), SetupProposal, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.sum(TemplateDraft.revision)), TemplateDraft, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.max(LeadOffering.id)), LeadOffering, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.sum(Lead.interest_revision)), Lead, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.max(LeadStage.id)), LeadStage, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.max(LeadEvent.id)), LeadEvent, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.max(LeadOutcome.id)), LeadOutcome, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.max(LeadConversion.id)), LeadConversion, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            for_workspace(
+                select(func.sum(TemplateSend.revision)), TemplateSend, DEFAULT_WORKSPACE_ID
+            ).scalar_subquery(),
+            type_coerce(
+                for_workspace(
+                    select(func.max(KnowledgeDraft.updated_at)),
+                    KnowledgeDraft,
+                    DEFAULT_WORKSPACE_ID,
+                ).scalar_subquery(),
+                UTCDateTime,
+            ),
+            type_coerce(
+                for_workspace(
+                    select(func.max(KnowledgePull.updated_at)),
+                    KnowledgePull,
+                    DEFAULT_WORKSPACE_ID,
+                ).scalar_subquery(),
+                UTCDateTime,
+            ),
+            type_coerce(
+                for_workspace(
+                    select(func.max(IntegrationSetting.updated_at)),
+                    IntegrationSetting,
+                    DEFAULT_WORKSPACE_ID,
+                ).scalar_subquery(),
+                UTCDateTime,
+            ),
+            type_coerce(
+                for_workspace(
+                    select(func.max(SentOfferings.sent_at)), SentOfferings, DEFAULT_WORKSPACE_ID
+                ).scalar_subquery(),
+                UTCDateTime,
+            ),
         )
     ).one()
     (
@@ -158,9 +216,13 @@ def cursor(session: Session) -> Cursor:
 
 def mark_seen(session: Session, lead_id: int) -> None:
     """The owner has seen every message in this chat so far. Never moves backwards."""
-    newest = select(func.max(Message.id)).where(Message.lead_id == lead_id).scalar_subquery()
+    newest = (
+        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID)
+        .where(Message.lead_id == lead_id)
+        .scalar_subquery()
+    )
     session.execute(
-        update(Lead)
+        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
         .where(Lead.id == lead_id)
         .where(func.coalesce(Lead.owner_seen_up_to_message_id, 0) < newest)
         .values(owner_seen_up_to_message_id=newest)
@@ -171,7 +233,7 @@ def messages_after(session: Session, lead_id: int, after: int) -> list[Message]:
     """The lead's messages newer than `after`, oldest first."""
     return list(
         session.scalars(
-            select(Message)
+            for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
             .where(Message.lead_id == lead_id, Message.id > after)
             .order_by(Message.id)
         )
@@ -183,7 +245,7 @@ def delivered(session: Session, lead_id: int, first: int, last: int) -> list[Mes
     redraw when the deliveries tally moved, since the tally can't say which."""
     return list(
         session.scalars(
-            select(Message)
+            for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
             .where(
                 Message.lead_id == lead_id,
                 Message.id.between(first, last),

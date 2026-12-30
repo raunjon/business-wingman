@@ -386,7 +386,7 @@ def test_settings_switch_a_stage_to_automatic(world):
     r = world.client.post("/settings/stages/welcome/mode", data={"mode": "auto"})
     assert r.status_code == 303
     with world.factory() as session:
-        assert session.get(StageSetting, "welcome").mode == "auto"
+        assert session.get(StageSetting, (1, "welcome")).mode == "auto"
     assert world.client.post("/settings/stages/call/mode", data={"mode": "auto"}).status_code == 400
 
 

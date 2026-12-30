@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.channels.relay import sign
 from wingman_leads.db.models import Event
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 
 log = logging.getLogger(__name__)
 
@@ -204,9 +205,16 @@ def _is_due(now: datetime):
 def _due_heads(now: datetime):
     """Each lead's earliest undelivered event, where that one is due, oldest first."""
     heads = (
-        select(func.min(Event.id)).where(Event.status == "pending").group_by(Event.lead_id)
+        for_workspace(select(func.min(Event.id)), Event, DEFAULT_WORKSPACE_ID)
+        .where(Event.status == "pending")
+        .group_by(Event.lead_id)
     ).scalar_subquery()
-    return select(Event).where(Event.id.in_(heads), _is_due(now)).order_by(Event.id).limit(_BATCH)
+    return (
+        for_workspace(select(Event), Event, DEFAULT_WORKSPACE_ID)
+        .where(Event.id.in_(heads), _is_due(now))
+        .order_by(Event.id)
+        .limit(_BATCH)
+    )
 
 
 def _same_lead(event: Event):
@@ -219,7 +227,9 @@ def _still_first(session: Session, event: Event) -> bool:
     if event.status != "pending":
         return False
     first = session.scalar(
-        select(func.min(Event.id)).where(Event.status == "pending", _same_lead(event))
+        for_workspace(select(func.min(Event.id)), Event, DEFAULT_WORKSPACE_ID).where(
+            Event.status == "pending", _same_lead(event)
+        )
     )
     return first == event.id
 
@@ -227,7 +237,7 @@ def _still_first(session: Session, event: Event) -> bool:
 def _next_due(event: Event, now: datetime):
     """The same lead's next undelivered event, if it is due."""
     nxt = (
-        select(func.min(Event.id))
+        for_workspace(select(func.min(Event.id)), Event, DEFAULT_WORKSPACE_ID)
         .where(
             Event.status == "pending",
             Event.lead_id.is_(event.lead_id)
@@ -237,4 +247,6 @@ def _next_due(event: Event, now: datetime):
         )
         .scalar_subquery()
     )
-    return select(Event).where(Event.id == nxt, _is_due(now))
+    return for_workspace(select(Event), Event, DEFAULT_WORKSPACE_ID).where(
+        Event.id == nxt, _is_due(now)
+    )

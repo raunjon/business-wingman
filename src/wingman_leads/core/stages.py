@@ -31,6 +31,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.models import Lead, LeadEvent, LeadSignal, LeadStage, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import ConversionPath, Knowledge, Stage
 
 SWEEP_BATCH = 200
@@ -77,7 +78,7 @@ def _mark_due(session: Session, _context) -> None:
     }
     if lead_ids:
         session.connection().execute(
-            update(Lead.__table__)
+            for_workspace(update(Lead.__table__), Lead, DEFAULT_WORKSPACE_ID)
             .where(Lead.__table__.c.id.in_(sorted(lead_ids)))
             .values(stage_due=True)
         )
@@ -87,7 +88,7 @@ def update_due(session: Session, k: Knowledge, now: datetime) -> int:
     """Work out the stage of every lead marked due, up to `SWEEP_BATCH`. A lead another pass
     holds is skipped and left for the next. Returns how many were looked at."""
     leads = session.scalars(
-        select(Lead)
+        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
         .where(Lead.stage_due.is_(True))
         .order_by(Lead.id)
         .limit(SWEEP_BATCH)
@@ -101,7 +102,11 @@ def update_due(session: Session, k: Knowledge, now: datetime) -> int:
 def advance(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[LeadStage]:
     """Move `lead` as far along the path as what happened to it says; return the moves."""
     # Cleared with an UPDATE: the flag was set by one the loaded lead may not have seen.
-    session.execute(update(Lead).where(Lead.id == lead.id).values(stage_due=False))
+    session.execute(
+        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        .where(Lead.id == lead.id)
+        .values(stage_due=False)
+    )
     path = k.path
     if path is None:
         return []
@@ -109,6 +114,7 @@ def advance(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[L
     moves = []
     for step in steps:
         row = LeadStage(
+            workspace_id=DEFAULT_WORKSPACE_ID,
             lead_id=lead.id,
             stage=step.stage.id,
             previous_stage=lead.stage,
@@ -192,7 +198,7 @@ def triggers(session: Session, lead_id: int) -> list[Trigger]:
     """Everything that happened to the lead that a stage can start on."""
     found: list[Trigger] = []
     first = session.scalars(
-        select(Message)
+        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
         .where(Message.lead_id == lead_id, Message.direction == "in")
         .order_by(Message.created_at, Message.id)
         .limit(1)
@@ -202,7 +208,7 @@ def triggers(session: Session, lead_id: int) -> list[Trigger]:
             Trigger(first.created_at, "first_message", None, (0, first.id), "First message")
         )
     for m in session.scalars(
-        select(Message).where(
+        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID).where(
             Message.lead_id == lead_id, Message.direction == "out", Message.template.is_not(None)
         )
     ):
@@ -211,11 +217,19 @@ def triggers(session: Session, lead_id: int) -> list[Trigger]:
                 m.created_at, "template_sent", m.template, (0, m.id), f"Sent template {m.template}"
             )
         )
-    for s in session.scalars(select(LeadSignal).where(LeadSignal.lead_id == lead_id)):
+    for s in session.scalars(
+        for_workspace(select(LeadSignal), LeadSignal, DEFAULT_WORKSPACE_ID).where(
+            LeadSignal.lead_id == lead_id
+        )
+    ):
         found.append(
             Trigger(s.created_at, "signal", s.type, (1, s.id), f"Signal {s.type}: “{s.quote}”")
         )
-    for e in session.scalars(select(LeadEvent).where(LeadEvent.lead_id == lead_id)):
+    for e in session.scalars(
+        for_workspace(select(LeadEvent), LeadEvent, DEFAULT_WORKSPACE_ID).where(
+            LeadEvent.lead_id == lead_id
+        )
+    ):
         found.append(Trigger(e.occurred_at, e.event, None, (2, e.id), _event_reason(e)))
     return found
 
