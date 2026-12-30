@@ -22,6 +22,7 @@ from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.core import actions, lead_facts, lead_offerings, opening, template_sends
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.db.models import Lead, LeadBrief, TemplateSend
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web import brief_page
 from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
@@ -285,7 +286,11 @@ def lead_handled_outside(
 
 def _brief(session: Session, lead: Lead, k: Knowledge, now: datetime) -> Brief:
     c = brief_page._context(session, lead, k, now)
-    updated = session.scalar(select(LeadBrief.notes_updated_at).where(LeadBrief.lead_id == lead.id))
+    updated = session.scalar(
+        for_workspace(select(LeadBrief.notes_updated_at), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+            LeadBrief.lead_id == lead.id
+        )
+    )
     return Brief(
         lead=BriefLead(**c["lead"]),
         stage=LeadStageOut(**c["stage"]) if c["stage"] else None,
@@ -415,7 +420,7 @@ def list_proposals(
     with deps.session_factory() as session:
         lead = _lookup(session, ref, by, channel)
         rows = session.scalars(
-            select(TemplateSend)
+            for_workspace(select(TemplateSend), TemplateSend, DEFAULT_WORKSPACE_ID)
             .where(
                 TemplateSend.lead_id == lead.id,
                 TemplateSend.status == "pending",

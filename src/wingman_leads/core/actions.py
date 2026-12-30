@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.core.messaging import MessagingCore, WindowClosed
 from wingman_leads.db.models import Draft, Lead, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 
 _WHY_NOT_PENDING = {
     "sent": "it has already been sent",
@@ -65,14 +66,20 @@ def approve(
     Raises `DraftNotPending` for any other status, `WindowClosed` (saving the draft as
     `expired`) outside the 24-hour window, and `ValueError` if there is no text to send.
     """
-    lead_id = session.scalar(select(Draft.lead_id).where(Draft.id == draft_id))
+    lead_id = session.scalar(
+        for_workspace(select(Draft.lead_id), Draft, DEFAULT_WORKSPACE_ID).where(
+            Draft.id == draft_id
+        )
+    )
     if lead_id is None:
         raise LookupError(f"no draft with id {draft_id}")
     try:
         lead = _locked_lead(session, lead_id)
         # Read under the lock: another tap on Send may have just committed.
         draft = session.scalars(
-            select(Draft).where(Draft.id == draft_id).execution_options(populate_existing=True)
+            for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
+            .where(Draft.id == draft_id)
+            .execution_options(populate_existing=True)
         ).one()
         if draft.status != "pending":
             raise DraftNotPending(draft.id, draft.status)
@@ -173,7 +180,7 @@ def _pending_draft(session: Session, lead_id: int, draft_id: int) -> Draft:
     """The lead's draft `draft_id`, read under the lead's lock; `DraftNotPending` unless it is
     still waiting."""
     draft = session.scalars(
-        select(Draft)
+        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
         .where(Draft.id == draft_id, Draft.lead_id == lead_id)
         .execution_options(populate_existing=True)
     ).one_or_none()
@@ -195,7 +202,9 @@ def _expire(session: Session, draft: Draft, lead: Lead, now: datetime) -> None:
 def _close_lead(session: Session, lead: Lead, status: str, now: datetime, decided_by: str) -> None:
     """Close the lead's pending drafts with `status` and mark every message so far answered."""
     pending = session.scalars(
-        select(Draft).where(Draft.lead_id == lead.id, Draft.status == "pending")
+        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID).where(
+            Draft.lead_id == lead.id, Draft.status == "pending"
+        )
     )
     for draft in pending:
         draft.status = status
@@ -204,7 +213,9 @@ def _close_lead(session: Session, lead: Lead, status: str, now: datetime, decide
     # Cancels a scheduled draft; a worker drafting right now sees the watermark and discards.
     lead.draft_due_at = None
     latest_inbound = session.scalar(
-        select(func.max(Message.id)).where(Message.lead_id == lead.id, Message.direction == "in")
+        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+            Message.lead_id == lead.id, Message.direction == "in"
+        )
     )
     _resolve(lead, latest_inbound)
 
@@ -225,13 +236,13 @@ def _locked_lead(session: Session, lead_id: int) -> Lead:
     Postgres. Without it, two Sends could both see the draft pending and both reach the channel.
     """
     session.execute(
-        update(Lead)
+        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
         .where(Lead.id == lead_id)
         .values(id=Lead.id)
         .execution_options(synchronize_session=False)
     )
     lead = session.scalar(
-        select(Lead)
+        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
         .where(Lead.id == lead_id)
         .with_for_update()
         .execution_options(populate_existing=True)

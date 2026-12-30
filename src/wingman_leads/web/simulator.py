@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.core.views import ChatFilter, ChatSummary, all_chats, lead_view
 from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, process_due
 from wingman_leads.db.models import Lead
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.web.auth import require_login
 from wingman_leads.web.dashboard import (
     AVATAR_COLOURS,
@@ -129,7 +130,7 @@ def run_due(request: Request, lead: Annotated[str, Form()] = "") -> Response:
     with deps.session_factory() as session:
         lease_start = now - timedelta(seconds=CLAIM_LEASE_SECONDS)
         session.execute(
-            update(Lead)
+            for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
             .where(
                 Lead.source == SOURCE,
                 Lead.draft_due_at.is_not(None),
@@ -158,7 +159,7 @@ def run_due(request: Request, lead: Annotated[str, Form()] = "") -> Response:
 
 def _lead(session: Session, external_id: str) -> Lead:
     lead = session.scalar(
-        select(Lead).where(
+        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID).where(
             Lead.channel == CHANNEL, Lead.external_id == external_id, Lead.source == SOURCE
         )
     )

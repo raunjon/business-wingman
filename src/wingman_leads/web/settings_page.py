@@ -22,6 +22,7 @@ from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.integration import Integration
 from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
 from wingman_leads.db.models import DeliveryReport, Event, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.settings import Settings
 from wingman_leads.web import webhooks
@@ -217,9 +218,9 @@ def whatsapp_status(session: Session, settings: Settings) -> WhatsAppStatus | No
         graph_version=settings.whatsapp_graph_version,
         webhook_url=settings.public_base_url.rstrip("/") + webhooks.PATH,
         last_inbound_at=session.scalar(
-            select(func.max(Message.created_at)).where(
-                Message.channel == webhooks.CHANNEL, Message.direction == "in"
-            )
+            for_workspace(
+                select(func.max(Message.created_at)), Message, DEFAULT_WORKSPACE_ID
+            ).where(Message.channel == webhooks.CHANNEL, Message.direction == "in")
         ),
         last_report_at=_last_report_at(session),
     )
@@ -235,14 +236,18 @@ def _last_report_at(session: Session) -> datetime | None:
     A report for a stored message only updates that message, so look there; a report that came
     before its message waits in `DeliveryReport` until the worker applies or drops it."""
     applied = session.scalar(
-        select(func.max(Message.delivery_status_at)).where(
+        for_workspace(
+            select(func.max(Message.delivery_status_at)), Message, DEFAULT_WORKSPACE_ID
+        ).where(
             Message.channel == webhooks.CHANNEL,
             Message.direction == "out",
             Message.delivery_status.in_(_REPORTED),
         )
     )
     waiting = session.scalar(
-        select(func.max(DeliveryReport.at)).where(DeliveryReport.channel == webhooks.CHANNEL)
+        for_workspace(
+            select(func.max(DeliveryReport.at)), DeliveryReport, DEFAULT_WORKSPACE_ID
+        ).where(DeliveryReport.channel == webhooks.CHANNEL)
     )
     return max((t for t in (applied, waiting) if t is not None), default=None)
 
@@ -334,19 +339,26 @@ def events_status(session: Session, integration: Integration) -> EventsStatus | 
     return EventsStatus(
         url=target.url,
         source=target.source,
-        last_delivered_at=session.scalar(select(func.max(Event.delivered_at))),
+        last_delivered_at=session.scalar(
+            for_workspace(select(func.max(Event.delivered_at)), Event, DEFAULT_WORKSPACE_ID)
+        ),
         waiting=session.scalar(
-            select(func.count()).select_from(Event).where(Event.status == "pending")
+            for_workspace(select(func.count()), Event, DEFAULT_WORKSPACE_ID)
+            .select_from(Event)
+            .where(Event.status == "pending")
         ),
         last_error=session.scalar(
-            select(Event.last_error)
+            for_workspace(select(Event.last_error), Event, DEFAULT_WORKSPACE_ID)
             .where(Event.status == "pending", Event.last_error.is_not(None))
             .order_by(Event.last_attempt_at.desc())
             .limit(1)
         ),
         dead=list(
             session.scalars(
-                select(Event).where(Event.status == "dead").order_by(Event.id.desc()).limit(20)
+                for_workspace(select(Event), Event, DEFAULT_WORKSPACE_ID)
+                .where(Event.status == "dead")
+                .order_by(Event.id.desc())
+                .limit(20)
             )
         ),
     )

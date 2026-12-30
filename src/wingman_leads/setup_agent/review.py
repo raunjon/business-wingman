@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wingman_leads.db.models import SetupProposal
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE
 from wingman_leads.knowledge.github import GitHubConflict, GitHubError
 from wingman_leads.knowledge.holder import KnowledgeHolder
@@ -187,7 +188,11 @@ def _relabel(templates: list[Template], proposed: dict[Key, Template], keys: set
 
 
 def latest(session: Session) -> SetupProposal | None:
-    return session.scalars(select(SetupProposal).order_by(SetupProposal.id.desc()).limit(1)).first()
+    return session.scalars(
+        for_workspace(select(SetupProposal), SetupProposal, DEFAULT_WORKSPACE_ID)
+        .order_by(SetupProposal.id.desc())
+        .limit(1)
+    ).first()
 
 
 def expected(row: SetupProposal) -> dict[str, str]:

@@ -18,13 +18,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.models import IntegrationSetting
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.settings import Settings
 
 Source = Literal["api", "env"]
-_ROW_ID = 1
 
 
 @dataclass(frozen=True)
@@ -91,9 +92,9 @@ class Integration:
         """Replace both parts (None clears one, back to `.env`) and commit; the new values apply
         once the commit succeeded. The values must already be checked."""
         with self._lock:
-            row = session.get(IntegrationSetting, _ROW_ID)
+            row = _row(session)
             if row is None:
-                row = IntegrationSetting(id=_ROW_ID)
+                row = IntegrationSetting(workspace_id=DEFAULT_WORKSPACE_ID)
                 session.add(row)
             row.relay_send_url, row.relay_secret = relay or (None, None)
             row.events_url, row.events_secret = events or (None, None)
@@ -103,8 +104,15 @@ class Integration:
             self._stored = _read(session)
 
 
+def _row(session: Session) -> IntegrationSetting | None:
+    """The workspace's only row, if it has one."""
+    return session.scalar(
+        for_workspace(select(IntegrationSetting), IntegrationSetting, DEFAULT_WORKSPACE_ID)
+    )
+
+
 def _read(session: Session) -> Stored:
-    row = session.get(IntegrationSetting, _ROW_ID)
+    row = _row(session)
     if row is None:
         return Stored(None, None, None)
     relay = (

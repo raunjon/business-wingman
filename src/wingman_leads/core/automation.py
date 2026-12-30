@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wingman_leads.db.models import CategoryMode, CategorySetting, Draft
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge
 
 MIN_DECIDED = 20
@@ -61,7 +62,9 @@ def category_stats(
         c.id: dict.fromkeys(_OUTCOMES.values(), 0) for c in k.categories
     }
     rows = session.execute(
-        select(Draft.status, Draft.categories).where(Draft.status.in_(_OUTCOMES))
+        for_workspace(select(Draft.status, Draft.categories), Draft, DEFAULT_WORKSPACE_ID).where(
+            Draft.status.in_(_OUTCOMES)
+        )
     )
     for status, categories in rows:
         for category_id in set(categories or ()):
@@ -120,9 +123,16 @@ def set_mode(
             f"{category_id!r} is a sensitive category; its replies always go to a person"
         )
     try:
-        setting = session.get(CategorySetting, category_id)
+        setting = get_in_workspace(session, CategorySetting, category_id, DEFAULT_WORKSPACE_ID)
         if setting is None:
-            session.add(CategorySetting(category_id=category_id, mode=mode, changed_at=now))
+            session.add(
+                CategorySetting(
+                    workspace_id=DEFAULT_WORKSPACE_ID,
+                    category_id=category_id,
+                    mode=mode,
+                    changed_at=now,
+                )
+            )
         else:
             setting.mode = mode
             setting.changed_at = now
@@ -133,4 +143,12 @@ def set_mode(
 
 
 def _stored_modes(session: Session) -> dict[str, CategoryMode]:
-    return dict(session.execute(select(CategorySetting.category_id, CategorySetting.mode)).all())
+    return dict(
+        session.execute(
+            for_workspace(
+                select(CategorySetting.category_id, CategorySetting.mode),
+                CategorySetting,
+                DEFAULT_WORKSPACE_ID,
+            )
+        ).all()
+    )

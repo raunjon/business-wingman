@@ -38,6 +38,7 @@ from wingman_leads.checks.facts import (
 from wingman_leads.checks.run import url_key
 from wingman_leads.core import stages
 from wingman_leads.db.models import Lead, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import REQUIRED_FACTS, Knowledge, Offering, Stage
 
 DELIVERED = ("delivered", "read")
@@ -82,7 +83,7 @@ def seen_facts(
 ) -> dict[str, datetime]:
     """Each fact of `offering` a delivered message to the lead carried, with the first time."""
     messages = session.scalars(
-        select(Message)
+        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
         .where(
             Message.lead_id == lead_id,
             Message.direction == "out",

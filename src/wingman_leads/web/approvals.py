@@ -27,6 +27,7 @@ from wingman_leads.checks.run import check_reply, mark_facts
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.db.models import Draft, DraftStatus, Lead, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
 
@@ -239,7 +240,9 @@ def list_drafts(
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     cursor: Annotated[int | None, Query(description="`next_cursor` of the page before.")] = None,
 ) -> DraftList:
-    query = select(Draft, Lead).join(Lead, Lead.id == Draft.lead_id)
+    query = for_workspace(select(Draft, Lead), Draft, DEFAULT_WORKSPACE_ID).join(
+        Lead, Lead.id == Draft.lead_id
+    )
     if status != "all":
         query = query.where(Draft.status == status)
     if lead_id is not None:
@@ -278,7 +281,7 @@ def get_draft(draft_id: int, request: Request) -> DraftDetail:
 def check_draft(draft_id: int, body: CheckBody, request: Request) -> DraftCheck:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        draft = session.get(Draft, draft_id)
+        draft = get_in_workspace(session, Draft, draft_id, DEFAULT_WORKSPACE_ID)
         if draft is None:
             raise ApiError(404, "unknown_draft", "There is no draft with this id.")
         marks, failures = _judged(draft, body.text, deps.holder.current)
@@ -377,7 +380,9 @@ def _decide(session: Session, draft_id: int, act) -> None:
     try:
         act()
     except actions.DraftNotPending:
-        draft = session.get(Draft, draft_id, populate_existing=True)
+        draft = get_in_workspace(
+            session, Draft, draft_id, DEFAULT_WORKSPACE_ID, populate_existing=True
+        )
         raise ApiError(
             409,
             "draft_not_pending",
@@ -407,26 +412,30 @@ def _decide(session: Session, draft_id: int, act) -> None:
 
 
 def _lead_of(session: Session, draft_id: int) -> int:
-    lead_id = session.scalar(select(Draft.lead_id).where(Draft.id == draft_id))
+    lead_id = session.scalar(
+        for_workspace(select(Draft.lead_id), Draft, DEFAULT_WORKSPACE_ID).where(
+            Draft.id == draft_id
+        )
+    )
     if lead_id is None:
         raise ApiError(404, "unknown_draft", "There is no draft with this id.")
     return lead_id
 
 
 def _after(session: Session, draft_id: int, action: str) -> DraftSummary:
-    draft = session.get(Draft, draft_id, populate_existing=True)
+    draft = get_in_workspace(session, Draft, draft_id, DEFAULT_WORKSPACE_ID, populate_existing=True)
     log.info("API: draft %d %s → %s", draft_id, action, draft.status)
-    return _summary(draft, session.get(Lead, draft.lead_id))
+    return _summary(draft, get_in_workspace(session, Lead, draft.lead_id, DEFAULT_WORKSPACE_ID))
 
 
 def _detail(session: Session, draft_id: int, k: Knowledge) -> DraftDetail:
-    draft = session.get(Draft, draft_id)
+    draft = get_in_workspace(session, Draft, draft_id, DEFAULT_WORKSPACE_ID)
     if draft is None:
         raise ApiError(404, "unknown_draft", "There is no draft with this id.")
-    lead = session.get(Lead, draft.lead_id)
+    lead = get_in_workspace(session, Lead, draft.lead_id, DEFAULT_WORKSPACE_ID)
     recent = list(
         session.scalars(
-            select(Message)
+            for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
             .where(Message.lead_id == lead.id)
             .order_by(Message.id.desc())
             .limit(RECENT_MESSAGES)

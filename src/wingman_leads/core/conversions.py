@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.core import lead_offerings
 from wingman_leads.db.models import ConversionHow, Lead, LeadConversion, Message, TemplateSend
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import Knowledge
 
 LABELS: dict[str, str] = {
@@ -40,11 +41,15 @@ def detect(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[Le
     if k.path is None:
         return []
     after = lead.conversion_checked_up_to or 0
-    newest = session.scalar(select(func.max(Message.id)).where(Message.lead_id == lead.id))
+    newest = session.scalar(
+        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+            Message.lead_id == lead.id
+        )
+    )
     if newest is None or newest <= after:
         return []
     confirmations = session.scalars(
-        select(Message)
+        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
         .where(
             Message.lead_id == lead.id,
             Message.id > after,
@@ -58,7 +63,9 @@ def detect(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[Le
     made = []
     for message in confirmations:
         ours = session.scalar(
-            select(TemplateSend.id).where(TemplateSend.message_id == message.id).limit(1)
+            for_workspace(select(TemplateSend.id), TemplateSend, DEFAULT_WORKSPACE_ID)
+            .where(TemplateSend.message_id == message.id)
+            .limit(1)
         )
         how = "sent" if ours else "reported"
         row = _convert(session, lead, k, how, message.created_at, message.id, now)
@@ -85,7 +92,7 @@ def mark(
 def current(session: Session, lead: Lead, k: Knowledge) -> LeadConversion | None:
     """The lead's conversion for the offering it is on now, if any."""
     return session.scalar(
-        select(LeadConversion).where(
+        for_workspace(select(LeadConversion), LeadConversion, DEFAULT_WORKSPACE_ID).where(
             LeadConversion.lead_id == lead.id,
             LeadConversion.offering_id == _offering_id(session, lead, k),
         )
@@ -99,7 +106,7 @@ def due(session: Session, lead: Lead, k: Knowledge) -> datetime | None:
     if k.path is None:
         return None
     return session.scalar(
-        select(Message.created_at)
+        for_workspace(select(Message.created_at), Message, DEFAULT_WORKSPACE_ID)
         .where(
             Message.lead_id == lead.id,
             Message.id > (lead.conversion_checked_up_to or 0),
@@ -128,13 +135,14 @@ def _convert(
     held by the unique constraint against one stored meanwhile). None when it had."""
     offering_id = _offering_id(session, lead, k)
     exists = session.scalar(
-        select(LeadConversion.id).where(
+        for_workspace(select(LeadConversion.id), LeadConversion, DEFAULT_WORKSPACE_ID).where(
             LeadConversion.lead_id == lead.id, LeadConversion.offering_id == offering_id
         )
     )
     if exists is not None:
         return None
     row = LeadConversion(
+        workspace_id=DEFAULT_WORKSPACE_ID,
         lead_id=lead.id,
         offering_id=offering_id,
         how=how,
@@ -187,7 +195,7 @@ def funnels(
 
     `since`/`until` (the API's date filter) keep only leads first seen in `[since, until)`, with
     their conversions whenever they happened, so a row never converts more leads than it has."""
-    query = select(Lead.id)
+    query = for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID)
     if since is not None:
         query = query.where(Lead.created_at >= since)
     if until is not None:
@@ -200,7 +208,11 @@ def funnels(
         about[link.offering_id if link else ""].add(lead_id)
     won: dict[str, set[int]] = defaultdict(set)
     for lead_id, offering_id in session.execute(
-        select(LeadConversion.lead_id, LeadConversion.offering_id)
+        for_workspace(
+            select(LeadConversion.lead_id, LeadConversion.offering_id),
+            LeadConversion,
+            DEFAULT_WORKSPACE_ID,
+        )
     ):
         if lead_id not in kept:
             continue

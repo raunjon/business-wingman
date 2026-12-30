@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.assistant.schema import LeadStatus, StatusEvent, StatusOutcome
 from wingman_leads.core import conversions, outcomes, redraft, stages
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import Knowledge
 
 # Enough to answer "did my payment go through?"; older events rarely matter to a reply.
@@ -31,13 +32,13 @@ def for_lead(session: Session, lead: Lead, k: Knowledge) -> LeadStatus:
     if step is not None:
         stage = {"name": step.stage.name, "entered_at": step.at}
     events = session.scalars(
-        select(LeadEvent)
+        for_workspace(select(LeadEvent), LeadEvent, DEFAULT_WORKSPACE_ID)
         .where(LeadEvent.lead_id == lead.id, LeadEvent.event.not_in(_HIDDEN_EVENTS))
         .order_by(LeadEvent.occurred_at.desc(), LeadEvent.id.desc())
         .limit(EVENTS_SHOWN)
     ).all()
     outcome = session.scalars(
-        select(LeadOutcome)
+        for_workspace(select(LeadOutcome), LeadOutcome, DEFAULT_WORKSPACE_ID)
         .where(LeadOutcome.lead_id == lead.id)
         .order_by(LeadOutcome.created_at.desc(), LeadOutcome.id.desc())
         .limit(1)
@@ -62,9 +63,13 @@ def mark(session: Session, lead_id: int) -> tuple[int, int]:
     """The newest payment or cancellation and the newest outcome stored for the lead, by id:
     a different mark later means one of them arrived since."""
     event = session.scalar(
-        select(func.max(LeadEvent.id)).where(
+        for_workspace(select(func.max(LeadEvent.id)), LeadEvent, DEFAULT_WORKSPACE_ID).where(
             LeadEvent.lead_id == lead_id, LeadEvent.event.in_(redraft.EVENTS)
         )
     )
-    outcome = session.scalar(select(func.max(LeadOutcome.id)).where(LeadOutcome.lead_id == lead_id))
+    outcome = session.scalar(
+        for_workspace(select(func.max(LeadOutcome.id)), LeadOutcome, DEFAULT_WORKSPACE_ID).where(
+            LeadOutcome.lead_id == lead_id
+        )
+    )
     return event or 0, outcome or 0

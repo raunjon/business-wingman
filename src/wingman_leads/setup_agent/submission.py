@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.channels.whatsapp_templates import FetchedTemplates, TemplateSubmitError
 from wingman_leads.core import events
 from wingman_leads.db.models import KnowledgePull, TemplateDraft
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.check import TEMPLATES_FILE
 from wingman_leads.knowledge.github import GitHubError
 from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED, KnowledgeHolder
@@ -233,7 +234,11 @@ def check(session: Session, holder: KnowledgeHolder, source, now: datetime) -> l
     fetched: FetchedTemplates = source.fetch()
     by_id = {t.meta_id: t for t in fetched.templates if t.meta_id}
     by_key = {(t.name, t.language): t for t in fetched.templates}
-    rows = session.scalars(select(TemplateDraft).where(TemplateDraft.state == SUBMITTED)).all()
+    rows = session.scalars(
+        for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID).where(
+            TemplateDraft.state == SUBMITTED
+        )
+    ).all()
     decisions = []
     for row in rows:
         name, language = (row.draft or {}).get("name"), (row.draft or {}).get("language")
@@ -282,7 +287,7 @@ def _find(session: Session, update: TemplateUpdate) -> TemplateDraft | None:
     language (a webhook for a template edited in WhatsApp Manager may carry only those)."""
     if update.meta_id:
         row = session.scalars(
-            select(TemplateDraft)
+            for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID)
             .where(TemplateDraft.meta_id == update.meta_id)
             .where(TemplateDraft.state != draft_store.DISCARDED)
             .order_by(TemplateDraft.id.desc())
@@ -292,7 +297,7 @@ def _find(session: Session, update: TemplateUpdate) -> TemplateDraft | None:
     if not update.name:
         return None
     for row in session.scalars(
-        select(TemplateDraft)
+        for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID)
         .where(TemplateDraft.state == SUBMITTED)
         .order_by(TemplateDraft.id.desc())
     ):
@@ -384,7 +389,11 @@ def _settle_pull(
     edits made since: once per submission, as with a folder); one closed unmerged is written
     again. A template that went live some other way counts only if it is the submission as
     approved (a refresh's bare copy has no purpose or sources)."""
-    pull = session.get(KnowledgePull, row.added_pull_id) if row.added_pull_id else None
+    pull = (
+        get_in_workspace(session, KnowledgePull, row.added_pull_id, DEFAULT_WORKSPACE_ID)
+        if row.added_pull_id
+        else None
+    )
     with draft_store._CHANGING:
         session.refresh(row)
         if pull is not None and pull.state == "merged":
@@ -486,7 +495,7 @@ def meta_reasons(session: Session) -> dict[tuple[str, str], str]:
     language, for the Templates page."""
     found: dict[tuple[str, str], str] = {}
     rows = session.scalars(
-        select(TemplateDraft)
+        for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID)
         .where(TemplateDraft.meta_reason.is_not(None))
         .where(TemplateDraft.state != draft_store.DISCARDED)
         .order_by(TemplateDraft.id)

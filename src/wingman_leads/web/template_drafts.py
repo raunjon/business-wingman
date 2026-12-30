@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from wingman_leads.channels.whatsapp_templates import TemplatesFetchError
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.db.models import TemplateDraft
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, get_in_workspace
 from wingman_leads.knowledge.loader import read_folder
 from wingman_leads.knowledge.models import ValueSource
 from wingman_leads.setup_agent import draft_store, submission
@@ -246,7 +247,7 @@ def _revision(value) -> int | None:
 
 
 def _row(session, did: int) -> TemplateDraft:
-    row = session.get(TemplateDraft, did)
+    row = get_in_workspace(session, TemplateDraft, did, DEFAULT_WORKSPACE_ID)
     if row is None:
         raise HTTPException(status_code=404)
     return row

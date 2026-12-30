@@ -75,6 +75,7 @@ from wingman_leads.core import (
 from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message, TemplateSend
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import SYSTEM_EVENTS
 
 log = logging.getLogger(__name__)
@@ -256,7 +257,9 @@ def _receive(
     )
     if not result.duplicate:
         # The draft answering it is spend of the key that passed it in (BW-85).
-        session.get(Message, result.message_id).api_key_id = key_id
+        get_in_workspace(
+            session, Message, result.message_id, DEFAULT_WORKSPACE_ID
+        ).api_key_id = key_id
         lead_offerings.from_ad(
             session, result.lead_id, message.ad_id, deps.holder.current, deps.clock()
         )
@@ -343,7 +346,7 @@ def report_status(
     with deps.session_factory() as session:
         if by == "wingman_id":
             message = session.scalar(
-                select(Message).where(
+                for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID).where(
                     Message.id == (int(ref) if ref.isdigit() else -1),
                     Message.channel == CHANNEL,
                     Message.direction == "out",
@@ -383,7 +386,9 @@ def report_status(
                 500, "storage_failed", "Wingman couldn't store this report. Try again."
             ) from None
         current = session.execute(
-            select(Message.id, Message.delivery_status).where(
+            for_workspace(
+                select(Message.id, Message.delivery_status), Message, DEFAULT_WORKSPACE_ID
+            ).where(
                 Message.channel == CHANNEL,
                 Message.external_id == external_id,
                 Message.direction == "out",
@@ -473,7 +478,7 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
         )
     with deps.session_factory() as session:
         lead_id = session.scalar(
-            select(Lead.id).where(
+            for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID).where(
                 Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
             )
         )
@@ -491,6 +496,7 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
         duplicate = stored is not None
         if stored is None:
             row = LeadEvent(
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 lead_id=lead_id,
                 external_id=body.external_event_id,
                 event=body.event,
@@ -581,7 +587,7 @@ def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
     deps = request.app.state.deps
     with deps.session_factory() as session:
         lead = session.scalar(
-            select(Lead)
+            for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
             .where(Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id)
             .with_for_update()
         )
@@ -728,6 +734,7 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
         # The id is reserved before anything is sent: another request with it (for another
         # lead, whose lock doesn't stop this one) waits for it and sends nothing.
         row = TemplateSend(
+            workspace_id=DEFAULT_WORKSPACE_ID,
             lead_id=lead.id,
             template=template.name,
             language=template.language,
@@ -834,7 +841,7 @@ def mark_converted(body: ConversionIn, request: Request) -> ConversionStored:
         lead_id = body.lead_id
         if lead_id is None:
             lead_id = session.scalar(
-                select(Lead.id).where(
+                for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID).where(
                     Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
                 )
             )
@@ -854,15 +861,27 @@ def mark_converted(body: ConversionIn, request: Request) -> ConversionStored:
 
 
 def _stored_send(session: Session, external_id: str) -> TemplateSend | None:
-    return session.scalar(select(TemplateSend).where(TemplateSend.external_id == external_id))
+    return session.scalar(
+        for_workspace(select(TemplateSend), TemplateSend, DEFAULT_WORKSPACE_ID).where(
+            TemplateSend.external_id == external_id
+        )
+    )
 
 
 def _stored_outcome(session: Session, external_id: str) -> LeadOutcome | None:
-    return session.scalar(select(LeadOutcome).where(LeadOutcome.external_id == external_id))
+    return session.scalar(
+        for_workspace(select(LeadOutcome), LeadOutcome, DEFAULT_WORKSPACE_ID).where(
+            LeadOutcome.external_id == external_id
+        )
+    )
 
 
 def _stored_event(session: Session, external_id: str) -> LeadEvent | None:
-    return session.scalar(select(LeadEvent).where(LeadEvent.external_id == external_id))
+    return session.scalar(
+        for_workspace(select(LeadEvent), LeadEvent, DEFAULT_WORKSPACE_ID).where(
+            LeadEvent.external_id == external_id
+        )
+    )
 
 
 def install(app: FastAPI) -> None:
@@ -949,7 +968,9 @@ def _store(
     (same lead, same direction), else 409 before anything is written."""
     try:
         stored = session.execute(
-            select(Message.direction, Lead.external_id)
+            for_workspace(
+                select(Message.direction, Lead.external_id), Message, DEFAULT_WORKSPACE_ID
+            )
             .join(Lead, Lead.id == Message.lead_id)
             .where(Message.channel == CHANNEL, Message.external_id == external_message_id)
         ).first()
@@ -962,7 +983,9 @@ def _store(
             # Again under the lead's lock: a concurrent request may have stored this id between
             # the check above and now (on Postgres both can pass it).
             stored = session.execute(
-                select(Message.direction, Lead.external_id)
+                for_workspace(
+                    select(Message.direction, Lead.external_id), Message, DEFAULT_WORKSPACE_ID
+                )
                 .join(Lead, Lead.id == Message.lead_id)
                 .where(Message.id == result.message_id)
             ).one()
@@ -978,7 +1001,9 @@ def _store(
         # A concurrent request for another lead stored this id first (each held its own lead's
         # lock, so both passed the checks): the unique (channel, external_id) refused this one.
         stored = session.execute(
-            select(Message.direction, Lead.external_id)
+            for_workspace(
+                select(Message.direction, Lead.external_id), Message, DEFAULT_WORKSPACE_ID
+            )
             .join(Lead, Lead.id == Message.lead_id)
             .where(Message.channel == CHANNEL, Message.external_id == external_message_id)
         ).first()

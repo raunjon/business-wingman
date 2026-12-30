@@ -32,6 +32,7 @@ from wingman_leads.db.models import (
     Message,
 )
 from wingman_leads.db.models import LeadOffering as LeadOfferingRow
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
 
@@ -343,9 +344,15 @@ class OfferingBody(BaseModel):
 
 def _lookup(session: Session, ref: str, by: LeadKey, channel: str | None) -> Lead:
     if by == "wingman_id":
-        lead = session.get(Lead, int(ref)) if ref.isdigit() else None
+        lead = (
+            get_in_workspace(session, Lead, int(ref), DEFAULT_WORKSPACE_ID)
+            if ref.isdigit()
+            else None
+        )
     else:
-        query = select(Lead).where(Lead.external_id == ref)
+        query = for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID).where(
+            Lead.external_id == ref
+        )
         if channel is not None:
             query = query.where(Lead.channel == channel)
         found = list(session.scalars(query.limit(2)))
@@ -404,9 +411,16 @@ def lead_messages(
     deps = request.app.state.deps
     with deps.session_factory() as session:
         lead = _lookup(session, ref, by, channel)
-        total = session.scalar(select(func.count()).where(Message.lead_id == lead.id)) or 0
+        total = (
+            session.scalar(
+                for_workspace(select(func.count()), Message, DEFAULT_WORKSPACE_ID).where(
+                    Message.lead_id == lead.id
+                )
+            )
+            or 0
+        )
         rows = session.scalars(
-            select(Message)
+            for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
             .where(Message.lead_id == lead.id)
             .order_by(Message.id.desc())
             .limit(limit)
@@ -450,7 +464,7 @@ def choose_offering(
                 422, "invalid_request", f"No offering '{body.offering_id}' in the knowledge."
             ) from None
         session.commit()
-        return _detail(session, session.get(Lead, lead.id), k)
+        return _detail(session, get_in_workspace(session, Lead, lead.id, DEFAULT_WORKSPACE_ID), k)
 
 
 def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
@@ -458,7 +472,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
     link = lead_offerings.current(session, lead.id, k)
     summary = _summary(chat, link, k)
     history = session.scalars(
-        select(LeadOfferingRow)
+        for_workspace(select(LeadOfferingRow), LeadOfferingRow, DEFAULT_WORKSPACE_ID)
         .where(LeadOfferingRow.lead_id == lead.id)
         .order_by(LeadOfferingRow.id)
     )
@@ -485,7 +499,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
     pending = next(
         iter(
             session.scalars(
-                select(Draft)
+                for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
                 .where(Draft.lead_id == lead.id, Draft.status == "pending")
                 .order_by(Draft.id.desc())
                 .limit(1)
@@ -503,7 +517,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
                 outcome=o.outcome, reason=o.reason, stage=o.stage, source=o.source, at=o.created_at
             )
             for o in session.scalars(
-                select(LeadOutcome)
+                for_workspace(select(LeadOutcome), LeadOutcome, DEFAULT_WORKSPACE_ID)
                 .where(LeadOutcome.lead_id == lead.id)
                 .order_by(LeadOutcome.id.desc())
             )
@@ -517,7 +531,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
                 converted_at=c.converted_at,
             )
             for c in session.scalars(
-                select(LeadConversion)
+                for_workspace(select(LeadConversion), LeadConversion, DEFAULT_WORKSPACE_ID)
                 .where(LeadConversion.lead_id == lead.id)
                 .order_by(LeadConversion.converted_at.desc(), LeadConversion.id.desc())
             )

@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import KnowledgeHow, KnowledgeVersion
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.loader import FILES
 
 KEEP = 50
@@ -67,12 +68,15 @@ class VersionLog:
         files = as_text(raw)
         with self._sessions() as session:
             newest = session.scalars(
-                select(KnowledgeVersion).order_by(KnowledgeVersion.id.desc()).limit(1)
+                for_workspace(select(KnowledgeVersion), KnowledgeVersion, DEFAULT_WORKSPACE_ID)
+                .order_by(KnowledgeVersion.id.desc())
+                .limit(1)
             ).first()
             same_files = newest is not None and newest.files == files
             if same_files and (commit is None or newest.commit == commit):
                 return None
             row = KnowledgeVersion(
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 version=version,
                 went_live_at=at or utcnow(),
                 how=how,
@@ -94,10 +98,16 @@ class VersionLog:
             if commit is not None:
                 events.emit_knowledge_synced(session, version, commit, row.went_live_at)
             old = session.scalars(
-                select(KnowledgeVersion.id).order_by(KnowledgeVersion.id.desc()).offset(KEEP)
+                for_workspace(select(KnowledgeVersion.id), KnowledgeVersion, DEFAULT_WORKSPACE_ID)
+                .order_by(KnowledgeVersion.id.desc())
+                .offset(KEEP)
             ).all()
             if old:
-                session.execute(delete(KnowledgeVersion).where(KnowledgeVersion.id.in_(old)))
+                session.execute(
+                    for_workspace(
+                        delete(KnowledgeVersion), KnowledgeVersion, DEFAULT_WORKSPACE_ID
+                    ).where(KnowledgeVersion.id.in_(old))
+                )
             session.commit()
             return _saved(row)
 
@@ -113,7 +123,9 @@ class VersionLog:
 
     def recent(self, version: str | None = None) -> list[SavedVersion]:
         """The versions kept, newest first; with `version`, only those with that knowledge id."""
-        query = select(KnowledgeVersion).order_by(KnowledgeVersion.id.desc())
+        query = for_workspace(
+            select(KnowledgeVersion), KnowledgeVersion, DEFAULT_WORKSPACE_ID
+        ).order_by(KnowledgeVersion.id.desc())
         if version is not None:
             query = query.where(KnowledgeVersion.version == version)
         with self._sessions() as session:
@@ -121,7 +133,7 @@ class VersionLog:
 
     def get(self, id: int) -> SavedVersion | None:
         with self._sessions() as session:
-            row = session.get(KnowledgeVersion, id)
+            row = get_in_workspace(session, KnowledgeVersion, id, DEFAULT_WORKSPACE_ID)
             return _saved(row) if row is not None else None
 
 

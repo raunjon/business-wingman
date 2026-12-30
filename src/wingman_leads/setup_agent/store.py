@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.core import events, spend
 from wingman_leads.db.models import SetupProposal
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
 from wingman_leads.setup_agent.agent import SetupRun
 
 _GAP_WORDS = {"missing": "missing", "not_approved": "not approved on WhatsApp"}
@@ -22,6 +23,7 @@ def save_run(
     """Keep the run's proposal, and its spend against `api_key_id` (None: Wingman itself), and
     send `setup.proposal_ready` with it (`run_id`: the run that made it, from the page or API)."""
     row = SetupProposal(
+        workspace_id=DEFAULT_WORKSPACE_ID,
         created_at=now,
         model=run.model,
         effort=run.effort,

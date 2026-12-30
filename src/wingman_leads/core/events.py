@@ -64,6 +64,7 @@ from wingman_leads.db.models import (
     LeadStage,
     Message,
 )
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 
 EVENT_TYPES = (
     "lead.created",
@@ -140,6 +141,7 @@ def emit_global(session: Session, type: str, data: dict[str, Any], at: datetime)
     event_id = str(uuid.uuid4())
     session.add(
         Event(
+            workspace_id=DEFAULT_WORKSPACE_ID,
             event_id=event_id,
             type=type,
             lead_id=None,
@@ -225,7 +227,7 @@ def _after_rollback(session: Session, previous_transaction) -> None:
 def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
     if isinstance(obj, Lead):
         return _event("lead.created", obj, {}, obj.created_at)
-    lead = session.get(Lead, obj.lead_id)
+    lead = get_in_workspace(session, Lead, obj.lead_id, DEFAULT_WORKSPACE_ID)
     if isinstance(obj, Message):
         kind = "message.received" if obj.direction == "in" else "message.sent"
         return _event(kind, lead, {"message": message_data(obj)}, obj.created_at)
@@ -257,7 +259,7 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
 
 def _insight(session: Session, signal: LeadSignal) -> dict[str, Any]:
     before = session.scalar(
-        select(LeadSignal)
+        for_workspace(select(LeadSignal), LeadSignal, DEFAULT_WORKSPACE_ID)
         .where(
             LeadSignal.lead_id == signal.lead_id,
             LeadSignal.type == signal.type,
@@ -369,6 +371,7 @@ def _draft_decided(draft: Draft) -> dict[str, Any]:
 def _event(type: str, lead: Lead, data: dict[str, Any], at: datetime | None) -> Event:
     event_id = str(uuid.uuid4())
     return Event(
+        workspace_id=DEFAULT_WORKSPACE_ID,
         event_id=event_id,
         type=type,
         lead_id=lead.id,

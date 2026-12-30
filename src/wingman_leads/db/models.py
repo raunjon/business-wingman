@@ -10,6 +10,7 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from wingman_leads.assistant.models import Effort
 from wingman_leads.db.base import Base, UTCDateTime, utcnow
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
 
 Direction = Literal["in", "out"]
 MessageKind = Literal["text", "other"]
@@ -60,6 +62,7 @@ TemplateSendSource = Literal["stage", "desk", "api"]
 ApiKeySource = Literal["dashboard", "env"]
 # What a Claude call was for (BW-85). Signals and offering suggestions ride on the draft's call.
 ClaudeCallKind = Literal["draft", "opening", "setup", "template_draft", "draft_try"]
+WorkspaceStatus = Literal["active", "suspended"]
 
 
 def _choice(literal: Any, name: str) -> Enum:
@@ -67,11 +70,56 @@ def _choice(literal: Any, name: str) -> Enum:
     return Enum(*get_args(literal), name=name, native_enum=False, create_constraint=True)
 
 
-class Lead(Base):
+def _by(*columns: str) -> Index:
+    """An index for one workspace's rows, by `columns` if any: with the workspace first, so a
+    query for a workspace's rows by a column never has to choose between two indexes."""
+    return Index(None, "workspace_id", *columns)
+
+
+def _unique(table: str, *columns: str) -> Index:
+    """`columns` unique within a workspace; with none, one row a workspace. An index, not a
+    constraint: SQLite can drop and make one without rebuilding the table."""
+    return Index(
+        "_".join(("uq", table, "workspace_id", *columns)), "workspace_id", *columns, unique=True
+    )
+
+
+def _workspace_key() -> Any:
+    """`workspace_id` as part of the primary key."""
+    return mapped_column(primary_key=True, default=DEFAULT_WORKSPACE_ID, server_default="1")
+
+
+class InWorkspace:
+    """A table whose rows each belong to a workspace. A plain column with no foreign key: adding
+    one would make SQLite rebuild every table. Queries go through `db.scope`."""
+
+    workspace_id: Mapped[int] = mapped_column(default=DEFAULT_WORKSPACE_ID, server_default="1")
+
+
+class Workspace(Base):
+    """One business's own leads, knowledge, keys and settings (BW-119). The migration makes the
+    default one (id 1, slug "default") and puts every row there was in it."""
+
+    __tablename__ = "workspaces"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(255))
+    status: Mapped[WorkspaceStatus] = mapped_column(
+        _choice(WorkspaceStatus, "workspace_status"), default="active"
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class Lead(InWorkspace, Base):
     """One contact on one channel."""
 
     __tablename__ = "leads"
-    __table_args__ = (UniqueConstraint("channel", "external_id"),)
+    __table_args__ = (
+        _unique("leads", "channel", "external_id"),
+        _by("draft_due_at"),
+        _by("stage_due"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     channel: Mapped[str] = mapped_column(String(32))
@@ -123,12 +171,15 @@ class Lead(Base):
     )
 
 
-class Message(Base):
+class Message(InWorkspace, Base):
     """One message in or out. `external_id` is the channel's own message id, stored once."""
 
     __tablename__ = "messages"
     # NULLs never collide, so outbound messages without a channel id are not constrained.
-    __table_args__ = (UniqueConstraint("channel", "external_id"),)
+    __table_args__ = (
+        _unique("messages", "channel", "external_id"),
+        _by("lead_id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -163,12 +214,16 @@ class Message(Base):
     draft: Mapped["Draft | None"] = relationship(back_populates="messages")
 
 
-class DeliveryReport(Base):
+class DeliveryReport(InWorkspace, Base):
     """A delivery status for a message not stored yet: the channel can report before the send's
     transaction commits. Applied by the worker once the message exists; dropped after a while
     (a message sent outside Wingman never appears)."""
 
     __tablename__ = "delivery_reports"
+    __table_args__ = (
+        _by("external_message_id"),
+        _by("received_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     channel: Mapped[str] = mapped_column(String(32))
@@ -180,13 +235,17 @@ class DeliveryReport(Base):
     received_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
 
 
-class Draft(Base):
+class Draft(InWorkspace, Base):
     """A reply the assistant wrote, with everything needed to trace and measure it later.
 
     The list fields are plain JSON: assign a new list to change them, don't mutate in place.
     """
 
     __tablename__ = "drafts"
+    __table_args__ = (
+        _by("lead_id"),
+        _by("status"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -237,17 +296,19 @@ class CategorySetting(Base):
 
     __tablename__ = "category_settings"
 
+    workspace_id: Mapped[int] = _workspace_key()
     category_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     mode: Mapped[CategoryMode] = mapped_column(_choice(CategoryMode, "mode"), default="approval")
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class SettingsChange(Base):
+class SettingsChange(InWorkspace, Base):
     """One change to how Wingman behaves (BW-90): a category's or stage's mode, the drafting
     model and effort, or the reply wait, with who made it. Written in the change's own commit,
     with its `settings.changed` event."""
 
     __tablename__ = "settings_changes"
+    __table_args__ = (_by(),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -265,11 +326,12 @@ class SettingsChange(Base):
     forced: Mapped[bool] = mapped_column(default=False)
 
 
-class DraftingSetting(Base):
-    """The model and effort the owner chose on the Settings page. At most one row (id 1); with
-    none, the environment's starting values apply."""
+class DraftingSetting(InWorkspace, Base):
+    """The model and effort the owner chose on the Settings page. At most one row a
+    workspace; with none, the environment's starting values apply."""
 
     __tablename__ = "drafting_settings"
+    __table_args__ = (_unique("drafting_settings"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     model: Mapped[str] = mapped_column(String(100))
@@ -277,25 +339,27 @@ class DraftingSetting(Base):
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class ReplyWaitSetting(Base):
+class ReplyWaitSetting(InWorkspace, Base):
     """How long to wait after a lead's last message before drafting, as the owner chose it on
-    the Settings page. At most one row (id 1); with none, settings.yaml's debounce_seconds
+    the Settings page. At most one row a workspace; with none, settings.yaml's debounce_seconds
     applies."""
 
     __tablename__ = "reply_wait_settings"
+    __table_args__ = (_unique("reply_wait_settings"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     seconds: Mapped[int]
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class IntegrationSetting(Base):
+class IntegrationSetting(InWorkspace, Base):
     """Where replies to relay leads and events go, and the secrets that sign them, as your
-    system set them with `PUT /api/integration` (BW-129). At most one row (id 1); a part left
-    null (both its columns) falls back to `.env`. The secrets are needed to sign, so they are
-    kept as given and never shown again (core/integration.py)."""
+    system set them with `PUT /api/integration` (BW-129). At most one row a workspace; a part
+    left null (both its columns) falls back to `.env`. The secrets are needed to sign, so they
+    are kept as given and never shown again (core/integration.py)."""
 
     __tablename__ = "integration_settings"
+    __table_args__ = (_unique("integration_settings"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     relay_send_url: Mapped[str | None] = mapped_column(Text)
@@ -307,12 +371,13 @@ class IntegrationSetting(Base):
     updated_by: Mapped[str] = mapped_column(String(60))
 
 
-class SentOfferings(Base):
+class SentOfferings(InWorkspace, Base):
     """The offerings the business's own system sent (`PUT /api/offerings`, BW-130), which replace
     the knowledge folder's (offerings.yaml or offerings_url) while the row exists. At most one row
-    (id 1); none: the folder's offerings apply. Kept so a restart starts with them."""
+    a workspace; none: the folder's offerings apply. Kept so a restart starts with them."""
 
     __tablename__ = "sent_offerings"
+    __table_args__ = (_unique("sent_offerings"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     # The accepted list as canonical JSON (sorted keys, no spacing), as the loader reads it.
@@ -321,11 +386,13 @@ class SentOfferings(Base):
     sent_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class Event(Base):
+class Event(InWorkspace, Base):
     """One event for the business's own system (EVENTS_URL), written in the transaction that made
     the change and delivered later, in order per lead. `payload` is exactly the JSON posted."""
 
     __tablename__ = "events"
+    # For each lead's earliest pending event, without reading the delivered ones.
+    __table_args__ = (_by("status", "lead_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     # Unique per event, so the receiver can drop a repeat.
@@ -347,12 +414,13 @@ class Event(Base):
     last_error: Mapped[str | None] = mapped_column(String(200))
 
 
-class LeadSignal(Base):
+class LeadSignal(InWorkspace, Base):
     """Something the drafter noticed about a lead, with the lead's own words (checked to be in
     the message it names). Stored only when new or changed: the latest row of each type is the
     lead's current view."""
 
     __tablename__ = "lead_signals"
+    __table_args__ = (_by("lead_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -367,11 +435,12 @@ class LeadSignal(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class LeadInterest(Base):
+class LeadInterest(InWorkspace, Base):
     """A change in how interested a lead looks (BW-76): one row each time the level changes,
     with the reasons and the version of the rules that decided it."""
 
     __tablename__ = "lead_interest"
+    __table_args__ = (_by("lead_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -393,11 +462,12 @@ class LeadInterest(Base):
 OfferingHow = Literal["owner", "ad", "model"]
 
 
-class LeadOffering(Base):
+class LeadOffering(InWorkspace, Base):
     """Which offering a lead is about, with history: one row per change. See
     `core.lead_offerings` for which row counts."""
 
     __tablename__ = "lead_offerings"
+    __table_args__ = (_by("lead_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -408,10 +478,11 @@ class LeadOffering(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class LeadStage(Base):
+class LeadStage(InWorkspace, Base):
     """A lead entering a stage of the path (BW-78): one row per move, with why."""
 
     __tablename__ = "lead_stages"
+    __table_args__ = (_by("lead_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -423,12 +494,16 @@ class LeadStage(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class LeadOutcome(Base):
+class LeadOutcome(InWorkspace, Base):
     """How a step a person does went (BW-80): a call converted the lead, maybe, not interested
     or no answer, with the owner's reason. Converted also stores an `outcome_positive` lead event,
     which moves the lead on along the path; not interested closes the lead as lost."""
 
     __tablename__ = "lead_outcomes"
+    __table_args__ = (
+        _unique("lead_outcomes", "external_id"),
+        _by("lead_id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -438,17 +513,20 @@ class LeadOutcome(Base):
     stage: Mapped[str | None] = mapped_column(String(64))
     source: Mapped[OutcomeSource] = mapped_column(_choice(OutcomeSource, "outcome_source"))
     # The business's system's id for it (API), stored once; None from the Desk.
-    external_id: Mapped[str | None] = mapped_column(String(255), unique=True)
+    external_id: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class LeadConversion(Base):
+class LeadConversion(InWorkspace, Base):
     """A lead converted (BW-82): path.yaml's confirmation template was sent to it, or someone
     marked it converted. Once per lead and offering (`offering_id` is "" when the lead had none);
     becomes the `lead.converted` event."""
 
     __tablename__ = "lead_conversions"
-    __table_args__ = (UniqueConstraint("lead_id", "offering_id"),)
+    __table_args__ = (
+        UniqueConstraint("lead_id", "offering_id"),
+        _by("lead_id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -461,13 +539,18 @@ class LeadConversion(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class TemplateSend(Base):
+class TemplateSend(InWorkspace, Base):
     """A template Wingman sends a Cloud API lead (BW-81), or a stage proposes sending.
 
     `values` maps each variable ("body 1", "header 1", "button 1 1") to the value it was given;
     `proposed` is what Wingman filled in, so an edit can be told from a send as proposed."""
 
     __tablename__ = "template_sends"
+    __table_args__ = (
+        _unique("template_sends", "external_id"),
+        _by("lead_id"),
+        _by("status"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
@@ -487,7 +570,7 @@ class TemplateSend(Base):
     send_error: Mapped[str | None] = mapped_column(Text)
     message_id: Mapped[int | None] = mapped_column(ForeignKey("messages.id"))
     # The business's system's id for it (API), stored once.
-    external_id: Mapped[str | None] = mapped_column(String(255), unique=True)
+    external_id: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     decided_by: Mapped[str | None] = mapped_column(String(32))
@@ -507,17 +590,19 @@ class StageSetting(Base):
 
     __tablename__ = "stage_settings"
 
+    workspace_id: Mapped[int] = _workspace_key()
     stage_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     mode: Mapped[CategoryMode] = mapped_column(_choice(CategoryMode, "stage_mode"))
     changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class LeadBrief(Base):
+class LeadBrief(InWorkspace, Base):
     """The owner's notes on a lead and the suggested opening line for a call (BW-80), one row a
     lead. The opening line is the only model-written part of the brief; it was written for the
     conversation up to `opening_message_id`, and is offered again once a newer message arrives."""
 
     __tablename__ = "lead_briefs"
+    __table_args__ = (_by("lead_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), unique=True)
@@ -528,17 +613,21 @@ class LeadBrief(Base):
     opening_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
-class LeadEvent(Base):
+class LeadEvent(InWorkspace, Base):
     """Something that happened to a lead in the business's own system (BW-73): a payment, a
     cancellation, or one of the path's own events, passed in through the API, or recorded on the
     Desk (Mark paid, Cancelled; `external_id` starts `desk:`). It can move the lead along the
     path (core/stages.py). `external_id` is the system's id for it, stored once."""
 
     __tablename__ = "lead_events"
+    __table_args__ = (
+        _unique("lead_events", "external_id"),
+        _by("lead_id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), index=True)
-    external_id: Mapped[str] = mapped_column(String(255), unique=True)
+    external_id: Mapped[str] = mapped_column(String(255))
     event: Mapped[str] = mapped_column(String(255))
     occurred_at: Mapped[datetime] = mapped_column(UTCDateTime)
     data: Mapped[dict[str, Any] | None] = mapped_column(JSON)
@@ -548,12 +637,13 @@ class LeadEvent(Base):
 KnowledgeHow = Literal["start", "save", "reload", "restore", "sync"]
 
 
-class KnowledgeVersion(Base):
+class KnowledgeVersion(InWorkspace, Base):
     """A copy of the knowledge files as they went live (BW-59), so a bad edit can be seen and
     undone. Only the newest `knowledge.versions.KEEP` are kept. Offerings fetched from an API are
     not part of the copy: only the files are."""
 
     __tablename__ = "knowledge_versions"
+    __table_args__ = (_by(),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     # The knowledge version drafts record. Not unique: restoring old files brings an old id back.
@@ -571,14 +661,15 @@ class KnowledgeVersion(Base):
 KnowledgeDraftState = Literal["open", "conflict"]
 
 
-class KnowledgeDraft(Base):
+class KnowledgeDraft(InWorkspace, Base):
     """The owner's unpublished knowledge edits in repo mode (BW-113): commits on one draft
-    branch, checked but not live. At most one row. `files` holds the draft's text of each file it
-    changes (None: the draft deletes it), so it reads without GitHub; `bases` the `file_version`
-    of each such file on the base it was last reconciled with, to tell when the base changed it
-    too (a conflict)."""
+    branch, checked but not live. At most one a workspace. `files` holds the draft's text of each
+    file it changes (None: the draft deletes it), so it reads without GitHub; `bases` the
+    `file_version` of each such file on the base it was last reconciled with, to tell when the
+    base changed it too (a conflict)."""
 
     __tablename__ = "knowledge_drafts"
+    __table_args__ = (_by(),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     branch: Mapped[str] = mapped_column(String(255))
@@ -604,13 +695,14 @@ class KnowledgeDraft(Base):
 KnowledgePullState = Literal["opening", "open", "merged", "closed"]
 
 
-class KnowledgePull(Base):
+class KnowledgePull(InWorkspace, Base):
     """A pull request Wingman opened on the knowledge repo (BW-115): the owner's draft
     (`kind` "draft"), or a change Wingman makes itself (BW-116). The row is reserved
     (`opening`, no number yet) before GitHub is asked, so an unknown outcome is looked up by
     branch later instead of opening a second one. `merged` and `closed` rows are history."""
 
     __tablename__ = "knowledge_pulls"
+    __table_args__ = (_by(),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     kind: Mapped[str] = mapped_column(String(32))
@@ -628,13 +720,14 @@ class KnowledgePull(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
-class SetupProposal(Base):
+class SetupProposal(InWorkspace, Base):
     """One run of the setup agent (BW-67): what it proposed for templates.yaml and path.yaml, as
     each file's text before and after and the diff between them, with its reasons, the missing
     templates, the problems `wingman check` found, and what the run cost. The owner reviews it on
     the Setup page (BW-68), approving or rejecting each change."""
 
     __tablename__ = "setup_proposals"
+    __table_args__ = (_by(),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -668,12 +761,13 @@ class SetupProposal(Base):
     seen: Mapped[dict[str, str] | None] = mapped_column(JSON)
 
 
-class TemplateDraft(Base):
+class TemplateDraft(InWorkspace, Base):
     """A new template drafted for a gap (BW-69): the current version, its problems against
     Meta's rules, and every version before it, the agent's and the owner's. `state` is draft,
     approved (ready to submit) or discarded."""
 
     __tablename__ = "template_drafts"
+    __table_args__ = (_by(),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -713,11 +807,12 @@ class TemplateDraft(Base):
     announced: Mapped[str | None] = mapped_column(String(64))
 
 
-class ApiKey(Base):
+class ApiKey(InWorkspace, Base):
     """A key another system calls the API with (BW-84). Only a hash of the secret is kept; the
     secret itself is shown once, when the key is made. A revoked key is refused at once."""
 
     __tablename__ = "api_keys"
+    __table_args__ = (_by(),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(60))
@@ -731,11 +826,15 @@ class ApiKey(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
-class ApiCall(Base):
+class ApiCall(InWorkspace, Base):
     """One `/api/` call made with a key (BW-84): the route's pattern (never the raw path, which
     can hold a phone number), the answer's status and how long it took. Nothing from the body."""
 
     __tablename__ = "api_calls"
+    __table_args__ = (
+        _by("at"),
+        _by("day"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     api_key_id: Mapped[int] = mapped_column(ForeignKey("api_keys.id"), index=True)
@@ -748,12 +847,13 @@ class ApiCall(Base):
     day: Mapped[date] = mapped_column(Date, index=True)
 
 
-class ClaudeCall(Base):
+class ClaudeCall(InWorkspace, Base):
     """One call Wingman made to Claude, and what it cost (BW-85), against the API key that caused
     it: the key that passed in the message a draft answers, or the key that asked for it. None:
     Wingman itself (the dashboard, the Cloud API, the CLI)."""
 
     __tablename__ = "claude_calls"
+    __table_args__ = (_by("day"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id"), index=True)

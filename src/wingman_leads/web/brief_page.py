@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.core import lead_facts, lead_offerings, opening, outcomes, signals, stages
 from wingman_leads.db.models import Lead, LeadBrief, LeadOutcome, LeadSignal, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import BUILTIN_SIGNALS, Knowledge
 from wingman_leads.web.auth import require_login
 from wingman_leads.web.leads_page import INTEREST
@@ -88,7 +89,7 @@ def record_outcome(
         raise HTTPException(422, "Choose how it went")
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead = session.get(Lead, lead_id, with_for_update=True)
+        lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID, with_for_update=True)
         if lead is None:
             raise HTTPException(404, "No such lead")
         outcomes.record(session, lead, outcome, reason, "desk", deps.holder.current, deps.clock())
@@ -97,7 +98,7 @@ def record_outcome(
 
 
 def _lead(session: Session, lead_id: int) -> Lead:
-    lead = session.get(Lead, lead_id)
+    lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID)
     if lead is None:
         raise HTTPException(404, "No such lead")
     return lead
@@ -108,7 +109,11 @@ def _context(session: Session, lead: Lead, k: Knowledge, now: datetime) -> dict:
     facts = lead_facts.for_lead(session, lead, link.offering if link else None, k)
     stage = stages.stage_view(k.path, lead)
     current = signals.current(session, lead.id)
-    notes = session.scalar(select(LeadBrief.notes).where(LeadBrief.lead_id == lead.id))
+    notes = session.scalar(
+        for_workspace(select(LeadBrief.notes), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+            LeadBrief.lead_id == lead.id
+        )
+    )
     line = opening.current(session, lead.id)
     phone = lead.external_id if _PHONE.match(lead.external_id or "") else None
     return {
@@ -153,7 +158,7 @@ def _interest(lead: Lead) -> dict | None:
 def _objections(session: Session, lead_id: int) -> list[dict]:
     """Every objection the lead raised, oldest first, in their own words."""
     rows = session.scalars(
-        select(LeadSignal)
+        for_workspace(select(LeadSignal), LeadSignal, DEFAULT_WORKSPACE_ID)
         .where(LeadSignal.lead_id == lead_id, LeadSignal.type == "objection")
         .order_by(LeadSignal.id)
     )
@@ -172,7 +177,7 @@ def _signal(signal: LeadSignal, k: Knowledge) -> dict:
 
 def _their_messages(session: Session, lead_id: int) -> list[str]:
     rows = session.scalars(
-        select(Message.body)
+        for_workspace(select(Message.body), Message, DEFAULT_WORKSPACE_ID)
         .where(
             Message.lead_id == lead_id,
             Message.direction == "in",
@@ -187,7 +192,7 @@ def _their_messages(session: Session, lead_id: int) -> list[str]:
 
 def _sent(session: Session, lead_id: int) -> list[dict]:
     rows = session.scalars(
-        select(Message)
+        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
         .where(Message.lead_id == lead_id, Message.direction == "out", Message.body.is_not(None))
         .order_by(Message.id.desc())
         .limit(SENT)
@@ -200,7 +205,7 @@ def _sent(session: Session, lead_id: int) -> list[dict]:
 
 def _outcomes(session: Session, lead_id: int, k: Knowledge) -> list[dict]:
     rows = session.scalars(
-        select(LeadOutcome)
+        for_workspace(select(LeadOutcome), LeadOutcome, DEFAULT_WORKSPACE_ID)
         .where(LeadOutcome.lead_id == lead_id)
         .order_by(LeadOutcome.id.desc())
         .limit(OUTCOMES_SHOWN)

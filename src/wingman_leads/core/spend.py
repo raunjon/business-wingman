@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.assistant.models import supported_model
 from wingman_leads.db.models import ClaudeCall, Draft, Message
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 
 _MILLION = Decimal(1_000_000)
 
@@ -68,6 +69,7 @@ def record(
     if not any(tokens):
         return None
     call = ClaudeCall(
+        workspace_id=DEFAULT_WORKSPACE_ID,
         api_key_id=api_key_id,
         kind=kind,
         ref_id=ref_id,
@@ -127,7 +129,9 @@ def for_draft(session: Session, draft: Draft, outcome: Any, at: datetime) -> lis
         draft.cost_usd = None
         return []
     key = session.scalar(
-        select(Message.api_key_id).where(Message.id == draft.covers_up_to_message_id)
+        for_workspace(select(Message.api_key_id), Message, DEFAULT_WORKSPACE_ID).where(
+            Message.id == draft.covers_up_to_message_id
+        )
     )
     calls = record_run(session, outcome, kind="draft", at=at, api_key_id=key, ref_id=draft.id)
     if calls:

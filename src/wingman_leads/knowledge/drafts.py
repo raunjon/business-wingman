@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import KnowledgeDraft, KnowledgePull
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.github import (
     Author,
     GitHubConflict,
@@ -210,7 +211,7 @@ class DraftStore:
             pull = (
                 _open_pull(session, row.branch)
                 or session.scalars(
-                    select(KnowledgePull)
+                    for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
                     .where(
                         KnowledgePull.kind == "draft",
                         KnowledgePull.branch == row.branch,
@@ -227,7 +228,7 @@ class DraftStore:
         """The newest merged draft PR, for the page once its draft is gone."""
         with self._sessions() as session:
             pull = session.scalars(
-                select(KnowledgePull)
+                for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
                 .where(KnowledgePull.kind == "draft", KnowledgePull.state == "merged")
                 .order_by(KnowledgePull.updated_at.desc(), KnowledgePull.id.desc())
                 .limit(1)
@@ -358,6 +359,7 @@ class DraftStore:
                 body = self._body(row)
                 now = utcnow()
                 pull = KnowledgePull(
+                    workspace_id=DEFAULT_WORKSPACE_ID,
                     kind="draft",
                     branch=row.branch,
                     title=title,
@@ -377,13 +379,13 @@ class DraftStore:
             except GitHubError as exc:
                 log.warning("knowledge draft not published: %s", exc)
                 with self._sessions() as session:
-                    stored = session.get(KnowledgePull, pull_id)
+                    stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
                     if stored is not None:
                         session.delete(stored)
                         session.commit()
                 return PublishResult(ok=False, errors=[str(exc)], code="github")
             with self._sessions() as session:
-                stored = session.get(KnowledgePull, pull_id)
+                stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
                 _record_pull(stored, opened)
                 session.commit()
                 view = _pull_view(stored)
@@ -483,7 +485,7 @@ class DraftStore:
             head = merged or self._writer.get_pull(pull.number).head_commit or head
             log.info("knowledge change %s: PR #%s brought up to date", pull.kind, pull.number)
         with self._sessions() as session:
-            stored = session.get(KnowledgePull, pull.id)
+            stored = get_in_workspace(session, KnowledgePull, pull.id, DEFAULT_WORKSPACE_ID)
             if stored is not None and stored.head_commit != head:
                 stored.head_commit = head
                 stored.updated_at = utcnow()
@@ -619,7 +621,7 @@ class DraftStore:
             log.warning("knowledge change not committed: %s", exc)
             return PublishResult(ok=False, errors=[str(exc)], code="github")
         with self._sessions() as session:
-            stored = session.get(KnowledgePull, pull.id)
+            stored = get_in_workspace(session, KnowledgePull, pull.id, DEFAULT_WORKSPACE_ID)
             stored.head_commit = head
             stored.updated_at = utcnow()
             session.commit()
@@ -634,6 +636,7 @@ class DraftStore:
         stamp = f"wingman/{kind}-{now:%Y%m%d-%H%M}"
         with self._sessions() as session:
             stored = KnowledgePull(
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 kind=kind,
                 branch=stamp,
                 title=title[:200],
@@ -663,7 +666,9 @@ class DraftStore:
             )
             self._writer.set_branch(branch, head)
             with self._sessions() as session:
-                session.get(KnowledgePull, pull_id).head_commit = head
+                get_in_workspace(
+                    session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID
+                ).head_commit = head
                 session.commit()
             opened = self._writer.create_pull(branch, self._base_branch, title[:200], body)
         except GitHubUnreachable as exc:
@@ -673,13 +678,13 @@ class DraftStore:
         except GitHubError as exc:
             log.warning("knowledge change %s not opened: %s", kind, exc)
             with self._sessions() as session:
-                stale = session.get(KnowledgePull, pull_id)
+                stale = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
                 if stale is not None:
                     session.delete(stale)
                     session.commit()
             return PublishResult(ok=False, errors=[str(exc)], code="github")
         with self._sessions() as session:
-            stored = session.get(KnowledgePull, pull_id)
+            stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
             _record_pull(stored, opened)
             session.commit()
             view = _pull_view(stored)
@@ -695,7 +700,7 @@ class DraftStore:
         others, for the Knowledge page's list."""
         with self._sessions() as session:
             rows = session.scalars(
-                select(KnowledgePull)
+                for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
                 .where(KnowledgePull.kind != "draft")
                 .order_by(KnowledgePull.id.desc())
                 .limit(20)
@@ -708,7 +713,9 @@ class DraftStore:
         """Every knowledge PR Wingman opened, the draft's too, newest first, as stored (the
         webhook and the sync keep the rows current; nothing here asks GitHub). Only the open
         and opening ones unless `every`."""
-        query = select(KnowledgePull).order_by(KnowledgePull.id.desc())
+        query = for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID).order_by(
+            KnowledgePull.id.desc()
+        )
         if not every:
             query = query.where(KnowledgePull.state.in_(("opening", "open")))
         with self._sessions() as session:
@@ -724,7 +731,7 @@ class DraftStore:
             with self._sessions() as session:
                 ids = list(
                     session.scalars(
-                        select(KnowledgePull.id)
+                        for_workspace(select(KnowledgePull.id), KnowledgePull, DEFAULT_WORKSPACE_ID)
                         .where(KnowledgePull.state.in_(("opening", "open")))
                         .order_by(KnowledgePull.id)
                     )
@@ -774,7 +781,7 @@ class DraftStore:
         """Bring one PR row up to date with GitHub. Returns GitHub's PR when it has merged and
         the row isn't marked yet (the caller finishes it outside the lock); None otherwise."""
         with self._sessions() as session:
-            stored = session.get(KnowledgePull, pull_id)
+            stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
             if stored is None or stored.state not in ("opening", "open"):
                 return None
             if stored.state == "opening":
@@ -785,7 +792,9 @@ class DraftStore:
                     return None
                 known = set(
                     session.scalars(
-                        select(KnowledgePull.number).where(KnowledgePull.number.is_not(None))
+                        for_workspace(
+                            select(KnowledgePull.number), KnowledgePull, DEFAULT_WORKSPACE_ID
+                        ).where(KnowledgePull.number.is_not(None))
                     )
                 )
                 if found is None or found.number in known:
@@ -831,7 +840,7 @@ class DraftStore:
             return
         with self._lock:
             with self._sessions() as session:
-                stored = session.get(KnowledgePull, pull_id)
+                stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
                 if stored is None or stored.state != "open":
                     return
                 now = utcnow()
@@ -920,7 +929,9 @@ class DraftStore:
             stored = _row(session)
             now = utcnow()
             if stored is None:
-                stored = KnowledgeDraft(branch=self.branch, created_at=now)
+                stored = KnowledgeDraft(
+                    workspace_id=DEFAULT_WORKSPACE_ID, branch=self.branch, created_at=now
+                )
                 session.add(stored)
             stored.base_commit = base
             stored.head_commit = head
@@ -1025,7 +1036,7 @@ class DraftStore:
                 # Deleting the branch closes its PR on GitHub: retire the row with the draft,
                 # so the next draft on the same branch opens a PR of its own.
                 for pull in session.scalars(
-                    select(KnowledgePull).where(
+                    for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID).where(
                         KnowledgePull.kind == "draft",
                         KnowledgePull.branch == stored.branch,
                         KnowledgePull.state.in_(("opening", "open")),
@@ -1055,7 +1066,7 @@ def _conflict_message(what: str) -> str:
 
 def _open_kind(session: Session, kind: str) -> KnowledgePull | None:
     return session.scalars(
-        select(KnowledgePull)
+        for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
         .where(KnowledgePull.kind == kind, KnowledgePull.state.in_(("opening", "open")))
         .order_by(KnowledgePull.id.desc())
         .limit(1)
@@ -1064,7 +1075,7 @@ def _open_kind(session: Session, kind: str) -> KnowledgePull | None:
 
 def _open_pull(session: Session, branch: str) -> KnowledgePull | None:
     return session.scalars(
-        select(KnowledgePull)
+        for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
         .where(KnowledgePull.branch == branch, KnowledgePull.state.in_(("opening", "open")))
         .order_by(KnowledgePull.id.desc())
         .limit(1)
@@ -1102,7 +1113,11 @@ def _default_title(changed: Sequence[str]) -> str:
 
 
 def _row(session: Session) -> KnowledgeDraft | None:
-    return session.scalars(select(KnowledgeDraft).order_by(KnowledgeDraft.id).limit(1)).first()
+    return session.scalars(
+        for_workspace(select(KnowledgeDraft), KnowledgeDraft, DEFAULT_WORKSPACE_ID)
+        .order_by(KnowledgeDraft.id)
+        .limit(1)
+    ).first()
 
 
 def _settle(
