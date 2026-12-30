@@ -99,7 +99,7 @@
   {% if relay %}
   <p class="good">On: replies to leads your system passed in are handed to it for delivery.</p>
   <dl class="facts">
-    <dt>Relay URL</dt><dd><code>{{ relay.url }}</code> · {% if relay.source == "api" %}set over the API by your system{% else %}from .env{% endif %}</dd>
+    <dt>Relay URL</dt><dd><code>{{ relay.url }}</code> · {% if relay.source == "api" %}set over the API by your system{% elif relay.source == "settings" %}stored in Wingman's settings{% else %}from .env{% endif %}</dd>
   </dl>
   {% else %}
   <p>Off: replies to leads your system passed in are refused.</p>
@@ -112,7 +112,7 @@
   {% if events %}
   <p class="good">On: messages and drafts are posted to your own system as they happen.</p>
   <dl class="facts">
-    <dt>Events URL</dt><dd><code>{{ events.url }}</code> · {% if events.source == "api" %}set over the API by your system{% else %}from .env{% endif %}</dd>
+    <dt>Events URL</dt><dd><code>{{ events.url }}</code> · {% if events.source == "api" %}set over the API by your system{% elif events.source == "settings" %}stored in Wingman's settings{% else %}from .env{% endif %}</dd>
     <dt>Last delivered</dt><dd>{% if events.last_delivered_at %}{{ events.last_delivered_at.strftime("%d %b %H:%M:%S UTC") }}{% else %}–{% endif %}</dd>
     <dt>Not delivered yet</dt><dd>{{ events.waiting }} waiting{% if events.last_error %} · last attempt failed: {{ events.last_error }}{% endif %}</dd>
   </dl>

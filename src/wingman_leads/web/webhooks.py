@@ -4,7 +4,8 @@
 (`X-Hub-Signature-256`, keyed with WHATSAPP_APP_SECRET) before reading anything in it, then hands
 each lead message to `MessagingCore.receive_inbound`, which drops repeats by message id, waits
 out bursts and supersedes stale drafts. Any error while storing answers 500 so Meta retries;
-a retry is safe because repeats are dropped.
+a retry is safe because repeats are dropped. Without a connected number both answer 404; the
+settings are read on each delivery (BW-120).
 
 Template entries (`message_template_status_update`, `template_category_update`, BW-70) record
 Meta's review of a submitted template (`setup_agent.submission.apply`), and the owner is told
@@ -28,12 +29,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.core import lead_offerings
 from wingman_leads.core.delivery import Failure, alert, handle_failure, record_status
+from wingman_leads.settings import ResolvedSettings
 from wingman_leads.setup_agent import submission
 from wingman_leads.setup_agent.submission import TemplateUpdate
 
@@ -78,7 +80,7 @@ def verify(
     challenge: Annotated[str | None, Query(alias="hub.challenge")] = None,
 ) -> Response:
     """Meta's handshake when the webhook URL is saved: echo the challenge if the token matches."""
-    expected = request.app.state.deps.settings.whatsapp_verify_token.get_secret_value()
+    expected = _connected(request).whatsapp_verify_token.get_secret_value()
     if (
         mode == "subscribe"
         and token is not None
@@ -93,12 +95,13 @@ def verify(
 @router.post(PATH)
 async def receive(request: Request) -> Response:
     deps = request.app.state.deps
+    ours = _connected(request)
     body = await _read_body(request)
     if body is None:
         log.warning("WhatsApp webhook refused: body over %d bytes", MAX_BODY_BYTES)
         return PlainTextResponse("Too large", status_code=413)
 
-    secret = deps.settings.whatsapp_app_secret.get_secret_value()
+    secret = ours.whatsapp_app_secret.get_secret_value()
     if not _signed(body, request.headers.get("X-Hub-Signature-256"), secret):
         log.warning("WhatsApp webhook refused: missing or wrong signature")
         return PlainTextResponse("Forbidden", status_code=403)
@@ -110,10 +113,10 @@ async def receive(request: Request) -> Response:
         log.warning("WhatsApp webhook: signed body is not JSON; ignored")
         return PlainTextResponse("Bad request", status_code=400)
 
-    phone_number_id = deps.settings.whatsapp_phone_number_id
+    phone_number_id = ours.whatsapp_phone_number_id
     messages = _inbound_messages(data, phone_number_id, deps.clock)
     statuses = _statuses(data, phone_number_id, deps.clock)
-    updates = _template_updates(data, deps.settings.whatsapp_business_account_id)
+    updates = _template_updates(data, ours.whatsapp_business_account_id)
     if updates:
         try:
             decisions = await run_in_threadpool(_apply_templates, deps, updates)
@@ -143,6 +146,15 @@ async def receive(request: Request) -> Response:
         # After the commit, and never a reason to make Meta retry: the status is stored.
         await run_in_threadpool(alert, deps.notifier, deps.settings.public_base_url, failures)
     return PlainTextResponse("OK")
+
+
+def _connected(request: Request) -> ResolvedSettings:
+    """The settings the number is connected with now; 404 when it isn't, as if there were no
+    such route."""
+    ours = request.app.state.deps.resolved
+    if not ours.whatsapp_configured:
+        raise HTTPException(status_code=404)
+    return ours
 
 
 async def _read_body(request: Request) -> bytes | None:

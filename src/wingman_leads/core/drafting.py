@@ -1,9 +1,9 @@
 """Which Claude model and effort drafts are written with.
 
 The owner's choice on the Settings page is stored in the database, so it survives restarts and
-redeploys and applies to the next draft without one. With no choice stored, `WINGMAN_MODEL` and
-`WINGMAN_EFFORT` give the starting values, and without `WINGMAN_MODEL` the cheapest supported
-model is used.
+redeploys and applies to the next draft without one. With no choice stored, the workspace's
+`WINGMAN_MODEL` and `WINGMAN_EFFORT` settings (core/workspace_settings.py) give the starting
+values, and without `WINGMAN_MODEL` the cheapest supported model is used.
 """
 
 from datetime import datetime
@@ -20,7 +20,7 @@ from wingman_leads.assistant.models import (
 )
 from wingman_leads.db.models import DraftingSetting
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
-from wingman_leads.settings import Settings
+from wingman_leads.settings import WorkspaceFields
 
 
 def _row(session: Session) -> DraftingSetting | None:
@@ -30,12 +30,12 @@ def _row(session: Session) -> DraftingSetting | None:
     )
 
 
-def starting_choice(settings: Settings) -> DraftingChoice:
+def starting_choice(settings: WorkspaceFields) -> DraftingChoice:
     """What drafts use before the owner has chosen anything."""
     return DraftingChoice(settings.wingman_model or CHEAPEST.id, settings.wingman_effort)
 
 
-def current_choice(session: Session, settings: Settings) -> DraftingChoice:
+def current_choice(session: Session, settings: WorkspaceFields) -> DraftingChoice:
     row = _row(session)
     # A stored model that this version no longer supports falls back to the starting values,
     # rather than failing every draft.

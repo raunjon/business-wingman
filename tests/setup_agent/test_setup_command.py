@@ -132,7 +132,7 @@ def test_setup_refreshes_templates_first_when_whatsapp_is_set(folder, monkeypatc
     monkeypatch.setattr(
         cli,
         "_refresh_templates",
-        lambda settings, target: refreshed.append(target) or ["1 template unchanged."],
+        lambda ours, version, target: refreshed.append(target) or ["1 template unchanged."],
     )
     monkeypatch.setattr(cli, "run_setup", lambda *a, **k: _run())
     monkeypatch.setattr(cli, "_claude_client", lambda settings: SimpleNamespace())
@@ -153,7 +153,7 @@ def test_setup_leaves_templates_alone_when_the_knowledge_follows_a_repo(folder, 
     monkeypatch.setenv("KNOWLEDGE_REPO", "acme/knowledge")
     monkeypatch.setenv("KNOWLEDGE_GITHUB_TOKEN", "github_pat_secret")
     monkeypatch.setattr(
-        cli, "_refresh_templates", lambda settings, target: refreshed.append(target) or []
+        cli, "_refresh_templates", lambda ours, version, target: refreshed.append(target) or []
     )
     monkeypatch.setattr(cli, "run_setup", lambda *a, **k: _run())
     monkeypatch.setattr(cli, "_claude_client", lambda settings: SimpleNamespace())

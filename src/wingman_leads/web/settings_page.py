@@ -24,7 +24,6 @@ from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
 from wingman_leads.db.models import DeliveryReport, Event, Message
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.holder import ReloadResult
-from wingman_leads.settings import Settings
 from wingman_leads.web import webhooks
 from wingman_leads.web.auth import require_login
 
@@ -87,7 +86,7 @@ def change_drafting(
     with deps.session_factory() as session:
         try:
             settings_changes.drafting(
-                session, deps.settings, model, effort, now=deps.clock(), who=settings_changes.Who()
+                session, deps.resolved, model, effort, now=deps.clock(), who=settings_changes.Who()
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -172,8 +171,8 @@ def category_stats_for(session: Session, deps):
     return category_stats(
         session,
         deps.holder.current,
-        min_decided=deps.settings.auto_ready_min_decided,
-        min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
+        min_decided=deps.resolved.auto_ready_min_decided,
+        min_unedited_rate=deps.resolved.auto_ready_min_unedited_rate,
     )
 
 
@@ -181,8 +180,8 @@ def stage_stats_for(session: Session, deps):
     return template_sends.stage_stats(
         session,
         deps.holder.current,
-        min_decided=deps.settings.auto_ready_min_decided,
-        min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
+        min_decided=deps.resolved.auto_ready_min_decided,
+        min_unedited_rate=deps.resolved.auto_ready_min_unedited_rate,
     )
 
 
@@ -208,15 +207,16 @@ class WhatsAppStatus:
     last_report_at: datetime | None
 
 
-def whatsapp_status(session: Session, settings: Settings) -> WhatsAppStatus | None:
+def whatsapp_status(session: Session, deps) -> WhatsAppStatus | None:
     """How WhatsApp is connected, or None when it isn't (the simulator only)."""
-    if not settings.whatsapp_configured:
+    ours = deps.resolved
+    if not ours.whatsapp_configured:
         return None
     return WhatsAppStatus(
-        phone_number_id=settings.whatsapp_phone_number_id,
-        business_account_id=settings.whatsapp_business_account_id,
-        graph_version=settings.whatsapp_graph_version,
-        webhook_url=settings.public_base_url.rstrip("/") + webhooks.PATH,
+        phone_number_id=ours.whatsapp_phone_number_id,
+        business_account_id=ours.whatsapp_business_account_id,
+        graph_version=deps.settings.whatsapp_graph_version,
+        webhook_url=deps.settings.public_base_url.rstrip("/") + webhooks.PATH,
         last_inbound_at=session.scalar(
             for_workspace(
                 select(func.max(Message.created_at)), Message, DEFAULT_WORKSPACE_ID
@@ -267,9 +267,9 @@ def _render(
     with deps.session_factory() as session:
         stats = category_stats_for(session, deps)
         stage_actions = stage_stats_for(session, deps)
-        choice = current_choice(session, deps.settings)
+        choice = current_choice(session, deps.resolved)
         reply_wait = current_wait(session, knowledge.settings.debounce_seconds)
-        whatsapp = whatsapp_status(session, deps.settings)
+        whatsapp = whatsapp_status(session, deps)
         integration = request.app.state.integration
         events = events_status(session, integration)
         today = deps.clock().date()
@@ -288,7 +288,7 @@ def _render(
             "models": SUPPORTED_MODELS,
             "efforts": EFFORTS,
             "choice": choice,
-            "fake_drafter": deps.settings.drafter == "fake",
+            "fake_drafter": deps.resolved.drafter == "fake",
             "drafting_saved": request.query_params.get("saved") == "drafting",
             "reply_wait": reply_wait,
             "knowledge_wait": knowledge.settings.debounce_seconds,
@@ -320,7 +320,8 @@ def _render(
 @dataclass(frozen=True)
 class EventsStatus:
     url: str
-    # "api": your system set it (BW-129); "env": from .env.
+    # "api": your system set it (BW-129); "settings": stored in the workspace's settings
+    # (BW-120); "env": from .env.
     source: str
     last_delivered_at: datetime | None
     # Not delivered yet (due, or waiting to be tried again).

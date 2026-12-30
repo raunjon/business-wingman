@@ -1,6 +1,6 @@
 """GitHub's webhook for the knowledge repo (BW-112): `POST /webhooks/github`.
 
-Mounted only with `KNOWLEDGE_REPO` and `KNOWLEDGE_WEBHOOK_SECRET` set (otherwise 404). It needs
+Answers only with `KNOWLEDGE_REPO` and `KNOWLEDGE_WEBHOOK_SECRET` set (otherwise 404). It needs
 no session or API key: each delivery is checked against `X-Hub-Signature-256`, an HMAC-SHA256 of
 the raw body keyed with the secret, before anything in it is read. A missing or wrong signature
 is 401 and changes nothing.
@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse, Response
 
 log = logging.getLogger(__name__)
@@ -50,12 +50,15 @@ class Delivery:
 async def receive(request: Request) -> Response:
     # Async only to read the raw body; nothing here touches the database or the network.
     deps = request.app.state.deps
-    settings = deps.settings
+    # The repo the running knowledge follows, and the secret as it is set now (BW-120).
+    repo, webhook_secret = deps.holder.repo, deps.resolved.knowledge_webhook_secret
+    if repo is None or webhook_secret is None:
+        raise HTTPException(status_code=404)
     body = await _read_body(request)
     if body is None:
         log.warning("GitHub webhook refused: body over %d bytes", MAX_BODY_BYTES)
         return PlainTextResponse("Too large", status_code=413)
-    secret = settings.knowledge_webhook_secret.get_secret_value()
+    secret = webhook_secret.get_secret_value()
     if not _signed(body, request.headers.get("X-Hub-Signature-256"), secret):
         log.warning("GitHub webhook refused: missing or wrong signature")
         return PlainTextResponse("Unauthorized", status_code=401)
@@ -69,15 +72,15 @@ async def receive(request: Request) -> Response:
     except ValueError:
         log.warning("GitHub webhook: signed body is not JSON; ignored")
         return PlainTextResponse("Bad request", status_code=400)
-    if not isinstance(data, dict) or not _our_repo(data, settings.knowledge_repo):
+    if not isinstance(data, dict) or not _our_repo(data, repo.name):
         return PlainTextResponse("Ignored: another repo", status_code=202)
     if event == "push":
-        if data.get("ref") != f"refs/heads/{settings.knowledge_branch}":
+        if data.get("ref") != f"refs/heads/{repo.branch}":
             return PlainTextResponse("Ignored: another branch", status_code=202)
         syncer = getattr(request.app.state, "knowledge_syncer", None)
         if syncer is not None:
             syncer.wake()
-        log.info("GitHub webhook: push to %s; syncing", settings.knowledge_branch)
+        log.info("GitHub webhook: push to %s; syncing", repo.branch)
         return PlainTextResponse("Sync queued", status_code=202)
     if event == "pull_request":
         # A PR merged, closed or updated: the sync thread checks Wingman's open PRs (BW-115).

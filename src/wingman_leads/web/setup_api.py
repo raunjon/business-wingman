@@ -420,7 +420,7 @@ def create_draft(request: Request, body: NewDraft) -> DraftOut:
         files, offerings = _files(deps)
         run = draft_template(
             deps.claude,
-            current_choice(session, deps.settings),
+            current_choice(session, deps.resolved),
             files,
             body.purpose,
             offerings,
@@ -489,7 +489,7 @@ def regenerate_draft(request: Request, draft_id: _DID, body: RegenerateBody) -> 
         note = (body.note or "").strip()
         run = draft_template(
             deps.claude,
-            current_choice(session, deps.settings),
+            current_choice(session, deps.resolved),
             files,
             row.purpose,
             offerings,

@@ -1,8 +1,9 @@
 """Where replies to relay leads and events go, and the secrets that sign them (BW-129).
 
 Your system sets them with `PUT /api/integration`; they are kept in `integration_settings` and
-win over `.env`'s `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/`EVENTS_SECRET`, which stay
-the default for a Wingman with no such system. A part set to null falls back to `.env`.
+win over the workspace's settings (`RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/
+`EVENTS_SECRET`, stored in the database or from `.env`: core/workspace_settings.py), which stay the
+default for a Wingman with no such system. A part set to null falls back to those.
 
 The relay channel, the event sender and the events hook read `relay()` and `events()` each time
 they sign, send or write, so a change applies to the next one with no restart: an event already
@@ -18,14 +19,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
+from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from wingman_leads.core.workspace_settings import WorkspaceSettings
 from wingman_leads.db.models import IntegrationSetting
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
-from wingman_leads.settings import Settings
 
-Source = Literal["api", "env"]
+# Set over the API, stored in the workspace's settings, or from `.env`.
+Source = Literal["api", "settings", "env"]
 
 
 @dataclass(frozen=True)
@@ -46,17 +49,8 @@ class Stored:
 
 
 class Integration:
-    def __init__(self, settings: Settings):
-        self._env_relay = (
-            Target(settings.relay_send_url, settings.relay_secret.get_secret_value(), "env")
-            if settings.relay_configured
-            else None
-        )
-        self._env_events = (
-            Target(settings.events_url, settings.events_secret.get_secret_value(), "env")
-            if settings.events_configured
-            else None
-        )
+    def __init__(self, settings: WorkspaceSettings):
+        self._settings = settings
         self._stored = Stored(None, None, None)
         self._lock = threading.Lock()
 
@@ -67,10 +61,22 @@ class Integration:
         return self
 
     def relay(self) -> Target | None:
-        return self._stored.relay or self._env_relay
+        if self._stored.relay is not None:
+            return self._stored.relay
+        ours = self._settings.current()
+        return self._target("relay_send_url", ours.relay_send_url, ours.relay_secret)
 
     def events(self) -> Target | None:
-        return self._stored.events or self._env_events
+        if self._stored.events is not None:
+            return self._stored.events
+        ours = self._settings.current()
+        return self._target("events_url", ours.events_url, ours.events_secret)
+
+    def _target(self, name: str, url: str | None, secret: SecretStr | None) -> Target | None:
+        if url is None or secret is None:
+            return None
+        source = "settings" if name in self._settings.stored_names else "env"
+        return Target(url, secret.get_secret_value(), source)
 
     def events_enabled(self) -> bool:
         """Whether a commit writes events: there is somewhere to send them."""
@@ -89,8 +95,8 @@ class Integration:
         by: str,
         now: datetime,
     ) -> None:
-        """Replace both parts (None clears one, back to `.env`) and commit; the new values apply
-        once the commit succeeded. The values must already be checked."""
+        """Replace both parts (None clears one, back to the workspace's settings) and commit;
+        the new values apply once the commit succeeded. The values must already be checked."""
         with self._lock:
             row = _row(session)
             if row is None:

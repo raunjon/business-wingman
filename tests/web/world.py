@@ -19,6 +19,7 @@ from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
 from wingman_leads.core.integration import Integration
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.worker import process_due
+from wingman_leads.core.workspace_settings import WorkspaceSettings
 from wingman_leads.db.base import Base, make_engine, make_session_factory
 from wingman_leads.db.models import CategorySetting, Draft, Message
 from wingman_leads.knowledge.holder import KnowledgeHolder
@@ -166,7 +167,8 @@ class World:
         # Where relay replies and events go (BW-129): `.env`'s values (with `events`, EVENTS_URL
         # is set), or what a test sets over the API. Every change writes its events while there
         # is an events URL.
-        self.integration = Integration(settings)
+        self.settings = WorkspaceSettings(settings)
+        self.integration = Integration(self.settings)
         self.factory = make_session_factory(engine, events=self.integration.events_enabled)
         self.integration.load(self.factory)
         self.channel = WhatsAppRecordingChannel() if whatsapp else RecordingChannel()
@@ -197,6 +199,7 @@ class World:
             templates_source=templates_source,
             claude=claude,
             integration=self.integration,
+            workspace_settings=self.settings,
         )
         self.client = TestClient(create_app(deps, start_worker=False), follow_redirects=False)
 
