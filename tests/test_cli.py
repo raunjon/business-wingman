@@ -2,7 +2,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 from typer.testing import CliRunner
 
 from wingman_leads import __version__
@@ -227,6 +227,28 @@ def test_serve_refuses_half_a_whatsapp_configuration(serve_env, monkeypatch):
     assert "EAAG-secret" not in result.output
     assert calls == []
     assert not db_file.exists()
+
+
+def test_serve_refuses_a_stored_secret_without_its_key(serve_env, monkeypatch):
+    db_file, calls = serve_env
+    monkeypatch.delenv("WINGMAN_SECRETS_KEY", raising=False)
+    assert CliRunner().invoke(app, ["serve"]).exit_code == 0
+    engine = create_engine(f"sqlite:///{db_file}")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO workspace_settings"
+                " (workspace_id, name, value, hint, changed_at, changed_by)"
+                " VALUES (2, 'relay_secret', 'gAAA', 'set', '2026-12-30 10:00:00', 'host')"
+            )
+        )
+    engine.dispose()
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 1
+    assert "WINGMAN_SECRETS_KEY is not set" in result.output
+    assert len(calls) == 1
 
 
 def tables(db_file: Path) -> set[str]:

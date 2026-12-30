@@ -85,7 +85,7 @@ def _start(request: Request, purpose: str) -> Response:
     with deps.session_factory() as session:
         files, body = _files(deps)
         run = draft_template(
-            deps.claude, current_choice(session, deps.settings), files, purpose, body
+            deps.claude, current_choice(session, deps.resolved), files, purpose, body
         )
         row = draft_store.start(session, run, deps.clock())
         return RedirectResponse(f"/setup#draft-{row.id}", status_code=303)
@@ -144,7 +144,7 @@ def _regenerate(request: Request, did: int, note: str) -> Response:
         files, body = _files(deps)
         run = draft_template(
             deps.claude,
-            current_choice(session, deps.settings),
+            current_choice(session, deps.resolved),
             files,
             row.purpose,
             body,
@@ -234,7 +234,7 @@ def _claude_deps(request: Request):
 
 def _files(deps):
     files = read_folder(deps.holder.folder)
-    body, _problems = fetch_offerings(files, deps.settings)
+    body, _problems = fetch_offerings(files, deps.resolved)
     return files, body
 
 

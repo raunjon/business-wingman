@@ -29,6 +29,7 @@ from wingman_leads.db.models import (
     LeadStage,
     Message,
     SentOfferings,
+    SettingsChange,
     SetupProposal,
     TemplateDraft,
     TemplateSend,
@@ -81,6 +82,8 @@ class Cursor:
     # When offerings were last sent over the API (BW-130), the same way; 0 with none kept. A
     # list sent or forgotten redraws the Settings and Knowledge pages.
     sent_offerings: int = 0
+    # The newest change to the workspace's own settings (BW-120), set or cleared.
+    workspace_settings: int = 0
 
     def encode(self) -> str:
         return ".".join(str(part) for part in astuple(self))
@@ -179,6 +182,9 @@ def cursor(session: Session) -> Cursor:
                 ).scalar_subquery(),
                 UTCDateTime,
             ),
+            for_workspace(select(func.max(SettingsChange.id)), SettingsChange, DEFAULT_WORKSPACE_ID)
+            .where(SettingsChange.setting == "workspace")
+            .scalar_subquery(),
         )
     ).one()
     (
@@ -197,6 +203,7 @@ def cursor(session: Session) -> Cursor:
         knowledge_pull,
         integration,
         sent_offerings,
+        workspace_settings,
     ) = row
     return Cursor(
         *(int(n or 0) for n in numbers),
@@ -211,6 +218,7 @@ def cursor(session: Session) -> Cursor:
         _micros(knowledge_pull),
         _micros(integration),
         _micros(sent_offerings),
+        int(workspace_settings or 0),
     )
 
 

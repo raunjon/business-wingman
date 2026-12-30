@@ -135,9 +135,11 @@ class ReplyWaitBody(BaseModel):
 class ChangeOut(BaseModel):
     id: int
     at: datetime
-    setting: Literal["category_mode", "stage_mode", "drafting", "reply_wait"]
+    setting: Literal["category_mode", "stage_mode", "drafting", "reply_wait", "workspace"]
     target: str | None
-    before: dict[str, Any]
+    before: dict[str, Any] = Field(
+        description="For `workspace`, the settings that changed, by name; a secret as a hint."
+    )
     after: dict[str, Any]
     by: str = Field(description="The key's name, or `dashboard`.")
     forced: bool
@@ -163,9 +165,9 @@ def get_settings(request: Request) -> SettingsOut:
     k = deps.holder.current
     descriptions = {c.id: c.description for c in k.categories}
     with deps.session_factory() as session:
-        choice = current_choice(session, deps.settings)
+        choice = current_choice(session, deps.resolved)
         wait = current_wait(session, k.settings.debounce_seconds)
-        whatsapp = whatsapp_status(session, deps.settings)
+        whatsapp = whatsapp_status(session, deps)
         return SettingsOut(
             knowledge_version=k.version,
             categories=[
@@ -215,8 +217,8 @@ def get_settings(request: Request) -> SettingsOut:
                 last_report_at=whatsapp.last_report_at,
             ),
             ready_when=Thresholds(
-                min_decided=deps.settings.auto_ready_min_decided,
-                min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
+                min_decided=deps.resolved.auto_ready_min_decided,
+                min_unedited_rate=deps.resolved.auto_ready_min_unedited_rate,
             ),
         )
 
@@ -295,7 +297,7 @@ def set_drafting(request: Request, body: DraftingBody) -> DraftingOut:
     with deps.session_factory() as session:
         try:
             settings_changes.drafting(
-                session, deps.settings, body.model, body.effort, now=deps.clock(), who=_who(request)
+                session, deps.resolved, body.model, body.effort, now=deps.clock(), who=_who(request)
             )
         except ValueError as exc:
             raise ApiError(422, "invalid_choice", str(exc)) from None

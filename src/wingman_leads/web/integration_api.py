@@ -3,14 +3,14 @@ Wingman's `.env`.
 
 `PUT /api/integration` sets where replies to relay leads are handed (`relay.send_url`) and where
 events are posted (`events.url`), each with the secret that signs it. Both parts are given every
-time and each replaces the last; null clears a part, and `.env`'s `RELAY_*` or `EVENTS_*` apply
-again. What is set here wins over `.env` and is used from the next reply or event, with no
-restart. The checks are `.env`'s: an http:// or https:// address and a secret of at least 32
-characters. A refused change is 422 and changes nothing.
+time and each replaces the last; null clears a part, and the workspace's `RELAY_*` or `EVENTS_*`
+settings (stored, or `.env`'s) apply again. What is set here wins over them and is used from the
+next reply or event, with no restart. The checks are `.env`'s: an http:// or https:// address and
+a secret of at least 32 characters. A refused change is 422 and changes nothing.
 
-`GET /api/integration` says what applies and where it came from (`api`, `env`, or null for
-nothing set). Secrets are never returned: only whether one is set. Auth and error shape are the
-messaging API's (`web/api.py`).
+`GET /api/integration` says what applies and where it came from (`api`, `settings`, `env`, or
+null for nothing set). Secrets are never returned: only whether one is set. Auth and error shape
+are the messaging API's (`web/api.py`).
 """
 
 from datetime import datetime
@@ -27,6 +27,9 @@ from wingman_leads.web.api import PREFIX, ErrorBody
 router = APIRouter(prefix=f"{PREFIX}/integration")
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
+_SOURCE = (
+    "`api`: set here; `settings`: stored in the workspace's settings; `env`: from .env; null: none."
+)
 _SECRET = f"At least {MIN_API_KEY_LENGTH} characters; never returned. Signs each post."
 
 
@@ -71,19 +74,19 @@ class IntegrationIn(BaseModel):
     events: EventsIn | None = Field(description="Null: `.env`'s EVENTS_* apply, or no events.")
 
 
-Source = Literal["api", "env"]
+Source = Literal["api", "settings", "env"]
 
 
 class RelayOut(BaseModel):
     send_url: str | None
     secret_set: bool
-    source: Source | None = Field(description="`api`: set here; `env`: from .env; null: none.")
+    source: Source | None = Field(description=_SOURCE)
 
 
 class EventsOut(BaseModel):
     url: str | None
     secret_set: bool
-    source: Source | None = Field(description="`api`: set here; `env`: from .env; null: none.")
+    source: Source | None = Field(description=_SOURCE)
 
 
 class IntegrationOut(BaseModel):

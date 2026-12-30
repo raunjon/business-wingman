@@ -140,13 +140,13 @@ def _run_job(deps, api_key_id: int | None = None) -> Callable[[RunState], int]:
             if not outcome.ok:
                 log.warning("setup: templates not refreshed: %s", "; ".join(outcome.errors))
         files = read_folder(deps.holder.folder)
-        body, problems = fetch_offerings(files, deps.settings)
+        body, problems = fetch_offerings(files, deps.resolved)
         try:
             build_knowledge(files, body)
         except KnowledgeError as exc:
             raise KnowledgeError(problems + exc.errors) from None
         with deps.session_factory() as session:
-            choice = current_choice(session, deps.settings)
+            choice = current_choice(session, deps.resolved)
             run = run_setup(deps.claude, choice, files, body)
             row = save_run(session, run, now=deps.clock(), api_key_id=api_key_id, run_id=state.id)
             return row.id
