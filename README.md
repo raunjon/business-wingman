@@ -293,7 +293,7 @@ Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsa
    ```
 
    Set all four of token, phone number ID, app secret and verify token, or none: with only some of them `wingman serve` stops and says which are missing. The business account ID is what [templates](#whatsapp-templates) are read from; the token and the business account ID on their own read templates without connecting the number.
-6. **Point Meta's webhook at Wingman.** On *WhatsApp > Configuration*, set the callback URL to `PUBLIC_BASE_URL` + `/webhooks/whatsapp` (for example `https://wingman.example.com/webhooks/whatsapp`) and the verify token to the same value as `WHATSAPP_VERIFY_TOKEN`, then **Verify and save**. Under *Webhook fields*, subscribe to **messages**, and to **message_template_status_update** and **template_category_update** if you'll submit templates from Wingman.
+6. **Point Meta's webhook at Wingman.** On *WhatsApp > Configuration*, set the callback URL to `PUBLIC_BASE_URL` + `/webhooks/whatsapp` (for example `https://wingman.example.com/webhooks/whatsapp`) and the verify token to the same value as `WHATSAPP_VERIFY_TOKEN`, then **Verify and save**. Under *Webhook fields*, subscribe to **messages**, and to **message_template_status_update** and **template_category_update** if you'll submit templates from Wingman. (A Wingman that hosts several businesses gives each its own callback URL: see [workspaces](#workspaces-and-the-admin-api).)
 7. **Try it.** Send a message from a phone on your list to the test number. Within a few seconds the lead appears in Wingman with a draft; press **Send** and the reply reaches the phone, with ticks on the lead page as WhatsApp reports it delivered and read.
 
 **When nothing arrives:**
@@ -348,7 +348,13 @@ A workspace is one business in a Wingman that hosts several: its own leads, sett
 
 **A key opens one workspace.** Nothing in a call says which workspace it is for: the key does. Lists and counts hold only that workspace's rows, and another workspace's id answers `404`, exactly like an id that doesn't exist. Keys made on the Settings page, and `WINGMAN_API_KEY`, open the default workspace.
 
-**What works in another workspace so far.** Knowledge, channels and the Claude client are still the default workspace's alone. Until each workspace has its own, a call that needs one answers another workspace's key `409` with the code `not_ready` and what is missing in `missing` (`knowledge`, `channels`, `claude`). That is most of the API, including passing in messages; the usage, the settings history, the events, the draft list, a lead's messages and "handled outside" already work.
+**What works in another workspace so far.** Its channels: its WhatsApp number, its relay and its events (below), so its leads' messages come in, its replies go out, and delivery reports find them. Knowledge and the Claude client are still the default workspace's alone, and no drafts are written for another workspace's leads yet. Until each workspace has its own, a call that needs one answers another workspace's key `409` with the code `not_ready` and what is missing in `missing` (`knowledge`, `claude`).
+
+**Each workspace has its own channels**, from its own settings and never another's:
+
+- **WhatsApp:** its number is connected with its `whatsapp_*` settings, and Meta calls it on its own path: give Meta the `whatsapp_webhook_url` that the admin API shows for the workspace (`PUBLIC_BASE_URL` + `/webhooks/whatsapp/<token>`, a random token made with the workspace) and its own verify token. A delivery not signed with that workspace's app secret is `401`; one for a phone number that isn't the workspace's is refused with `403` and logged, never stored. `/webhooks/whatsapp` stays the default workspace's. So each number needs its own callback URL at Meta, for example from a Meta app of its own. A workspace without these settings has no WhatsApp channel.
+- **Relay and events:** its replies and events go to the addresses its own system sets with [`PUT /api/integration`](#your-system-where-replies-and-events-go), or its settings', signed with its own secrets. Without a relay address its replies are refused; without an events address its events aren't kept. An events address that is slow or down delays nobody else's events.
+- **Alerts:** they go to its own `ntfy_topic`; without one, to the `NTFY_TOPIC` in `.env`, with the workspace's name in the title.
 
 **The admin API** is for whoever hosts Wingman. Set `WINGMAN_ADMIN_KEY` (`openssl rand -hex 32`) and send it as `Authorization: Bearer <key>`; unset, every route below answers `404`. It opens nothing but these routes, and a workspace's key gets `401` on them:
 
@@ -361,10 +367,10 @@ curl -X POST http://localhost:8000/api/admin/workspaces \
 | Route | What it does |
 |---|---|
 | `POST /api/admin/workspaces` | Makes a workspace and its first key, named `operator`. The key's `secret` is in this answer only. `409 slug_taken` if the slug is used |
-| `GET /api/admin/workspaces`, `GET .../{slug}` | Every workspace; one with its status, stored settings (a secret only as a hint), keys and last activity |
+| `GET /api/admin/workspaces`, `GET .../{slug}` | Every workspace; one with its status, stored settings (a secret only as a hint), keys, last activity and the `whatsapp_webhook_url` to give Meta |
 | `PUT .../{slug}/settings` | Changes the [workspace's settings](#configuration) given, by their `.env` names in lower case; `null` clears one. `422` with `problems` if they don't pass, and then nothing changes |
 | `POST .../{slug}/keys`, `DELETE .../{slug}/keys/{id}` | Makes another key (its secret shown once); revokes one at once |
-| `POST .../{slug}/suspend`, `POST .../{slug}/resume` | A suspended workspace's keys get `403` with the code `workspace_suspended`; its data is kept |
+| `POST .../{slug}/suspend`, `POST .../{slug}/resume` | A suspended workspace's keys get `403` with the code `workspace_suspended`, and WhatsApp messages to its number are answered `200` and dropped, not stored; its data is kept |
 
 There is no deleting a workspace. Each change is kept in that workspace's settings history (`GET /api/settings/history`) and logged, and never sent to another workspace's events address.
 
@@ -390,7 +396,7 @@ curl -X PUT https://wingman.example.com/api/integration \
 
 Send both parts every time; each replaces the last, and `null` clears one. Each address must be `http://` or `https://` and each secret at least 32 characters (`openssl rand -hex 32`); anything else is `422` and changes nothing. Make the secrets in your system and keep them there: Wingman never shows one again. `GET /api/integration` says what applies now, without the secrets: `{"relay": {"send_url", "secret_set", "source"}, "events": {"url", "secret_set", "source"}, "updated_at"}`, where `source` is `api` (set here), `settings` (stored in the [workspace's settings](#configuration)), `env` (from `.env`) or null (nothing set).
 
-What your system sets here wins over `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/`EVENTS_SECRET` in `.env`, and over the same settings stored for the workspace; with a part set to `null`, those apply again. Those stay for running Wingman without a system that sets them. The Settings page shows each address and where it came from.
+Both routes are about the workspace whose key calls them. What your system sets here wins over `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/`EVENTS_SECRET` in `.env`, and over the same settings stored for the workspace; with a part set to `null`, those apply again. Those stay for running Wingman without a system that sets them. The Settings page shows each address and where it came from.
 
 ### Messages
 
@@ -661,7 +667,7 @@ They are of two kinds. **The host's settings** are for the whole Wingman process
 | `WINGMAN_MODEL` | cheapest: `claude-haiku-5-5` | Starting Claude model for drafts: `claude-haiku-5-5`, `claude-sonnet-5-5` or `claude-opus-5-5`. A model chosen on the Settings page is stored in the database and takes over. |
 | `WINGMAN_EFFORT` | `medium` | Starting effort: `low`, `medium` or `high`. Also changeable on the Settings page. |
 | `DRAFTER` | `claude` | `claude`, or `fake` to run without an API key. |
-| `NTFY_TOPIC` | | The topic a push notification goes to when a draft needs you. Anyone who knows it can read them, so it is kept as a secret. |
+| `NTFY_TOPIC` | | The topic a push notification goes to when a draft needs you. The one in `.env` also gets the alerts of other workspaces that have none, with the workspace's name in the title. Anyone who knows it can read them, so it is kept as a secret. |
 | `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. Only if no system sets them over the API: values set with `PUT /api/integration` win over these. |
 | `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. Only if no system sets them over the API: values set with `PUT /api/integration` win over these. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |
@@ -676,7 +682,7 @@ They are of two kinds. **The host's settings** are for the whole Wingman process
 | `KNOWLEDGE_COMMIT_EMAIL` | `wingman@users.noreply.github.com` | The author email of Wingman's draft commits. |
 | `KNOWLEDGE_PR_LABELS` | | Labels for the pull requests Wingman opens on the knowledge repo, comma-separated. |
 | `KNOWLEDGE_WEBHOOK_SECRET` | | The secret (at least 32 characters) of the repo's GitHub webhook, so a push to the base branch syncs at once. The webhook URL is `PUBLIC_BASE_URL` + `/webhooks/github`. |
-| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`. |
+| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`; [another workspace's](#workspaces-and-the-admin-api) has a token after it. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | | The WhatsApp Business Account that holds the number and its templates. With `WHATSAPP_ACCESS_TOKEN` alone (no number connected), it lets Wingman read your templates. |
 
 A workspace's settings can also be stored in the database, one set per workspace, through the [admin API](#workspaces-and-the-admin-api). For the default workspace a stored value wins over `.env`, and `.env` applies wherever nothing is stored, so an existing deployment changes nothing. Any other workspace has only what is stored for it: it never gets a value, a token or a folder from `.env`. They are checked by the same rules as `.env` (both or neither for the relay and the events, secrets of at least 32 characters) as a whole, and a change that doesn't pass writes nothing. Each change is kept in the settings history and sent as `settings.changed`. It applies without a restart, except where the knowledge comes from (the `KNOWLEDGE_*` settings and `OFFERINGS_API_TOKEN`), which is read at the next start.

@@ -212,9 +212,10 @@ def _check(request: Request) -> Response:
     return RedirectResponse("/setup#drafts-title", status_code=303)
 
 
-def can_submit(deps) -> bool:
+def can_submit(deps, workspace_id: int = DEFAULT_WORKSPACE_ID) -> bool:
     """Wingman can create templates: it has the token and the business account id."""
-    return deps.templates_source is not None and hasattr(deps.templates_source, "create")
+    source = deps.templates_source_for(workspace_id)
+    return source is not None and hasattr(source, "create")
 
 
 @router.post("/setup/drafts/{did}/discard")

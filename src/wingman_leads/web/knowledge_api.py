@@ -39,7 +39,7 @@ from wingman_leads.knowledge.holder import (
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE
 from wingman_leads.knowledge.templates_refresh import refresh_holder
 from wingman_leads.knowledge.versions import SavedVersion, VersionLog
-from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody, needs
+from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody, needs, workspace_of
 from wingman_leads.web.knowledge_page import NO_TEMPLATE_CREDENTIALS
 
 router = APIRouter(prefix=f"{PREFIX}/knowledge", dependencies=[needs("knowledge")])
@@ -696,9 +696,10 @@ def reload(request: Request) -> Changed:
 )
 def refresh_templates(request: Request) -> RefreshResult:
     deps = request.app.state.deps
-    if deps.templates_source is None:
+    source = deps.templates_source_for(workspace_of(request))
+    if source is None:
         raise ApiError(409, "no_credentials", NO_TEMPLATE_CREDENTIALS)
-    outcome = refresh_holder(deps.holder, deps.templates_source)
+    outcome = refresh_holder(deps.holder, source)
     if not outcome.ok:
         if any(e in FETCH_FAILURES.values() for e in outcome.errors):
             raise ApiError(502, "fetch_failed", " ".join(outcome.errors))

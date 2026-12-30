@@ -9,7 +9,8 @@ next reply or event, with no restart. The checks are `.env`'s: an http:// or htt
 a secret of at least 32 characters. A refused change is 422 and changes nothing.
 
 `GET /api/integration` says what applies and where it came from (`api`, `settings`, `env`, or
-null for nothing set). Secrets are never returned: only whether one is set. Auth and error shape
+null for nothing set). Secrets are never returned: only whether one is set. Both are about the
+workspace of the key that calls, and no other (BW-123). Auth and error shape
 are the messaging API's (`web/api.py`).
 """
 
@@ -22,9 +23,9 @@ from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.core.integration import Integration, Target
 from wingman_leads.settings import MIN_API_KEY_LENGTH, http_url, long_secret
-from wingman_leads.web.api import PREFIX, ErrorBody, needs
+from wingman_leads.web.api import PREFIX, ErrorBody, workspace_of
 
-router = APIRouter(prefix=f"{PREFIX}/integration", dependencies=[needs("channels")])
+router = APIRouter(prefix=f"{PREFIX}/integration")
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
 _SOURCE = (
@@ -70,8 +71,10 @@ class EventsIn(BaseModel):
 class IntegrationIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    relay: RelayIn | None = Field(description="Null: `.env`'s RELAY_* apply, or no relay.")
-    events: EventsIn | None = Field(description="Null: `.env`'s EVENTS_* apply, or no events.")
+    relay: RelayIn | None = Field(description="Null: the workspace's settings apply, or no relay.")
+    events: EventsIn | None = Field(
+        description="Null: the workspace's settings apply, or no events."
+    )
 
 
 Source = Literal["api", "settings", "env"]
@@ -99,7 +102,7 @@ class IntegrationOut(BaseModel):
     "", response_model=IntegrationOut, responses=_AUTH, summary="Where replies and events go"
 )
 def get_integration(request: Request) -> IntegrationOut:
-    return _out(request.app.state.integration)
+    return _out(request)
 
 
 @router.put(
@@ -123,15 +126,21 @@ async def set_integration(request: Request, body: IntegrationIn) -> IntegrationO
                 events=(body.events.url, body.events.secret) if body.events else None,
                 by=request.state.api_key.name,
                 now=deps.clock(),
+                workspace_id=workspace_of(request),
             )
 
     # A database write: off the event loop.
     await run_in_threadpool(save)
-    return _out(integration)
+    return await run_in_threadpool(_out, request)
 
 
-def _out(integration: Integration) -> IntegrationOut:
-    relay, events = integration.relay(), integration.events()
+def _out(request: Request) -> IntegrationOut:
+    integration: Integration = request.app.state.integration
+    workspace_id = workspace_of(request)
+    with request.app.state.deps.session_factory() as session:
+        relay = integration.relay(workspace_id, session)
+        events = integration.events(workspace_id, session)
+        updated_at = integration.updated_at(workspace_id, session)
     return IntegrationOut(
         relay=RelayOut(
             send_url=_url_of(relay), secret_set=relay is not None, source=_source(relay)
@@ -139,7 +148,7 @@ def _out(integration: Integration) -> IntegrationOut:
         events=EventsOut(
             url=_url_of(events), secret_set=events is not None, source=_source(events)
         ),
-        updated_at=integration.updated_at,
+        updated_at=updated_at,
     )
 
 

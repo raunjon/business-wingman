@@ -1,4 +1,19 @@
-"""Meta's WhatsApp webhook: `/webhooks/whatsapp`, the one public route besides login and health.
+"""Meta's WhatsApp webhook, a path for each workspace (BW-123).
+
+`/webhooks/whatsapp/<token>` is the workspace's whose `webhook_token` it is; the token is random,
+made with the workspace. `/webhooks/whatsapp` is the default workspace's, as it was before there
+were others (its own token's path works too). A delivery is checked with that workspace's app
+secret, verified with its verify token, and its messages go to its leads through its channels:
+nothing in the body says which workspace it is for. On a token's path:
+
+- a missing or wrong signature is 401 (the default path keeps the 403 it always answered);
+- a delivery about nothing but other phone numbers than the workspace's own is refused with 403
+  and logged, and nothing of it is stored. Refused, not dropped: Meta keeps sending it again, so a
+  mistyped WHATSAPP_PHONE_NUMBER_ID, once put right, has lost no lead. (The default path answers
+  200 and ignores those, as it always has.) In a mixed one, only the workspace's own are stored.
+
+A suspended workspace's signed deliveries are answered 200, or Meta would keep sending them, and
+dropped, with a log line.
 
 `GET` answers Meta's verification handshake. `POST` checks the body's HMAC-SHA256 signature
 (`X-Hub-Signature-256`, keyed with WHATSAPP_APP_SECRET) before reading anything in it, then hands
@@ -17,7 +32,7 @@ failed puts the lead back in the owner's waiting list and sends an ntfy alert na
 A relay that forwards Meta's payloads unchanged and signs them with its own secret works the same
 way: set that secret as WHATSAPP_APP_SECRET.
 
-Nothing here logs message text, phone numbers, the body or a secret.
+Nothing here logs message text, phone numbers, the body, a secret or a webhook token.
 """
 
 import hashlib
@@ -31,10 +46,13 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
+from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.core import lead_offerings
 from wingman_leads.core.delivery import Failure, alert, handle_failure, record_status
+from wingman_leads.db.models import Workspace
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
 from wingman_leads.settings import ResolvedSettings
 from wingman_leads.setup_agent import submission
 from wingman_leads.setup_agent.submission import TemplateUpdate
@@ -72,7 +90,19 @@ class _Status:
     error: str | None
 
 
+@dataclass(frozen=True)
+class _Number:
+    """The workspace a delivery's path is for, and the settings its number is connected with."""
+
+    workspace_id: int
+    ours: ResolvedSettings
+    suspended: bool
+    # Reached by its token's path, not the default workspace's old one.
+    by_token: bool
+
+
 @router.get(PATH)
+@router.get(PATH + "/{webhook_token}")
 def verify(
     request: Request,
     mode: Annotated[str | None, Query(alias="hub.mode")] = None,
@@ -80,7 +110,7 @@ def verify(
     challenge: Annotated[str | None, Query(alias="hub.challenge")] = None,
 ) -> Response:
     """Meta's handshake when the webhook URL is saved: echo the challenge if the token matches."""
-    expected = _connected(request).whatsapp_verify_token.get_secret_value()
+    expected = _connected(request).ours.whatsapp_verify_token.get_secret_value()
     if (
         mode == "subscribe"
         and token is not None
@@ -93,9 +123,12 @@ def verify(
 
 
 @router.post(PATH)
+@router.post(PATH + "/{webhook_token}")
 async def receive(request: Request) -> Response:
     deps = request.app.state.deps
-    ours = _connected(request)
+    # A database read: off the event loop.
+    number = await run_in_threadpool(_connected, request)
+    ours, workspace_id = number.ours, number.workspace_id
     body = await _read_body(request)
     if body is None:
         log.warning("WhatsApp webhook refused: body over %d bytes", MAX_BODY_BYTES)
@@ -104,7 +137,13 @@ async def receive(request: Request) -> Response:
     secret = ours.whatsapp_app_secret.get_secret_value()
     if not _signed(body, request.headers.get("X-Hub-Signature-256"), secret):
         log.warning("WhatsApp webhook refused: missing or wrong signature")
+        if number.by_token:
+            return PlainTextResponse("Unauthorized", status_code=401)
         return PlainTextResponse("Forbidden", status_code=403)
+
+    if number.suspended:
+        log.warning("WhatsApp webhook: dropped, workspace %d is suspended", workspace_id)
+        return PlainTextResponse("OK")
 
     try:
         data = json.loads(body)
@@ -117,22 +156,25 @@ async def receive(request: Request) -> Response:
     messages = _inbound_messages(data, phone_number_id, deps.clock)
     statuses = _statuses(data, phone_number_id, deps.clock)
     updates = _template_updates(data, ours.whatsapp_business_account_id)
+    if number.by_token and not updates and _only_for_others(data, phone_number_id):
+        log.warning(
+            "WhatsApp webhook refused: for a phone number that isn't workspace %d's", workspace_id
+        )
+        return PlainTextResponse("Forbidden", status_code=403)
     if updates:
         try:
-            decisions = await run_in_threadpool(_apply_templates, deps, updates)
+            decisions = await run_in_threadpool(_apply_templates, deps, workspace_id, updates)
         except Exception as error:
             log.error(
                 "WhatsApp webhook: template update failed (%s); Meta will retry",
                 type(error).__name__,
             )
             return PlainTextResponse("Error", status_code=500)
-        await run_in_threadpool(
-            submission.tell, deps.notifier, deps.settings.public_base_url, decisions
-        )
+        await run_in_threadpool(_tell, deps, workspace_id, decisions)
     if not messages and not statuses:
         return PlainTextResponse("OK")
     try:
-        stored, failures = await run_in_threadpool(_store, deps, messages, statuses)
+        stored, failures = await run_in_threadpool(_store, deps, workspace_id, messages, statuses)
     except Exception as error:
         # Only the type: a database error's text can carry the message being stored.
         log.error("WhatsApp webhook: storing failed (%s); Meta will retry", type(error).__name__)
@@ -144,17 +186,42 @@ async def receive(request: Request) -> Response:
     if failures:
         log.warning("WhatsApp webhook: %d reply(ies) not delivered", len(failures))
         # After the commit, and never a reason to make Meta retry: the status is stored.
-        await run_in_threadpool(alert, deps.notifier, deps.settings.public_base_url, failures)
+        await run_in_threadpool(_alert, deps, workspace_id, failures)
     return PlainTextResponse("OK")
 
 
-def _connected(request: Request) -> ResolvedSettings:
-    """The settings the number is connected with now; 404 when it isn't, as if there were no
-    such route."""
-    ours = request.app.state.deps.resolved
+def _connected(request: Request) -> _Number:
+    """The path's workspace, with the settings its number is connected with now; 404 for a token
+    no workspace has, or when no number is connected, as if there were no such route."""
+    deps = request.app.state.deps
+    webhook_token = request.path_params.get("webhook_token")
+    this = (
+        Workspace.id == DEFAULT_WORKSPACE_ID
+        if webhook_token is None
+        else Workspace.webhook_token == webhook_token
+    )
+    with deps.session_factory() as session:
+        workspace = session.scalar(select(Workspace).where(this))
+    if workspace is None and webhook_token is not None:
+        raise HTTPException(status_code=404)
+    workspace_id = workspace.id if workspace is not None else DEFAULT_WORKSPACE_ID
+    ours = deps.resolved_for(workspace_id)
     if not ours.whatsapp_configured:
         raise HTTPException(status_code=404)
-    return ours
+    return _Number(
+        workspace_id,
+        ours,
+        suspended=workspace is not None and workspace.status == "suspended",
+        by_token=webhook_token is not None,
+    )
+
+
+def callback_url(public_base_url: str, workspace: Workspace | None) -> str:
+    """What Meta is given as the callback URL of the workspace's number (None: the default's)."""
+    base = public_base_url.rstrip("/") + PATH
+    if workspace is None or workspace.id == DEFAULT_WORKSPACE_ID:
+        return base
+    return f"{base}/{workspace.webhook_token}"
 
 
 async def _read_body(request: Request) -> bytes | None:
@@ -180,14 +247,25 @@ def _signed(body: bytes, header: str | None, secret: str) -> bool:
     return hmac.compare_digest(expected, match.group(1).lower())
 
 
-def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int, list[Failure]]:
-    """Store one delivery in one transaction: return how many messages were new, and the replies
-    that this delivery made fail."""
+def _tell(deps, workspace_id: int, decisions: list[submission.Decision]) -> None:
+    submission.tell(deps.notifier_for(workspace_id), deps.settings.public_base_url, decisions)
+
+
+def _alert(deps, workspace_id: int, failures: list[Failure]) -> None:
+    alert(deps.notifier_for(workspace_id), deps.settings.public_base_url, failures)
+
+
+def _store(
+    deps, workspace_id: int, messages: list[_Inbound], statuses: list[_Status]
+) -> tuple[int, list[Failure]]:
+    """Store one delivery for the workspace in one transaction: return how many messages were
+    new, and the replies that this delivery made fail."""
+    core, k = deps.core_for(workspace_id), deps.knowledge_for(workspace_id)
     new = 0
     failures: list[Failure] = []
     with deps.session_factory() as session:
         for m in messages:
-            result = deps.core.receive_inbound(
+            result = core.receive_inbound(
                 session,
                 channel=CHANNEL,
                 external_lead_id=m.external_lead_id,
@@ -197,9 +275,10 @@ def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int
                 received_at=m.received_at,
                 display_name=m.display_name,
             )
-            if not result.duplicate:
+            # With no knowledge yet, no ad is listed for any offering.
+            if not result.duplicate and k is not None:
                 lead_offerings.from_ad(
-                    session, result.lead_id, m.ad_id, deps.holder.current, deps.clock()
+                    session, result.lead_id, m.ad_id, k, deps.clock(), workspace_id
                 )
             new += not result.duplicate
         for st in statuses:
@@ -212,11 +291,12 @@ def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int
                 received_at=deps.clock(),
                 error_code=st.error_code,
                 error=st.error,
+                workspace_id=workspace_id,
             )
             if failed is None:
                 continue
             failure = handle_failure(
-                session, failed, now=deps.clock(), knowledge_version=deps.holder.current.version
+                session, failed, now=deps.clock(), knowledge_version=k.version if k else ""
             )
             if failure is not None:
                 failures.append(failure)
@@ -224,15 +304,22 @@ def _store(deps, messages: list[_Inbound], statuses: list[_Status]) -> tuple[int
     return new, failures
 
 
-def _apply_templates(deps, updates: list[TemplateUpdate]) -> list[submission.Decision]:
+def _apply_templates(
+    deps, workspace_id: int, updates: list[TemplateUpdate]
+) -> list[submission.Decision]:
+    holder = deps.holder_for(workspace_id)
+    if holder is None:
+        # It has submitted none either: drafting one needs the knowledge.
+        log.info("WhatsApp webhook: template updates skipped, the workspace has no knowledge yet")
+        return []
     decisions = []
     with deps.session_factory() as session:
         for update in updates:
             try:
-                decision = submission.apply(session, deps.holder, update, deps.clock())
+                decision = submission.apply(session, holder, update, deps.clock(), workspace_id)
             except Exception:
                 # Those already applied won't be decisions on Meta's redelivery: tell them now.
-                submission.tell(deps.notifier, deps.settings.public_base_url, decisions)
+                _tell(deps, workspace_id, decisions)
                 raise
             if decision is not None:
                 decisions.append(decision)
@@ -318,16 +405,30 @@ def _statuses(data: object, phone_number_id: str, clock) -> list[_Status]:
 
 def _values(data: object, phone_number_id: str) -> list[dict]:
     """The `value` of each `messages` change addressed to our phone number."""
+    return [
+        value
+        for number, value in _numbers(data)
+        if number is not None and number == phone_number_id
+    ]
+
+
+def _only_for_others(data: object, phone_number_id: str) -> bool:
+    """Whether the delivery is about phone numbers, and none of them ours."""
+    numbers = [number for number, _ in _numbers(data)]
+    return bool(numbers) and phone_number_id not in numbers
+
+
+def _numbers(data: object) -> list[tuple[object, dict]]:
+    """The phone number id and `value` of each `messages` change."""
     if not isinstance(data, dict) or data.get("object") != "whatsapp_business_account":
         return []
     return [
-        change["value"]
+        (change["value"]["metadata"].get("phone_number_id"), change["value"])
         for entry in _dicts(data.get("entry"))
         for change in _dicts(entry.get("changes"))
         if change.get("field") == "messages"
         and isinstance(change.get("value"), dict)
         and isinstance(change["value"].get("metadata"), dict)
-        and change["value"]["metadata"].get("phone_number_id") == phone_number_id
     ]
 
 

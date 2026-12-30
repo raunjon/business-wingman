@@ -23,6 +23,7 @@ from wingman_leads.core.settings_changes import Who
 from wingman_leads.core.workspace_settings import InvalidSettings
 from wingman_leads.db.models import ApiKey, Workspace
 from wingman_leads.web.api import ADMIN_PREFIX, ApiError, ErrorBody, admin_only
+from wingman_leads.web.webhooks import callback_url
 
 WHO = Who(by="admin")
 
@@ -125,6 +126,10 @@ class WorkspaceOut(WorkspaceSummary):
         json_schema_extra={"example": {"relay_secret": "…9f3c"}},
     )
     keys: list[KeyOut] = Field(description="Live ones first, then newest first.")
+    whatsapp_webhook_url: str = Field(
+        description="The callback URL to give Meta for its number. It answers once the "
+        "workspace's `whatsapp_*` settings are set."
+    )
 
 
 class WorkspaceMade(WorkspaceOut):
@@ -319,6 +324,9 @@ def _out(request: Request, session: Session, workspace: Workspace) -> WorkspaceO
         last_activity_at=seen.last_activity_at,
         settings=seen.settings,
         keys=[_key(key) for key in seen.keys],
+        whatsapp_webhook_url=callback_url(
+            request.app.state.deps.settings.public_base_url, workspace
+        ),
     )
 
 

@@ -57,6 +57,7 @@ def record(
     at: datetime,
     api_key_id: int | None = None,
     ref_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> ClaudeCall | None:
     """Add the call `usage` describes (it has `model` and the four token counts); not
     committed. None when it used no tokens."""
@@ -69,7 +70,7 @@ def record(
     if not any(tokens):
         return None
     call = ClaudeCall(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=workspace_id,
         api_key_id=api_key_id,
         kind=kind,
         ref_id=ref_id,
@@ -107,13 +108,22 @@ def record_run(
     at: datetime,
     api_key_id: int | None = None,
     ref_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> list[ClaudeCall]:
     """One row per Claude response the run got (`run.calls`: a setup run's tool turns, a
     draft's retries), so the call count is the real number of calls. A run that kept no
     per-response usage is recorded from its totals, as one call. Not committed."""
     parts = [SimpleNamespace(**c) for c in getattr(run, "calls", None) or []] or [run]
     recorded = (
-        record(session, part, kind=kind, at=at, api_key_id=api_key_id, ref_id=ref_id)
+        record(
+            session,
+            part,
+            kind=kind,
+            at=at,
+            api_key_id=api_key_id,
+            ref_id=ref_id,
+            workspace_id=workspace_id,
+        )
         for part in parts
     )
     return [call for call in recorded if call is not None]
@@ -129,11 +139,19 @@ def for_draft(session: Session, draft: Draft, outcome: Any, at: datetime) -> lis
         draft.cost_usd = None
         return []
     key = session.scalar(
-        for_workspace(select(Message.api_key_id), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(Message.api_key_id), Message, draft.workspace_id).where(
             Message.id == draft.covers_up_to_message_id
         )
     )
-    calls = record_run(session, outcome, kind="draft", at=at, api_key_id=key, ref_id=draft.id)
+    calls = record_run(
+        session,
+        outcome,
+        kind="draft",
+        at=at,
+        api_key_id=key,
+        ref_id=draft.id,
+        workspace_id=draft.workspace_id,
+    )
     if calls:
         costs = [c.cost_usd for c in calls]
         draft.cost_usd = None if None in costs else sum(costs)

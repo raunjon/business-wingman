@@ -191,8 +191,9 @@ class WorkspaceSettings:
             who,
             now,
             workspace_id=workspace_id,
-            # Another workspace's change is for its own system only, never the host's.
-            events_on=None if workspace_id == DEFAULT_WORKSPACE_ID else resolved.events_configured,
+            # An address stored in this very change counts at once; else the session says (one set
+            # over the API counts too). Always the workspace's own, never the host's.
+            events_on=workspace_id != DEFAULT_WORKSPACE_ID and resolved.events_configured or None,
         )
         return resolved, changed
 

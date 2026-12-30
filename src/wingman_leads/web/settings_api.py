@@ -352,7 +352,6 @@ class NumberOut(BaseModel):
 
 @router.post(
     "/whatsapp/check",
-    dependencies=[needs("channels")],
     response_model=NumberOut,
     responses={
         **_AUTH,
@@ -368,7 +367,8 @@ class NumberOut(BaseModel):
     "Sends nothing.",
 )
 def check_whatsapp(request: Request) -> NumberOut:
-    channel = request.app.state.deps.core.channels.get(webhooks.CHANNEL)
+    core = request.app.state.deps.core_for(workspace_of(request))
+    channel = core.channels.get(webhooks.CHANNEL)
     if channel is None:
         raise ApiError(409, "not_connected", "WhatsApp isn't connected; there is nothing to check.")
     try:

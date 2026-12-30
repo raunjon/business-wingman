@@ -52,10 +52,12 @@ def record_status(
     received_at: datetime,
     error_code: int | None = None,
     error: str | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> Message | None:
-    """Apply one status report. Return the message if this report is what made it fail (so the
-    caller acts on it once); otherwise None. Unknown statuses change nothing; a report for a
-    message not stored yet waits (see `apply_waiting_reports`).
+    """Apply one status report from a channel of `workspace_id`. Return the message if this
+    report is what made it fail (so the caller acts on it once); otherwise None. Unknown statuses
+    change nothing; a report for a message the workspace hasn't stored yet waits (see
+    `apply_waiting_reports`).
 
     One conditional UPDATE decides, so two reports for the same message arriving at once can't
     both act on the state they read: the database applies them one after the other, and the
@@ -84,7 +86,7 @@ def record_status(
     # Twice at most: the message can commit between the UPDATE and the check that it exists.
     for _ in range(2):
         changed = session.execute(
-            for_workspace(update(Message), Message, DEFAULT_WORKSPACE_ID)
+            for_workspace(update(Message), Message, workspace_id)
             .where(*same_message, allowed)
             .values(**values)
             .execution_options(synchronize_session=False)
@@ -92,7 +94,7 @@ def record_status(
         if changed.rowcount == 1:
             session.expire_all()
             message = session.scalars(
-                for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID).where(*same_message)
+                for_workspace(select(Message), Message, workspace_id).where(*same_message)
             ).one()
             emit(
                 session,
@@ -109,12 +111,12 @@ def record_status(
             )
             return message if status == "failed" else None
         if session.scalar(
-            select(for_workspace(exists(), Message, DEFAULT_WORKSPACE_ID).where(*same_message))
+            select(for_workspace(exists(), Message, workspace_id).where(*same_message))
         ):
             continue
         session.add(
             DeliveryReport(
-                workspace_id=DEFAULT_WORKSPACE_ID,
+                workspace_id=workspace_id,
                 channel=channel,
                 external_message_id=external_message_id,
                 status=status,
@@ -130,14 +132,19 @@ def record_status(
 
 
 def apply_waiting_reports(
-    session: Session, *, now: datetime, knowledge_version: str
+    session: Session,
+    *,
+    now: datetime,
+    knowledge_version: str,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> list[Failure]:
-    """Apply the waiting reports whose message is stored now, oldest first, and drop those
-    nobody claimed within REPORT_TTL. Returns the failures that reopened a lead. Flushes."""
+    """Apply the workspace's waiting reports whose message is stored now, oldest first, and
+    drop those nobody claimed within REPORT_TTL. Returns the failures that reopened a lead.
+    Flushes."""
     claimed = session.scalars(
-        for_workspace(select(DeliveryReport), DeliveryReport, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(DeliveryReport), DeliveryReport, workspace_id)
         .where(
-            for_workspace(exists(), Message, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(exists(), Message, workspace_id).where(
                 Message.channel == DeliveryReport.channel,
                 Message.external_id == DeliveryReport.external_message_id,
                 Message.direction == "out",
@@ -156,6 +163,7 @@ def apply_waiting_reports(
             received_at=report.received_at,
             error_code=report.error_code,
             error=report.error,
+            workspace_id=workspace_id,
         )
         session.delete(report)
         if failed is not None:
@@ -163,7 +171,7 @@ def apply_waiting_reports(
             if failure is not None:
                 failures.append(failure)
     session.execute(
-        for_workspace(delete(DeliveryReport), DeliveryReport, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(delete(DeliveryReport), DeliveryReport, workspace_id).where(
             DeliveryReport.received_at < now - REPORT_TTL
         )
     )
@@ -216,7 +224,7 @@ def needs_answer_again(
     # Serialised with the worker publishing a draft and with the owner's actions for this lead
     # (they take the same lock), so each sees what the other committed.
     session.execute(
-        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(update(Lead), Lead, message.workspace_id)
         .where(Lead.id == lead.id)
         .values(draft_claimed_at=Lead.draft_claimed_at)
         .execution_options(synchronize_session=False)
@@ -226,7 +234,7 @@ def needs_answer_again(
     # this one (`record_outbound`). The id only breaks a tie between equal times.
     answered_since = session.scalar(
         select(
-            for_workspace(exists(), Message, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(exists(), Message, message.workspace_id).where(
                 Message.lead_id == lead.id,
                 Message.direction == "out",
                 or_(
@@ -242,7 +250,7 @@ def needs_answer_again(
         return None
     warning = f"Your reply didn't reach {lead.display_name or 'the lead'}. {reason}"
     draft = session.scalar(
-        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Draft), Draft, message.workspace_id)
         .where(Draft.lead_id == lead.id, Draft.status == "pending")
         .execution_options(populate_existing=True)
         .order_by(Draft.id.desc())
@@ -250,12 +258,12 @@ def needs_answer_again(
     )
     if draft is None:
         latest_inbound = session.scalar(
-            for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(select(func.max(Message.id)), Message, message.workspace_id).where(
                 Message.lead_id == lead.id, Message.direction == "in"
             )
         )
         draft = Draft(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=message.workspace_id,
             lead_id=lead.id,
             reply="",
             needs_human=True,

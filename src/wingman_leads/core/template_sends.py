@@ -146,7 +146,7 @@ def fresh(
     the owner changed by hand (a failed send keeps them) stay as they are."""
     if row.values != row.proposed:
         return dict(row.values)
-    link = lead_offerings.current(session, lead.id, k)
+    link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
     return fill(template, lead, link.offering if link else None, k)
 
 
@@ -217,11 +217,11 @@ def blocked_on(session: Session, lead: Lead, stage: Stage, k: Knowledge) -> list
     seen, less those its own template carries. Empty for any other stage."""
     if not lead_facts.asks_for_money(stage, k):
         return []
-    link = lead_offerings.current(session, lead.id, k)
+    link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
     if link is None:
         return []
     offering = link.offering
-    seen = lead_facts.seen_facts(session, lead.id, offering, k)
+    seen = lead_facts.seen_facts(session, lead.id, offering, k, lead.workspace_id)
     carried = lead_facts.sent_facts(k, stage.template)
     return [
         f
@@ -239,7 +239,7 @@ def propose(session: Session, lead: Lead, stage_id: str, k: Knowledge, now: date
     Nothing is proposed for a relay lead or a template that can't be sent (not approved).
     Flushes; the caller commits."""
     session.execute(
-        for_workspace(update(TemplateSend), TemplateSend, DEFAULT_WORKSPACE_ID)
+        for_workspace(update(TemplateSend), TemplateSend, lead.workspace_id)
         .where(
             TemplateSend.lead_id == lead.id,
             TemplateSend.status == "pending",
@@ -259,11 +259,11 @@ def propose(session: Session, lead: Lead, stage_id: str, k: Knowledge, now: date
             "stage %s: template %s isn't approved; nothing proposed", stage_id, stage.template
         )
         return
-    link = lead_offerings.current(session, lead.id, k)
+    link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
     values = fill(template, lead, link.offering if link else None, k)
     session.add(
         TemplateSend(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=lead.workspace_id,
             lead_id=lead.id,
             template=template.name,
             language=template.language,
@@ -348,11 +348,17 @@ def decide(
         row.status = "sent" if chosen == row.proposed else "sent_edited"
 
 
-def retire(session: Session, lead_id: int, template: str, now: datetime) -> None:
+def retire(
+    session: Session,
+    lead_id: int,
+    template: str,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> None:
     """The template was just sent to the lead by hand or through the API: a stage proposal
     waiting to send it is done with (else the automatic pass could send it again)."""
     for row in session.scalars(
-        for_workspace(select(TemplateSend), TemplateSend, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(TemplateSend), TemplateSend, workspace_id).where(
             TemplateSend.lead_id == lead_id,
             TemplateSend.status == "pending",
             TemplateSend.source == "stage",
@@ -381,6 +387,7 @@ def act_on_proposal(
     by: str,
     now: datetime,
     changes: dict[str, str] | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> tuple[TemplateSend, bool] | None:
     """Send or dismiss a stage's proposal, the one way the Desk and the API both do it (BW-87):
     with the lead locked, so two at once act once. `values` is the whole set (the Desk's form);
@@ -390,10 +397,8 @@ def act_on_proposal(
     acted: False when it was already decided (or the stage's template changed since, which
     supersedes it). A failed send keeps the proposal waiting with the values tried and why,
     commits that, and raises `CantSend` or `ChannelError`. Commits."""
-    lead = lock_lead(session, lead_id)
-    row = get_in_workspace(
-        session, TemplateSend, send_id, DEFAULT_WORKSPACE_ID, populate_existing=True
-    )
+    lead = lock_lead(session, lead_id, workspace_id)
+    row = get_in_workspace(session, TemplateSend, send_id, workspace_id, populate_existing=True)
     if lead is None or row is None or row.lead_id != lead_id or row.source != "stage":
         session.rollback()
         return None
@@ -421,24 +426,27 @@ def act_on_proposal(
     return row, True
 
 
-def pending(session: Session, lead_id: int) -> TemplateSend | None:
+def pending(
+    session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> TemplateSend | None:
     return session.scalars(
-        for_workspace(select(TemplateSend), TemplateSend, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(TemplateSend), TemplateSend, workspace_id)
         .where(TemplateSend.lead_id == lead_id, TemplateSend.status == "pending")
         .order_by(TemplateSend.id.desc())
     ).first()
 
 
 def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
-    """Send every waiting proposal whose stage is automatic, unless it asks for money before
-    the lead has seen the rest, or a value is missing (those wait for the owner). A failed
-    send stays waiting with its reason and is not tried again by itself. Commits each."""
-    modes = _stored_modes(session)
+    """Send every waiting proposal of the core's workspace whose stage is automatic, unless
+    it asks for money before the lead has seen the rest, or a value is missing (those
+    wait for the owner). A failed send stays waiting with its reason and is not tried again by
+    itself. Commits each."""
+    modes = _stored_modes(session, core.workspace_id)
     auto = [s for s in (k.path.stages if k.path else []) if modes.get(s.id) == "auto"]
     if not auto:
         return 0
     ids = session.scalars(
-        for_workspace(select(TemplateSend.id), TemplateSend, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(TemplateSend.id), TemplateSend, core.workspace_id).where(
             TemplateSend.status == "pending",
             TemplateSend.source == "stage",
             TemplateSend.stage.in_([s.id for s in auto]),
@@ -449,8 +457,8 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
     sent = 0
     for row_id in ids:
         try:
-            lead = _locked_lead_for(session, row_id)
-            row = get_in_workspace(session, TemplateSend, row_id, DEFAULT_WORKSPACE_ID)
+            lead = _locked_lead_for(session, row_id, core.workspace_id)
+            row = get_in_workspace(session, TemplateSend, row_id, core.workspace_id)
             # Checked again under the lead's lock: another pass may have sent it, or tried and
             # failed (after a timeout it may have reached the lead: never sent twice by itself).
             if lead is None or row is None or row.status != "pending" or row.send_error:
@@ -514,18 +522,19 @@ def stage_stats(
     *,
     min_decided: int = MIN_DECIDED,
     min_unedited_rate: float = MIN_UNEDITED_RATE,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> list[StageStats]:
     """One row per assistant stage with a template, in path order."""
     stages = [s for s in (k.path.stages if k.path else []) if s.kind == "assistant" and s.template]
     counts = {s.id: dict.fromkeys(_DECIDED, 0) for s in stages}
     for stage_id, status in session.execute(
         for_workspace(
-            select(TemplateSend.stage, TemplateSend.status), TemplateSend, DEFAULT_WORKSPACE_ID
+            select(TemplateSend.stage, TemplateSend.status), TemplateSend, workspace_id
         ).where(TemplateSend.source == "stage", TemplateSend.status.in_(_DECIDED))
     ):
         if stage_id in counts:
             counts[stage_id][status] += 1
-    stored = _stored_modes(session)
+    stored = _stored_modes(session, workspace_id)
     result = []
     for s in stages:
         c = counts[s.id]
@@ -553,7 +562,15 @@ def stage_stats(
     return result
 
 
-def set_mode(session: Session, stage_id: str, mode: str, *, k: Knowledge, now: datetime) -> None:
+def set_mode(
+    session: Session,
+    stage_id: str,
+    mode: str,
+    *,
+    k: Knowledge,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> None:
     """Switch a stage's template action between "approval" and "auto", and commit."""
     if mode not in get_args(CategoryMode):
         raise ValueError(f"unknown mode {mode!r}; use 'approval' or 'auto'")
@@ -561,12 +578,12 @@ def set_mode(session: Session, stage_id: str, mode: str, *, k: Knowledge, now: d
     if stage is None or stage.kind != "assistant" or not stage.template:
         raise ValueError(f"no assistant stage {stage_id!r} with a template in path.yaml")
     try:
-        key = (DEFAULT_WORKSPACE_ID, stage_id)
-        setting = get_in_workspace(session, StageSetting, key, DEFAULT_WORKSPACE_ID)
+        key = (workspace_id, stage_id)
+        setting = get_in_workspace(session, StageSetting, key, workspace_id)
         if setting is None:
             session.add(
                 StageSetting(
-                    workspace_id=DEFAULT_WORKSPACE_ID, stage_id=stage_id, mode=mode, changed_at=now
+                    workspace_id=workspace_id, stage_id=stage_id, mode=mode, changed_at=now
                 )
             )
         else:
@@ -578,25 +595,25 @@ def set_mode(session: Session, stage_id: str, mode: str, *, k: Knowledge, now: d
         raise
 
 
-def _stored_modes(session: Session) -> dict[str, CategoryMode]:
+def _stored_modes(session: Session, workspace_id: int) -> dict[str, CategoryMode]:
     return dict(
         session.execute(
             for_workspace(
-                select(StageSetting.stage_id, StageSetting.mode), StageSetting, DEFAULT_WORKSPACE_ID
+                select(StageSetting.stage_id, StageSetting.mode), StageSetting, workspace_id
             )
         ).all()
     )
 
 
-def _locked_lead_for(session: Session, row_id: int) -> Lead | None:
+def _locked_lead_for(session: Session, row_id: int, workspace_id: int) -> Lead | None:
     lead_id = session.scalar(
-        for_workspace(select(TemplateSend.lead_id), TemplateSend, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(TemplateSend.lead_id), TemplateSend, workspace_id).where(
             TemplateSend.id == row_id
         )
     )
     if lead_id is None:
         return None
-    return lock_lead(session, lead_id)
+    return lock_lead(session, lead_id, workspace_id)
 
 
 def stale(row: TemplateSend, k: Knowledge) -> bool:
@@ -607,20 +624,22 @@ def stale(row: TemplateSend, k: Knowledge) -> bool:
     return stage is None or stage.template != row.template
 
 
-def lock_lead(session: Session, lead_id: int) -> Lead | None:
+def lock_lead(
+    session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> Lead | None:
     """Lock the lead for the rest of the transaction and read it afresh; None if there's none.
 
     SQLite ignores `FOR UPDATE`, so a no-op write takes the lock first (SQLite's write lock; the
     row lock on Postgres), as `actions._locked_lead` does for drafts. Without it two sends of
     one proposal could both see it pending and both reach WhatsApp."""
     session.execute(
-        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(update(Lead), Lead, workspace_id)
         .where(Lead.id == lead_id)
         .values(id=Lead.id)
         .execution_options(synchronize_session=False)
     )
     return session.scalar(
-        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Lead), Lead, workspace_id)
         .where(Lead.id == lead_id)
         .with_for_update()
         .execution_options(populate_existing=True)

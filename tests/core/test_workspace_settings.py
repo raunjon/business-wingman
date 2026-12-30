@@ -13,6 +13,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import select, text
 
 import wingman_leads
+from wingman_leads.core.integration import Integration
 from wingman_leads.core.secrets import SecretsKeyError
 from wingman_leads.core.settings_changes import Who
 from wingman_leads.core.workspace_settings import (
@@ -266,14 +267,21 @@ def test_a_failed_commit_keeps_nothing(factory):
         assert rows(factory, model) == []
 
 
-def test_another_workspaces_change_is_never_an_event_for_the_host(factory):
-    # The host's events are on (the factory's), the workspace has set none.
-    ours = WorkspaceSettings(env(**EVENTS)).load(factory)
+def test_another_workspaces_change_is_never_an_event_for_the_host(engine):
+    # The default workspace's events are on (.env's), the other has set none. As in the app, a
+    # session asks about each workspace (BW-123).
+    ours = WorkspaceSettings(env(**EVENTS))
+    integration = Integration(ours)
+    factory = make_session_factory(engine, events=integration.events_enabled)
+    ours.load(factory)
+    integration.load(factory)
 
     save(ours, factory, {"wingman_effort": "low"}, OTHER)
 
     assert len(rows(factory, SettingsChange)) == 1
     assert rows(factory, Event) == []
+    save(ours, factory, {"wingman_effort": "low"})
+    assert [e.workspace_id for e in rows(factory, Event)] == [DEFAULT_WORKSPACE_ID]
 
 
 def test_a_new_secret_with_the_same_hint_is_still_a_change(factory):

@@ -39,9 +39,12 @@ new kind of bug.
     `db/scope.py` (`for_workspace`, `get_in_workspace`) and every insert sets it
     (`tests/db/test_scope.py` checks both). Uniqueness is within a workspace. Scope the select that
     reads the table, never an outer select of subqueries or an outer-joined model. An API route's
-    workspace is its key's (`web.api.workspace_of`); one that uses the process's knowledge, channels
-    or Claude client declares it with `needs(...)`, or another workspace's key would act on the
-    default workspace's.
+    workspace is its key's (`web.api.workspace_of`); one that uses the process's knowledge or
+    Claude client declares it with `needs(...)`, or another workspace's key would act on the
+    default workspace's. Channels, templates and alerts are per workspace: take them from
+    `deps.core_for`, `templates_source_for` and `notifier_for`, never `deps.core`; a core knows
+    only its own workspace's leads. One workspace's slow endpoint must hold up no other's: no
+    shared lock, thread or open transaction while posting (`core/event_sender.py`).
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade

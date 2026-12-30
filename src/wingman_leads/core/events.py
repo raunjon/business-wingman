@@ -38,9 +38,9 @@ What becomes an event:
 
 The last seven are about no lead: `lead` is null.
 
-Only the default workspace's leads make events yet: the address the session's `on` answers for is
-its own, so another workspace's changes write none (BW-123 gives each its own). A change to another
-workspace's own settings already goes by that workspace's settings (`emit_global`'s `on`).
+An event belongs to the workspace of what changed, and is written only when that workspace has
+somewhere to send its own (BW-123): the session's `on` is asked about each workspace a commit
+touched, so one workspace's change is never written for, or sent to, another.
 
 A draft written and discarded in the same transaction (the lead wrote again while it was being
 drafted) is no event: nobody was ever asked to approve it.
@@ -97,9 +97,10 @@ _RANK = {
 }
 
 
-def watch(factory: sessionmaker, on: Callable[[], bool] | None = None) -> None:
-    """Make every session from `factory` write events: always, or with `on`, whenever it says
-    so at commit time (there is somewhere to send them, core/integration.py)."""
+def watch(factory: sessionmaker, on: Callable[[int, Session], bool] | None = None) -> None:
+    """Make every session from `factory` write events: always, or with `on(workspace_id,
+    session)`, for each workspace whenever it says so at commit time (the workspace has somewhere
+    to send them, `Integration.events_enabled`)."""
     factory.kw.setdefault("info", {})[_ENABLED] = True if on is None else on
     sa_event.listen(factory, "after_flush", _after_flush)
     sa_event.listen(factory, "before_commit", _before_commit)
@@ -107,15 +108,16 @@ def watch(factory: sessionmaker, on: Callable[[], bool] | None = None) -> None:
     sa_event.listen(factory, "after_soft_rollback", _after_rollback)
 
 
-def enabled(session: Session) -> bool:
+def enabled(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> bool:
+    """Whether the workspace's changes in this session become events."""
     on = session.info.get(_ENABLED)
-    return bool(on() if callable(on) else on)
+    return bool(on(workspace_id, session) if callable(on) else on)
 
 
 def emit(session: Session, type: str, lead: Lead, data: dict[str, Any], at: datetime) -> None:
-    """Add one event to the outbox now (for changes the ORM doesn't see). Does nothing when
-    events are off, or for another workspace's lead (above)."""
-    if not enabled(session) or lead.workspace_id != DEFAULT_WORKSPACE_ID:
+    """Add one event to the outbox now (for changes the ORM doesn't see). Does nothing when the
+    lead's workspace has events off."""
+    if not enabled(session, lead.workspace_id):
         return
     session.add(_event(type, lead, data, at))
 
@@ -148,9 +150,8 @@ def emit_global(
     on: bool | None = None,
 ) -> None:
     """Add one event about no lead (`lead` null): knowledge, setup and templates (BW-88, BW-89).
-    Does nothing when events are off: for the default workspace the session says, for another its
-    own settings do (`on`)."""
-    if not (enabled(session) if on is None else on):
+    Does nothing when the workspace's events are off; `on` False writes none anyway."""
+    if not (enabled(session, workspace_id) if on is None else on):
         return
     event_id = str(uuid.uuid4())
     session.add(
@@ -202,15 +203,14 @@ def _after_flush(session: Session, _context) -> None:
 
 def _before_commit(session: Session) -> None:
     # Also fired when a savepoint is released: only the outermost commit decides.
-    if not enabled(session) or session.in_nested_transaction():
+    if session.in_nested_transaction():
         return
     session.flush()  # so what was changed since the last flush is seen too
     seen = session.info.pop(_SEEN, {})
-    touched = [
-        (obj, before)
-        for obj, before in seen.values()
-        if inspect(obj).persistent and obj.workspace_id == DEFAULT_WORKSPACE_ID
-    ]  # a savepoint that rolled back took its objects with it
+    # A savepoint that rolled back took its objects with it.
+    touched = [(obj, before) for obj, before in seen.values() if inspect(obj).persistent]
+    on = {w: enabled(session, w) for w in {obj.workspace_id for obj, _ in touched}}
+    touched = [(obj, before) for obj, before in touched if on[obj.workspace_id]]
     touched.sort(key=lambda item: (_RANK[type(item[0])], item[0].id))
     for obj, before in touched:
         made = _event_for(session, obj, before)
@@ -243,7 +243,7 @@ def _after_rollback(session: Session, previous_transaction) -> None:
 def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
     if isinstance(obj, Lead):
         return _event("lead.created", obj, {}, obj.created_at)
-    lead = get_in_workspace(session, Lead, obj.lead_id, DEFAULT_WORKSPACE_ID)
+    lead = get_in_workspace(session, Lead, obj.lead_id, obj.workspace_id)
     if isinstance(obj, Message):
         kind = "message.received" if obj.direction == "in" else "message.sent"
         return _event(kind, lead, {"message": message_data(obj)}, obj.created_at)
@@ -275,7 +275,7 @@ def _event_for(session: Session, obj: Any, before: str | None) -> Event | None:
 
 def _insight(session: Session, signal: LeadSignal) -> dict[str, Any]:
     before = session.scalar(
-        for_workspace(select(LeadSignal), LeadSignal, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(LeadSignal), LeadSignal, signal.workspace_id)
         .where(
             LeadSignal.lead_id == signal.lead_id,
             LeadSignal.type == signal.type,
@@ -387,7 +387,7 @@ def _draft_decided(draft: Draft) -> dict[str, Any]:
 def _event(type: str, lead: Lead, data: dict[str, Any], at: datetime | None) -> Event:
     event_id = str(uuid.uuid4())
     return Event(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=lead.workspace_id,
         event_id=event_id,
         type=type,
         lead_id=lead.id,

@@ -81,7 +81,7 @@ def rescore(
 ) -> LeadInterest | None:
     """Work out the lead's interest now and store it on the lead; return the snapshot written
     when the level changed (None when it didn't)."""
-    current = {s.type: s for s in signals.current(session, lead.id)}
+    current = {s.type: s for s in signals.current(session, lead.id, lead.workspace_id)}
     level, reasons = evaluate(rules, current, lead.last_inbound_at, now)
     changed = level != lead.interest
     before_level, before_reasons = lead.interest, list(lead.interest_reasons or [])
@@ -94,7 +94,7 @@ def rescore(
     if not changed:
         return None
     snapshot = LeadInterest(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=lead.workspace_id,
         lead_id=lead.id,
         level=level,
         reasons=reasons,
@@ -107,21 +107,28 @@ def rescore(
     return snapshot
 
 
-def rescore_due(session: Session, rules: InterestRules, now: datetime) -> int:
-    """Re-score the leads whose interest is missing, from other rules, or an hour old: at most
-    `SWEEP_BATCH`, the longest unchecked first. Returns how many were re-scored."""
-    leads = session.scalars(sweep_query(rules, now)).all()
+def rescore_due(
+    session: Session,
+    rules: InterestRules,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> int:
+    """Re-score the workspace's leads whose interest is missing, from other rules, or an hour
+    old: at most `SWEEP_BATCH`, the longest unchecked first. Returns how many were re-scored."""
+    leads = session.scalars(sweep_query(rules, now, workspace_id)).all()
     for lead in leads:
         rescore(session, lead, rules, now)
     return len(leads)
 
 
-def sweep_query(rules: InterestRules, now: datetime) -> Select[tuple[Lead]]:
+def sweep_query(
+    rules: InterestRules, now: datetime, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> Select[tuple[Lead]]:
     """The leads `rescore_due` takes, locked so that two overlapping worker passes never score
     the same lead (and send its change twice): a lead another pass, or a draft being published,
     holds is skipped and left for the next pass."""
     return (
-        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Lead), Lead, workspace_id)
         .where(
             # A lead waiting for a draft is scored when the draft is written.
             Lead.draft_due_at.is_(None),

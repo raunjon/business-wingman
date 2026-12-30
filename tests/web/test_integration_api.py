@@ -277,7 +277,7 @@ def test_with_no_events_set_the_sender_waits_and_keeps_them(tmp_path):
     try:
         w.inbound()
         got = Receiver()
-        sender = EventSender(client=got.client(), target=lambda: None)
+        sender = EventSender(client=got.client(), target=lambda workspace_id: None)
 
         assert sender.deliver_due(w.factory, now=w.clock()) == 0
         assert got.got == []

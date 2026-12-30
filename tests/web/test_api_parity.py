@@ -96,6 +96,7 @@ DASHBOARD_ONLY: dict[tuple[str, str], str] = {
     ("POST", "/login"): "Signs a person in to the dashboard; the API uses keys, not sessions.",
     ("POST", "/logout"): "Ends a dashboard session; the API has none.",
     ("POST", "/webhooks/whatsapp"): "Meta's webhook into Wingman, not a dashboard action.",
+    ("POST", "/webhooks/whatsapp/{webhook_token}"): "The same, for one workspace's number.",
     ("POST", "/webhooks/github"): "GitHub's webhook into Wingman (BW-112), signed with "
     "KNOWLEDGE_WEBHOOK_SECRET, not a dashboard action; Reload is the API's way to sync now "
     "(POST /api/knowledge/reload).",

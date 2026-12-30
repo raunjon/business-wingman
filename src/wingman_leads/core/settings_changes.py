@@ -137,7 +137,7 @@ def _category_mode(session: Session, k: Knowledge, category_id: str) -> str:
 
 
 def _stage_mode(session: Session, stage_id: str) -> str:
-    return template_sends._stored_modes(session).get(stage_id, "approval")
+    return template_sends._stored_modes(session, DEFAULT_WORKSPACE_ID).get(stage_id, "approval")
 
 
 def _wait(session: Session, knowledge_seconds: int) -> dict[str, Any]:

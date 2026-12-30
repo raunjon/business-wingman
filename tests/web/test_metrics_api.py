@@ -292,7 +292,7 @@ def test_a_retry_waits_for_a_send_in_progress(world):
     def call_retry():
         result["status"] = world.client.post(f"/api/events/{dead}/retry", headers=AUTH)
 
-    with event_sender._SENDING:
+    with event_sender.sending(1):
         thread = threading.Thread(target=call_retry)
         thread.start()
         thread.join(0.3)
