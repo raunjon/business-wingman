@@ -4,7 +4,6 @@ Project facts for the ticket skills. Written by `ticket`; edit freely.
 
 | Fact | Value |
 |---|---|
-| Jira site | `https://thirtyplus.atlassian.net` |
 | Project key | `BW` |
 | Base branch | `master` |
 | Branch format | `<prefix>/BW-<number>-<short-slug>` (prefix: feature, fix, chore, refactor or test) |
@@ -35,7 +34,8 @@ Follow the `working-on-a-ticket` skill. Notes specific to this repo:
 Read by `planning-an-epic` and `running-an-epic`, which fill in what's missing (Jira ids, planning) on first use.
 
 - **Repo / base:** `raunjon/business-wingman`, PRs into `master`
-- **Jira:** site `https://thirtyplus.atlassian.net`, project `BW`
+- **Jira:** project `BW`; the site is in `CLAUDE.local.md` (git-ignored, kept by each maintainer), since this repo is
+  public and names no business (`tests/test_neutral_repo.py`). Give `ticket` the full link, not just the key.
 - **Verify:** `uv run ruff format src tests scripts`, `uv run ruff check src tests scripts`, `uv run pytest -q`
 - **Review:** Codex via `@codex review`
 - **Merge:** I merge
