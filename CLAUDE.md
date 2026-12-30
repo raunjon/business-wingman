@@ -38,7 +38,10 @@ new kind of bug.
   - **Workspaces:** every table of business data has a `workspace_id`; every query goes through
     `db/scope.py` (`for_workspace`, `get_in_workspace`) and every insert sets it
     (`tests/db/test_scope.py` checks both). Uniqueness is within a workspace. Scope the select that
-    reads the table, never an outer select of subqueries or an outer-joined model.
+    reads the table, never an outer select of subqueries or an outer-joined model. An API route's
+    workspace is its key's (`web.api.workspace_of`); one that uses the process's knowledge, channels
+    or Claude client declares it with `needs(...)`, or another workspace's key would act on the
+    default workspace's.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade

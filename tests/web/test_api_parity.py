@@ -82,20 +82,19 @@ MAPPED: dict[tuple[str, str], tuple[str, str]] = {
         "/api/setup/template-drafts/{draft_id}/discard",
     ),
     ("POST", "/setup/check-templates"): ("POST", "/api/setup/template-drafts/check"),
+    # Only with the host's admin key: a workspace's key that could make keys would let a leaked
+    # one keep access after it is revoked, and mustn't be able to revoke the business's others.
+    ("POST", "/settings/api-keys"): ("POST", "/api/admin/workspaces/{slug}/keys"),
+    ("POST", "/settings/api-keys/{key_id}/revoke"): (
+        "DELETE",
+        "/api/admin/workspaces/{slug}/keys/{key_id}",
+    ),
 }
 
 # (method, dashboard path) → why it has no API route.
 DASHBOARD_ONLY: dict[tuple[str, str], str] = {
     ("POST", "/login"): "Signs a person in to the dashboard; the API uses keys, not sessions.",
     ("POST", "/logout"): "Ends a dashboard session; the API has none.",
-    ("POST", "/settings/api-keys"): (
-        "Only the owner, signed in, makes keys: a key that could make keys would let a leaked "
-        "one keep access after it is revoked."
-    ),
-    ("POST", "/settings/api-keys/{key_id}/revoke"): (
-        "Revoking is the owner's, signed in, for the same reason; a leaked key mustn't be able "
-        "to revoke the business's other keys."
-    ),
     ("POST", "/webhooks/whatsapp"): "Meta's webhook into Wingman, not a dashboard action.",
     ("POST", "/webhooks/github"): "GitHub's webhook into Wingman (BW-112), signed with "
     "KNOWLEDGE_WEBHOOK_SECRET, not a dashboard action; Reload is the API's way to sync now "

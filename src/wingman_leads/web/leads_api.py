@@ -32,9 +32,9 @@ from wingman_leads.db.models import (
     Message,
 )
 from wingman_leads.db.models import LeadOffering as LeadOfferingRow
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
+from wingman_leads.db.scope import for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, needs, workspace_of
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -102,6 +102,7 @@ class LeadList(BaseModel):
 
 @router.get(
     "/leads",
+    dependencies=[needs("knowledge")],
     response_model=LeadList,
     responses={
         401: {"model": ErrorBody, "description": "Missing or wrong API key."},
@@ -342,17 +343,13 @@ class OfferingBody(BaseModel):
     offering_id: str = Field(description="An offering's id in the knowledge.")
 
 
-def _lookup(session: Session, ref: str, by: LeadKey, channel: str | None) -> Lead:
+def _lookup(
+    session: Session, workspace_id: int, ref: str, by: LeadKey, channel: str | None
+) -> Lead:
     if by == "wingman_id":
-        lead = (
-            get_in_workspace(session, Lead, int(ref), DEFAULT_WORKSPACE_ID)
-            if ref.isdigit()
-            else None
-        )
+        lead = get_in_workspace(session, Lead, int(ref), workspace_id) if ref.isdigit() else None
     else:
-        query = for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID).where(
-            Lead.external_id == ref
-        )
+        query = for_workspace(select(Lead), Lead, workspace_id).where(Lead.external_id == ref)
         if channel is not None:
             query = query.where(Lead.channel == channel)
         found = list(session.scalars(query.limit(2)))
@@ -377,6 +374,7 @@ _CHANNEL = Annotated[
 
 @router.get(
     "/leads/{ref}",
+    dependencies=[needs("knowledge")],
     response_model=LeadDetail,
     responses={401: {"model": ErrorBody, "description": "Missing or wrong API key."}, **_LOOKUP},
     summary="One lead, as the Desk shows it",
@@ -390,7 +388,7 @@ def get_lead(
     deps = request.app.state.deps
     k = deps.holder.current
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
         return _detail(session, lead, k)
 
 
@@ -410,17 +408,17 @@ def lead_messages(
 ) -> MessagePage:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
         total = (
             session.scalar(
-                for_workspace(select(func.count()), Message, DEFAULT_WORKSPACE_ID).where(
+                for_workspace(select(func.count()), Message, lead.workspace_id).where(
                     Message.lead_id == lead.id
                 )
             )
             or 0
         )
         rows = session.scalars(
-            for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Message), Message, lead.workspace_id)
             .where(Message.lead_id == lead.id)
             .order_by(Message.id.desc())
             .limit(limit)
@@ -433,6 +431,7 @@ def lead_messages(
 
 @router.post(
     "/leads/{ref}/offering",
+    dependencies=[needs("knowledge")],
     response_model=LeadDetail,
     responses={
         401: {"model": ErrorBody, "description": "Missing or wrong API key."},
@@ -456,7 +455,7 @@ def choose_offering(
     deps = request.app.state.deps
     k = deps.holder.current
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
         try:
             lead_offerings.choose(session, lead.id, body.offering_id, k, deps.clock())
         except ValueError:
@@ -464,7 +463,7 @@ def choose_offering(
                 422, "invalid_request", f"No offering '{body.offering_id}' in the knowledge."
             ) from None
         session.commit()
-        return _detail(session, get_in_workspace(session, Lead, lead.id, DEFAULT_WORKSPACE_ID), k)
+        return _detail(session, get_in_workspace(session, Lead, lead.id, lead.workspace_id), k)
 
 
 def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
@@ -472,7 +471,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
     link = lead_offerings.current(session, lead.id, k)
     summary = _summary(chat, link, k)
     history = session.scalars(
-        for_workspace(select(LeadOfferingRow), LeadOfferingRow, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(LeadOfferingRow), LeadOfferingRow, lead.workspace_id)
         .where(LeadOfferingRow.lead_id == lead.id)
         .order_by(LeadOfferingRow.id)
     )
@@ -499,7 +498,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
     pending = next(
         iter(
             session.scalars(
-                for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
+                for_workspace(select(Draft), Draft, lead.workspace_id)
                 .where(Draft.lead_id == lead.id, Draft.status == "pending")
                 .order_by(Draft.id.desc())
                 .limit(1)
@@ -517,7 +516,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
                 outcome=o.outcome, reason=o.reason, stage=o.stage, source=o.source, at=o.created_at
             )
             for o in session.scalars(
-                for_workspace(select(LeadOutcome), LeadOutcome, DEFAULT_WORKSPACE_ID)
+                for_workspace(select(LeadOutcome), LeadOutcome, lead.workspace_id)
                 .where(LeadOutcome.lead_id == lead.id)
                 .order_by(LeadOutcome.id.desc())
             )
@@ -531,7 +530,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
                 converted_at=c.converted_at,
             )
             for c in session.scalars(
-                for_workspace(select(LeadConversion), LeadConversion, DEFAULT_WORKSPACE_ID)
+                for_workspace(select(LeadConversion), LeadConversion, lead.workspace_id)
                 .where(LeadConversion.lead_id == lead.id)
                 .order_by(LeadConversion.converted_at.desc(), LeadConversion.id.desc())
             )

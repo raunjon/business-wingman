@@ -1,9 +1,12 @@
 """The `wingman` command: `serve` runs Wingman, `check` checks a knowledge folder, `templates
 refresh` reads the WhatsApp account's templates into templates.yaml, `copy-db` copies a database
 for a PR preview, `setup` asks the setup agent to propose template purposes and a conversion
-path."""
+path, `workspaces` makes, lists, suspends and resumes workspaces."""
 
+import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -13,12 +16,15 @@ import httpx
 import typer
 import uvicorn
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 from wingman_leads import __version__
 from wingman_leads.channels.whatsapp_templates import MetaTemplates, TemplatesFetchError
+from wingman_leads.core import workspaces
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.integration import Integration
 from wingman_leads.core.secrets import SecretsKeyError
+from wingman_leads.core.settings_changes import Who
 from wingman_leads.core.workspace_settings import InvalidSettings, WorkspaceSettings
 from wingman_leads.db.base import make_engine, make_session_factory
 from wingman_leads.db.copy import CopySkipped, copy_database
@@ -44,6 +50,11 @@ from wingman_leads.web.app import build_deps, create_app, make_draft_store, make
 app = typer.Typer(help="Wingman: an AI that works your WhatsApp leads.", no_args_is_help=True)
 templates_app = typer.Typer(help="The WhatsApp account's message templates.", no_args_is_help=True)
 app.add_typer(templates_app, name="templates")
+workspaces_app = typer.Typer(
+    help="The workspaces of this Wingman, one per business (as the admin API does).",
+    no_args_is_help=True,
+)
+app.add_typer(workspaces_app, name="workspaces")
 
 NO_TEMPLATE_CREDENTIALS = (
     "Wingman can't read your templates: set WHATSAPP_ACCESS_TOKEN and "
@@ -281,6 +292,98 @@ def copy_db(
         typer.echo(f"Not copied: {exc}")
         raise typer.Exit(code=3) from None
     typer.echo(f"Copied {source} to {target} (schema {revision})")
+
+
+@workspaces_app.command("create")
+def create_workspace(
+    slug: Annotated[
+        str, typer.Argument(help="Its short name: lower-case letters, digits and single hyphens.")
+    ],
+    name: Annotated[str, typer.Argument(help="The business's name, for people.")],
+    settings_file: Annotated[
+        typer.FileText | None,
+        typer.Option(
+            "--settings",
+            help='A JSON file of its settings, such as {"wingman_effort": "low"}; - reads '
+            "standard input, so a secret needn't be in a file or the command.",
+        ),
+    ] = None,
+) -> None:
+    """Make a workspace and its first API key, printed this once. A running Wingman accepts the
+    key at once."""
+    try:
+        changes = json.load(settings_file) if settings_file is not None else {}
+    except ValueError:
+        changes = None
+    if not isinstance(changes, dict):
+        typer.echo("The settings must be a JSON object of names and values.")
+        raise typer.Exit(code=1)
+    with _database() as (session, workspace_settings):
+        try:
+            _, key, secret = workspaces.create(
+                session, workspace_settings, slug, name, changes, who=_HOST, now=datetime.now(UTC)
+            )
+        except InvalidSettings as exc:
+            typer.echo("The settings don't pass, so nothing was written:")
+            for error in exc.errors:
+                typer.echo(f"- {error}")
+            raise typer.Exit(code=1) from None
+        except ValueError as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(code=1) from None
+    typer.echo(f"Created workspace '{slug}'. Its API key '{key.name}', shown only now:")
+    typer.echo(secret)
+
+
+@workspaces_app.command("list")
+def list_workspaces() -> None:
+    """Each workspace's slug, status, name and last activity."""
+    with _database() as (session, _):
+        for workspace in workspaces.every(session):
+            at = workspaces.last_activity(session, workspace.id)
+            last = f"last active {at:%Y-%m-%d %H:%M} UTC" if at is not None else "never active"
+            typer.echo(f"{workspace.slug}  {workspace.status}  {workspace.name}  ({last})")
+
+
+@workspaces_app.command("suspend")
+def suspend_workspace(slug: Annotated[str, typer.Argument(help="Its slug.")]) -> None:
+    """Refuse the workspace's API keys, at once. All its data is kept."""
+    _set_status(slug, "suspended")
+    typer.echo(f"Workspace '{slug}' is suspended.")
+
+
+@workspaces_app.command("resume")
+def resume_workspace(slug: Annotated[str, typer.Argument(help="Its slug.")]) -> None:
+    """Let a suspended workspace's API keys work again."""
+    _set_status(slug, "active")
+    typer.echo(f"Workspace '{slug}' is active.")
+
+
+# Who the settings history says made a change here.
+_HOST = Who(by="cli")
+
+
+def _set_status(slug: str, status: str) -> None:
+    with _database() as (session, _):
+        workspace = workspaces.get(session, slug)
+        if workspace is None:
+            typer.echo(f"There is no workspace '{slug}'.")
+            raise typer.Exit(code=1)
+        workspaces.set_status(session, workspace, status, who=_HOST, now=datetime.now(UTC))
+
+
+@contextmanager
+def _database() -> Iterator[tuple[Session, WorkspaceSettings]]:
+    """A session on the migrated database, and the workspaces' settings in it."""
+    settings = _settings()
+    upgrade_to_head(settings.database_url)
+    workspace_settings = _workspace_settings(settings)
+    engine = make_engine(settings.database_url)
+    try:
+        with make_session_factory(engine)() as session:
+            yield session, workspace_settings
+    finally:
+        engine.dispose()
 
 
 def _settings() -> Settings:

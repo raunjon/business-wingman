@@ -26,18 +26,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from wingman_leads.channels.whatsapp_templates import TemplatesFetchError
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.db.models import SetupProposal, TemplateDraft
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, get_in_workspace
+from wingman_leads.db.scope import get_in_workspace
 from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
 from wingman_leads.knowledge.loader import read_folder
 from wingman_leads.setup_agent import draft_store, review, submission
 from wingman_leads.setup_agent.drafter import PURPOSES, draft_template, existing_names
 from wingman_leads.setup_agent.drafts import COST_NOTE, Draft, check_draft, meta_payload
 from wingman_leads.web import setup_page
-from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody, needs, workspace_of
 from wingman_leads.web.knowledge_api import PullOut, _pull_out
 from wingman_leads.web.template_drafts import _files, can_submit
 
-router = APIRouter(prefix=f"{PREFIX}/setup")
+router = APIRouter(prefix=f"{PREFIX}/setup", dependencies=[needs("knowledge", "claude")])
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
 _NO_CLAUDE = {
@@ -177,7 +177,7 @@ def get_run(request: Request, run_id: str) -> RunOut:
 def get_proposal(request: Request, proposal_id: int) -> ProposalOut:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        return _proposal(session, deps, _row(session, proposal_id))
+        return _proposal(session, deps, _row(session, workspace_of(request), proposal_id))
 
 
 @router.post(
@@ -215,7 +215,7 @@ def approve_all(request: Request, proposal_id: int) -> ProposalOut:
 def _decide(request: Request, pid: int, action, ids: list[str] | None) -> ProposalOut:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        row = _row(session, pid)
+        row = _row(session, workspace_of(request), pid)
         if row.error:
             raise ApiError(404, "item_not_found", "This run made no proposal.")
         if ids is None:
@@ -260,7 +260,7 @@ def _run(request: Request, run: setup_page.RunState) -> RunOut:
     proposal = None
     if run.proposal_id is not None:
         with deps.session_factory() as session:
-            row = get_in_workspace(session, SetupProposal, run.proposal_id, DEFAULT_WORKSPACE_ID)
+            row = get_in_workspace(session, SetupProposal, run.proposal_id, workspace_of(request))
             proposal = _proposal(session, deps, row) if row is not None else None
     return RunOut(
         id=run.id,
@@ -272,8 +272,8 @@ def _run(request: Request, run: setup_page.RunState) -> RunOut:
     )
 
 
-def _row(session, pid: int) -> SetupProposal:
-    row = get_in_workspace(session, SetupProposal, pid, DEFAULT_WORKSPACE_ID)
+def _row(session, workspace_id: int, pid: int) -> SetupProposal:
+    row = get_in_workspace(session, SetupProposal, pid, workspace_id)
     if row is None:
         raise ApiError(404, "proposal_not_found", "No setup proposal with this id.")
     return row
@@ -439,7 +439,7 @@ def create_draft(request: Request, body: NewDraft) -> DraftOut:
 def get_draft(request: Request, draft_id: _DID) -> DraftOut:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        return _draft(_draft_row(session, draft_id), _existing(deps))
+        return _draft(_draft_row(session, workspace_of(request), draft_id), _existing(deps))
 
 
 @router.put(
@@ -457,7 +457,7 @@ def get_draft(request: Request, draft_id: _DID) -> DraftOut:
 def edit_draft(request: Request, draft_id: _DID, body: EditBody) -> DraftOut:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        row = _draft_row(session, draft_id)
+        row = _draft_row(session, workspace_of(request), draft_id)
         existing = _existing(deps)
         try:
             draft_store.edited(session, row, body.draft, existing, deps.clock(), body.revision)
@@ -481,7 +481,7 @@ def edit_draft(request: Request, draft_id: _DID, body: EditBody) -> DraftOut:
 def regenerate_draft(request: Request, draft_id: _DID, body: RegenerateBody) -> DraftOut:
     deps = _claude(request)
     with deps.session_factory() as session:
-        row = _draft_row(session, draft_id)
+        row = _draft_row(session, workspace_of(request), draft_id)
         if row.state == draft_store.DISCARDED:
             raise ApiError(409, "changed", draft_store.DISCARDED_ALREADY)
         revision = body.revision if body.revision is not None else row.revision
@@ -519,7 +519,7 @@ def regenerate_draft(request: Request, draft_id: _DID, body: RegenerateBody) -> 
 def approve_draft(request: Request, draft_id: _DID, body: Revision | None = None) -> DraftOut:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        row = _draft_row(session, draft_id)
+        row = _draft_row(session, workspace_of(request), draft_id)
         existing = _existing(deps)
         revision = body.revision if body is not None else None
         errors = draft_store.approve(session, row, existing, deps.clock(), revision)
@@ -541,7 +541,7 @@ def approve_draft(request: Request, draft_id: _DID, body: Revision | None = None
 def discard_draft(request: Request, draft_id: _DID) -> DraftOut:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        row = _draft_row(session, draft_id)
+        row = _draft_row(session, workspace_of(request), draft_id)
         draft_store.discard(session, row, deps.clock())
         return _draft(row, _existing(deps))
 
@@ -565,7 +565,7 @@ def discard_draft(request: Request, draft_id: _DID) -> DraftOut:
 def submit_draft(request: Request, draft_id: _DID, body: Revision | None = None) -> DraftOut:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        row = _draft_row(session, draft_id)
+        row = _draft_row(session, workspace_of(request), draft_id)
         revision = body.revision if body is not None else None
         errors = submission.submit(session, row, deps.templates_source, deps.clock(), revision)
         if errors:
@@ -630,8 +630,8 @@ def _existing(deps) -> list[str]:
     return existing_names(read_folder(deps.holder.folder))
 
 
-def _draft_row(session, did: int) -> TemplateDraft:
-    row = get_in_workspace(session, TemplateDraft, did, DEFAULT_WORKSPACE_ID)
+def _draft_row(session, workspace_id: int, did: int) -> TemplateDraft:
+    row = get_in_workspace(session, TemplateDraft, did, workspace_id)
     if row is None:
         raise ApiError(404, "draft_not_found", "No template draft with this id.")
     return row

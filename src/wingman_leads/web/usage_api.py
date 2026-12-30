@@ -10,7 +10,7 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
 from wingman_leads.core import api_keys
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, workspace_of
 
 # The longest span one call may ask for.
 MAX_DAYS = 366
@@ -61,10 +61,11 @@ class Usage(BaseModel):
         422: {"model": ErrorBody, "description": "The span is not valid."},
     },
     summary="API calls and Claude spend per key per day",
-    description="Every key's API calls per day, with how many failed, and the Claude spend it "
-    "caused (calls, list-price cost, tokens), from `from` to `to` (UTC days, both included; the "
-    "last 30 days by default). A draft counts against the key that passed in the message it "
-    "answers; a call the API asked for, against the calling key; the rest is `Wingman itself`. "
+    description="Every key of your workspace: its API calls per day, with how many failed, and the "
+    "Claude spend it caused (calls, list-price cost, tokens), from `from` to `to` (UTC days, both "
+    "included; the last 30 days by default). A draft counts against the key that passed in the "
+    "message it answers; a call the API asked for, against the calling key; the rest is `Wingman "
+    "itself`. "
     "`key` narrows it to one key. API calls are kept for 90 days.",
 )
 def usage(
@@ -81,7 +82,7 @@ def usage(
     if (end - start).days >= MAX_DAYS:
         raise ApiError(422, "invalid_request", f"Ask for at most {MAX_DAYS} days at a time.")
     with deps.session_factory() as session:
-        rows = api_keys.usage(session, start, end, key)
+        rows = api_keys.usage(session, workspace_of(request), start, end, key)
     return Usage(
         from_=start,
         to=end,

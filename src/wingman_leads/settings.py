@@ -377,6 +377,10 @@ class Settings(WorkspaceFields, DatabaseSettings, TemplatesSettings):
     # API at all (its routes answer 404).
     wingman_api_key: SecretStr | None = None
 
+    # The host's key to the admin API (web/admin_api.py, BW-121), which makes, changes and
+    # suspends workspaces. Unset, there is no admin API (its routes answer 404).
+    wingman_admin_key: SecretStr | None = None
+
     # Encrypts the secrets workspaces store (core/secrets.py, BW-120): 32 random bytes in base64.
     # Needed once one is stored; Wingman then refuses to start without it.
     wingman_secrets_key: SecretStr | None = None
@@ -400,6 +404,20 @@ class Settings(WorkspaceFields, DatabaseSettings, TemplatesSettings):
                     "`openssl rand -base64 32`"
                 ) from None
         return value
+
+    @field_validator("wingman_admin_key", mode="before")
+    @classmethod
+    def _admin_key(cls, value: object) -> object:
+        return long_secret(value, "WINGMAN_ADMIN_KEY")
+
+    @model_validator(mode="after")
+    def _separate_admin_key(self) -> Self:
+        if self.wingman_admin_key is not None and self.wingman_admin_key == self.wingman_api_key:
+            raise ValueError(
+                "WINGMAN_ADMIN_KEY must differ from WINGMAN_API_KEY: one opens every workspace's "
+                "administration, the other only the default workspace"
+            )
+        return self
 
     @field_validator("wingman_api_key", mode="before")
     @classmethod

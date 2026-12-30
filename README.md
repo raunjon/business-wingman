@@ -314,7 +314,7 @@ If your business already runs its own system in front of its WhatsApp number (it
 
 That's all. The system sets where replies and events go, with secrets it makes itself ([`PUT /api/integration`](#your-system-where-replies-and-events-go)), and sends its offerings whenever they change ([`PUT /api/offerings`](#offerings-from-your-own-system)). Nothing goes in Wingman's `.env` or `settings.yaml`, and nothing needs a restart. The Settings page then shows the relay and events as "set over the API" and the offerings as "sent by your system". The `.env` values and `offerings_url` described below are only for a system that can't make those calls.
 
-Everything the dashboard can do, your system can do through the API, except signing in, making and revoking keys, and the simulator (a test, `tests/web/test_api_parity.py`, keeps it that way). The API is grouped by area:
+Everything the dashboard can do, your system can do through the API, except signing in and the simulator; making and revoking keys is for the host's [admin API](#workspaces-and-the-admin-api) (a test, `tests/web/test_api_parity.py`, keeps it that way). The API is grouped by area:
 
 | Area | What it covers |
 |---|---|
@@ -328,6 +328,7 @@ Everything the dashboard can do, your system can do through the API, except sign
 | [Your system](#your-system-where-replies-and-events-go) | Where replies to your leads and events go, and the secrets that sign them (`/api/integration`) |
 | [Metrics](#metrics) | The Overview's numbers and the events still waiting or dead (`/api/metrics`, `/api/events`) |
 | [Events](#events-what-happens-in-wingman-posted-to-your-system) | What Wingman posts to your system when something happens |
+| [Admin](#workspaces-and-the-admin-api) | For whoever hosts Wingman, with its own key: making, changing and suspending workspaces (`/api/admin`) |
 
 The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing, wrong or revoked key, `409` when a message id is already used for another lead, and `422` for an invalid body. The document groups the routes by these areas and has an example of every request and response.
 
@@ -340,6 +341,41 @@ On the Settings page, under *API keys*, give the key the name of the system that
 **Usage.** Every call made with a key is recorded against it: the method, the route's pattern (such as `/api/messages/{ref}/status`, never the raw path, so no phone number or id is kept), the status and how long it took, never anything from the body. The Settings page shows calls and errors per key per day for the last 30 days, and `GET /api/usage?from=2026-12-01&to=2026-12-23&key=3` gives the same (UTC days, both included; the last 30 days by default). Usage is kept for 90 days.
 
 **Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself.
+
+### Workspaces and the admin API
+
+A workspace is one business in a Wingman that hosts several: its own leads, settings and API keys. A new or upgraded Wingman has one, `default`, and needs nothing from this section.
+
+**A key opens one workspace.** Nothing in a call says which workspace it is for: the key does. Lists and counts hold only that workspace's rows, and another workspace's id answers `404`, exactly like an id that doesn't exist. Keys made on the Settings page, and `WINGMAN_API_KEY`, open the default workspace.
+
+**What works in another workspace so far.** Knowledge, channels and the Claude client are still the default workspace's alone. Until each workspace has its own, a call that needs one answers another workspace's key `409` with the code `not_ready` and what is missing in `missing` (`knowledge`, `channels`, `claude`). That is most of the API, including passing in messages; the usage, the settings history, the events, the draft list, a lead's messages and "handled outside" already work.
+
+**The admin API** is for whoever hosts Wingman. Set `WINGMAN_ADMIN_KEY` (`openssl rand -hex 32`) and send it as `Authorization: Bearer <key>`; unset, every route below answers `404`. It opens nothing but these routes, and a workspace's key gets `401` on them:
+
+```bash
+curl -X POST http://localhost:8000/api/admin/workspaces \
+  -H "Authorization: Bearer $WINGMAN_ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"slug": "acme-events", "name": "Acme Events", "settings": {"wingman_effort": "low"}}'
+```
+
+| Route | What it does |
+|---|---|
+| `POST /api/admin/workspaces` | Makes a workspace and its first key, named `operator`. The key's `secret` is in this answer only. `409 slug_taken` if the slug is used |
+| `GET /api/admin/workspaces`, `GET .../{slug}` | Every workspace; one with its status, stored settings (a secret only as a hint), keys and last activity |
+| `PUT .../{slug}/settings` | Changes the [workspace's settings](#configuration) given, by their `.env` names in lower case; `null` clears one. `422` with `problems` if they don't pass, and then nothing changes |
+| `POST .../{slug}/keys`, `DELETE .../{slug}/keys/{id}` | Makes another key (its secret shown once); revokes one at once |
+| `POST .../{slug}/suspend`, `POST .../{slug}/resume` | A suspended workspace's keys get `403` with the code `workspace_suspended`; its data is kept |
+
+There is no deleting a workspace. Each change is kept in that workspace's settings history (`GET /api/settings/history`) and logged, and never sent to another workspace's events address.
+
+The same from the command line, on the server:
+
+```bash
+uv run wingman workspaces create acme-events "Acme Events" --settings settings.json
+uv run wingman workspaces list
+uv run wingman workspaces suspend acme-events
+uv run wingman workspaces resume acme-events
+```
 
 ### Your system: where replies and events go
 
@@ -606,6 +642,7 @@ They are of two kinds. **The host's settings** are for the whole Wingman process
 | `NTFY_URL` | | An [ntfy](https://ntfy.sh) server (`https://ntfy.sh`, or your own) for push notifications; also needs a topic (`NTFY_TOPIC`, below). |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
 | `WINGMAN_API_KEY` | | An API key for your own system (at least 32 characters), kept as the key "from .env". Prefer keys made on the Settings page; see [Use Wingman from your own system](#use-wingman-from-your-own-system). |
+| `WINGMAN_ADMIN_KEY` | | The host's key to the [admin API](#workspaces-and-the-admin-api) (at least 32 characters, and not the same as `WINGMAN_API_KEY`). Unset, there is no admin API. |
 | `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
 | `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
 | `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
@@ -642,7 +679,7 @@ They are of two kinds. **The host's settings** are for the whole Wingman process
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | | The WhatsApp Business Account that holds the number and its templates. With `WHATSAPP_ACCESS_TOKEN` alone (no number connected), it lets Wingman read your templates. |
 
-A workspace's settings can also be stored in the database, one set per workspace; nothing in the dashboard or API sets them yet. For the default workspace a stored value wins over `.env`, and `.env` applies wherever nothing is stored, so an existing deployment changes nothing. Any other workspace has only what is stored for it: it never gets a value, a token or a folder from `.env`. They are checked by the same rules as `.env` (both or neither for the relay and the events, secrets of at least 32 characters) as a whole, and a change that doesn't pass writes nothing. Each change is kept in the settings history and sent as `settings.changed`. It applies without a restart, except where the knowledge comes from (the `KNOWLEDGE_*` settings and `OFFERINGS_API_TOKEN`), which is read at the next start.
+A workspace's settings can also be stored in the database, one set per workspace, through the [admin API](#workspaces-and-the-admin-api). For the default workspace a stored value wins over `.env`, and `.env` applies wherever nothing is stored, so an existing deployment changes nothing. Any other workspace has only what is stored for it: it never gets a value, a token or a folder from `.env`. They are checked by the same rules as `.env` (both or neither for the relay and the events, secrets of at least 32 characters) as a whole, and a change that doesn't pass writes nothing. Each change is kept in the settings history and sent as `settings.changed`. It applies without a restart, except where the knowledge comes from (the `KNOWLEDGE_*` settings and `OFFERINGS_API_TOKEN`), which is read at the next start.
 
 Stored secrets (tokens, secrets, the Claude key and the ntfy topic) are encrypted with `WINGMAN_SECRETS_KEY` and never shown again, only a hint such as their last four characters. Without the key none can be stored, and once one is, Wingman refuses to start without the key it was stored with. Keep a copy of it apart from the database: a lost key can't be recovered, and changing it isn't supported yet (the secrets would have to be set again). `wingman check`, and `wingman templates refresh` with a folder argument, read only `.env`.
 

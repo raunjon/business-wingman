@@ -126,7 +126,7 @@ def test_the_opening_line_records_spend_against_the_key(world):
         "Hi Asha!", "claude-haiku-5-5", input_tokens=1000, output_tokens=200
     )
     with world.factory() as session:
-        [key] = [k for k in api_keys.all_keys(session) if k.revoked_at is None]
+        [key] = [k for k in api_keys.all_keys(session, 1) if k.revoked_at is None]
 
     r = world.client.post(f"/api/leads/{lead_id}/brief/opening", headers=AUTH)
 

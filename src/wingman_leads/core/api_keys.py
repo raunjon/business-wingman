@@ -9,6 +9,9 @@ Every `/api/` call made with a key is one `api_calls` row: the route's pattern (
 path, which can carry a phone number), the method, the status, how long it took and when. Rows
 are written with the engine directly, not an ORM session, so a call doesn't wake every open
 page's live stream. The worker deletes rows older than `RETENTION_DAYS`.
+
+A key belongs to one workspace (BW-121) and opens nothing else: `find` says which, and that is the
+only thing that picks the workspace of an API call. The key "from .env" is the default workspace's.
 """
 
 import hashlib
@@ -19,7 +22,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import Engine, case, delete, func, insert, or_, select, update
 from sqlalchemy.orm import Session
 
-from wingman_leads.db.models import ApiCall, ApiKey, ClaudeCall
+from wingman_leads.db.models import ApiCall, ApiKey, ClaudeCall, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 
 # Every secret made here starts with this, so a leaked one is easy to recognise.
@@ -35,10 +38,13 @@ NO_ROUTE = "(no route)"
 
 @dataclass(frozen=True)
 class Caller:
-    """The key a request was made with, for recording what it does."""
+    """The key a request was made with: whose rows it may see, and for recording what it does."""
 
     id: int
     name: str
+    workspace_id: int
+    # Its workspace is suspended: the key is right, but opens nothing until that is resumed.
+    suspended: bool = False
 
 
 @dataclass
@@ -71,8 +77,16 @@ def _hint(secret: str) -> str:
     return f"{secret[: len(SECRET_PREFIX) + 4]}…"
 
 
-def create(session: Session, name: str, now: datetime) -> tuple[ApiKey, str]:
-    """A new key named `name`, and its secret: the only time the secret is known."""
+def create(session: Session, workspace_id: int, name: str, now: datetime) -> tuple[ApiKey, str]:
+    """A new key of `workspace_id` named `name`, and its secret: the only time the secret is
+    known. Commits."""
+    key, secret = add(session, workspace_id, name, now)
+    session.commit()
+    return key, secret
+
+
+def add(session: Session, workspace_id: int, name: str, now: datetime) -> tuple[ApiKey, str]:
+    """`create`, left for the caller to commit with what else it writes."""
     name = " ".join(name.split())
     if not name:
         raise ValueError("Give the key a name, such as the system that will use it.")
@@ -80,7 +94,7 @@ def create(session: Session, name: str, now: datetime) -> tuple[ApiKey, str]:
         raise ValueError(f"A key's name can be at most {NAME_MAX} characters.")
     secret = SECRET_PREFIX + secrets.token_urlsafe(32)
     key = ApiKey(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=workspace_id,
         name=name,
         source="dashboard",
         secret_hash=hash_secret(secret),
@@ -88,14 +102,14 @@ def create(session: Session, name: str, now: datetime) -> tuple[ApiKey, str]:
         created_at=now,
     )
     session.add(key)
-    session.commit()
+    session.flush()
     return key, secret
 
 
-def revoke(session: Session, key_id: int, now: datetime) -> ApiKey | None:
-    """Revoke the key at once; None if there is no such key. Revoking twice keeps the first
-    time."""
-    key = get_in_workspace(session, ApiKey, key_id, DEFAULT_WORKSPACE_ID)
+def revoke(session: Session, workspace_id: int, key_id: int, now: datetime) -> ApiKey | None:
+    """Revoke the key at once; None if the workspace has no such key. Revoking twice keeps the
+    first time."""
+    key = get_in_workspace(session, ApiKey, key_id, workspace_id)
     if key is None:
         return None
     if key.revoked_at is None:
@@ -104,11 +118,11 @@ def revoke(session: Session, key_id: int, now: datetime) -> ApiKey | None:
     return key
 
 
-def all_keys(session: Session) -> list[ApiKey]:
-    """Every key, live ones first, then newest first."""
+def all_keys(session: Session, workspace_id: int) -> list[ApiKey]:
+    """Every key of the workspace, live ones first, then newest first."""
     return list(
         session.scalars(
-            for_workspace(select(ApiKey), ApiKey, DEFAULT_WORKSPACE_ID).order_by(
+            for_workspace(select(ApiKey), ApiKey, workspace_id).order_by(
                 ApiKey.revoked_at.is_not(None), ApiKey.id.desc()
             )
         )
@@ -116,20 +130,25 @@ def all_keys(session: Session) -> list[ApiKey]:
 
 
 def find(session: Session, secret: str) -> Caller | None:
-    """The live key with this secret, or None."""
+    """The live key with this secret, in whichever workspace has it, or None. The one query here
+    about no single workspace: it is what says which one the caller is in."""
     if not secret:
         return None
+    keys, workspaces = ApiKey.__table__, Workspace.__table__
     row = session.execute(
-        for_workspace(select(ApiKey.id, ApiKey.name), ApiKey, DEFAULT_WORKSPACE_ID).where(
-            ApiKey.secret_hash == hash_secret(secret), ApiKey.revoked_at.is_(None)
-        )
+        select(keys.c.id, keys.c.name, keys.c.workspace_id, workspaces.c.status)
+        .select_from(keys.outerjoin(workspaces, workspaces.c.id == keys.c.workspace_id))
+        .where(keys.c.secret_hash == hash_secret(secret), keys.c.revoked_at.is_(None))
     ).first()
-    return Caller(row.id, row.name) if row else None
+    if row is None:
+        return None
+    return Caller(row.id, row.name, row.workspace_id, suspended=row.status == "suspended")
 
 
 def sync_env_key(session: Session, secret: str | None, now: datetime) -> None:
-    """Keep `WINGMAN_API_KEY` as the key "from .env". A key from an earlier `.env` value (or
-    from `.env` when it no longer sets one) is revoked; one the owner revoked stays revoked."""
+    """Keep `WINGMAN_API_KEY` as the default workspace's key "from .env". A key from an earlier
+    `.env` value (or from `.env` when it no longer sets one) is revoked; one the owner revoked
+    stays revoked."""
     wanted = hash_secret(secret) if secret else None
     for key in session.scalars(
         for_workspace(select(ApiKey), ApiKey, DEFAULT_WORKSPACE_ID).where(ApiKey.source == "env")
@@ -166,13 +185,15 @@ def record_call(
     status: int,
     duration_ms: int,
     at: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> None:
-    """One usage row, and the key's last use moved to `at` unless a later call already set it
-    (one conditional update, so two calls at once never lose the later time)."""
+    """One usage row in the key's workspace, and the key's last use moved to `at` unless a later
+    call already set it (one conditional update, so two calls at once never lose the later
+    time)."""
     with engine.begin() as connection:
         connection.execute(
             insert(ApiCall).values(
-                workspace_id=DEFAULT_WORKSPACE_ID,
+                workspace_id=workspace_id,
                 api_key_id=key_id,
                 method=method,
                 route=(route or NO_ROUTE)[:200],
@@ -183,7 +204,7 @@ def record_call(
             )
         )
         connection.execute(
-            for_workspace(update(ApiKey), ApiKey, DEFAULT_WORKSPACE_ID)
+            for_workspace(update(ApiKey), ApiKey, workspace_id)
             .where(ApiKey.id == key_id)
             .where(or_(ApiKey.last_used_at.is_(None), ApiKey.last_used_at < at))
             .values(last_used_at=at)
@@ -191,25 +212,28 @@ def record_call(
 
 
 def prune(session: Session, now: datetime) -> int:
-    """Delete usage rows older than `RETENTION_DAYS`; how many went."""
-    gone = session.execute(
-        for_workspace(delete(ApiCall), ApiCall, DEFAULT_WORKSPACE_ID).where(
-            ApiCall.at < now - timedelta(days=RETENTION_DAYS)
-        )
-    ).rowcount
+    """Delete every workspace's usage rows older than `RETENTION_DAYS`; how many went."""
+    gone = 0
+    for workspace_id in {DEFAULT_WORKSPACE_ID, *session.scalars(select(Workspace.id))}:
+        gone += session.execute(
+            for_workspace(delete(ApiCall), ApiCall, workspace_id).where(
+                ApiCall.at < now - timedelta(days=RETENTION_DAYS)
+            )
+        ).rowcount
     session.commit()
-    return gone or 0
+    return gone
 
 
-def usage(session: Session, start: date, end: date, key_id: int | None = None) -> list[UsageDay]:
-    """Per key per day from `start` to `end`, both included: API calls and errors (status 400
-    and above), and Claude calls, cost and tokens. Spend no key caused is under Wingman itself,
-    left out when `key_id` picks one key. Newest day first, then by key (Wingman itself last)."""
+def usage(
+    session: Session, workspace_id: int, start: date, end: date, key_id: int | None = None
+) -> list[UsageDay]:
+    """The workspace's usage, per key per day from `start` to `end`, both included: API calls and
+    errors (status 400 and above), and Claude calls, cost and tokens. Spend no key caused is under
+    Wingman itself, left out when `key_id` picks one key. Newest day first, then by key (Wingman
+    itself last)."""
     days: dict[tuple[date, int | None], UsageDay] = {}
     names = dict(
-        session.execute(
-            for_workspace(select(ApiKey.id, ApiKey.name), ApiKey, DEFAULT_WORKSPACE_ID)
-        ).all()
+        session.execute(for_workspace(select(ApiKey.id, ApiKey.name), ApiKey, workspace_id)).all()
     )
 
     def row(day: date, kid: int | None) -> UsageDay:
@@ -222,7 +246,7 @@ def usage(session: Session, start: date, end: date, key_id: int | None = None) -
         for_workspace(
             select(ApiCall.day, ApiCall.api_key_id, func.count(), errors),
             ApiCall,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         )
         .where(ApiCall.day >= start, ApiCall.day <= end)
         .group_by(ApiCall.day, ApiCall.api_key_id)
@@ -240,7 +264,7 @@ def usage(session: Session, start: date, end: date, key_id: int | None = None) -
                 func.sum(ClaudeCall.output_tokens),
             ),
             ClaudeCall,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         )
         .where(ClaudeCall.day >= start, ClaudeCall.day <= end)
         .group_by(ClaudeCall.day, ClaudeCall.api_key_id)

@@ -210,6 +210,13 @@ def test_openapi_document(world):
         "/api/metrics/overview",
         "/api/events",
         "/api/events/{event_id}/retry",
+        "/api/admin/workspaces",
+        "/api/admin/workspaces/{slug}",
+        "/api/admin/workspaces/{slug}/settings",
+        "/api/admin/workspaces/{slug}/keys",
+        "/api/admin/workspaces/{slug}/keys/{key_id}",
+        "/api/admin/workspaces/{slug}/suspend",
+        "/api/admin/workspaces/{slug}/resume",
     }
     assert doc["components"]["securitySchemes"]["apiKey"]["scheme"] == "bearer"
     # Only the API: the dashboard's routes are not part of it.
@@ -388,7 +395,7 @@ def test_a_conflict_stored_concurrently_is_still_refused(world):
             )
 
         with pytest.raises(ApiError) as caught:
-            _store(session, "out", PHONE, "wamid.race", racing_store)
+            _store(session, 1, "out", PHONE, "wamid.race", racing_store)
 
     assert caught.value.status == 409
     assert count(world, Message) == 0
@@ -417,7 +424,7 @@ def test_an_id_taken_concurrently_by_another_lead_is_a_conflict_not_a_failure(wo
         raise IntegrityError("INSERT INTO messages", {}, Exception("unique"))
 
     with world.factory() as session, pytest.raises(ApiError) as caught:
-        _store(session, "in", PHONE, "wamid.race", refused_store)
+        _store(session, 1, "in", PHONE, "wamid.race", refused_store)
 
     assert caught.value.status == 409
     assert caught.value.code == "message_id_conflict"

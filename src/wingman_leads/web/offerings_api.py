@@ -17,9 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.knowledge.models import Offering
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, needs
 
-router = APIRouter(prefix=f"{PREFIX}/offerings")
+router = APIRouter(prefix=f"{PREFIX}/offerings", dependencies=[needs("knowledge")])
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
 # Far above any real list; keeps a request's body bounded.

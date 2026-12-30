@@ -139,7 +139,7 @@ def reply_myself(
     try:
         lead = _locked_lead(session, lead_id)
         if draft_id is not None:
-            draft = _pending_draft(session, lead.id, draft_id)
+            draft = _pending_draft(session, lead, draft_id)
             if not core.window_open(lead, now):
                 _expire(session, draft, lead, now)
         core.send_text(session, lead_id=lead.id, text=text, sender="owner", now=now)
@@ -158,15 +158,16 @@ def handled_outside(
     now: datetime,
     decided_by: str = "desk",
     draft_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> None:
-    """The owner dealt with the lead another way (a call, in person). Nothing is sent; any
-    pending draft becomes `handled_outside` and a draft scheduled but not yet written is
-    cancelled. With `draft_id`, raises `DraftNotPending` unless that draft of this lead is
-    still pending."""
+    """The owner dealt with the lead (of `workspace_id`) another way (a call, in person). Nothing
+    is sent; any pending draft becomes `handled_outside` and a draft scheduled but not yet written
+    is cancelled. With `draft_id`, raises `DraftNotPending` unless that draft of this lead is still
+    pending."""
     try:
-        lead = _locked_lead(session, lead_id)
+        lead = _locked_lead(session, lead_id, workspace_id)
         if draft_id is not None:
-            _pending_draft(session, lead.id, draft_id)
+            _pending_draft(session, lead, draft_id)
         _close_lead(session, lead, "handled_outside", now, decided_by)
         # Kept even with no draft to close: a late "not delivered" mustn't reopen the lead.
         lead.handled_at = now
@@ -176,16 +177,16 @@ def handled_outside(
         raise
 
 
-def _pending_draft(session: Session, lead_id: int, draft_id: int) -> Draft:
+def _pending_draft(session: Session, lead: Lead, draft_id: int) -> Draft:
     """The lead's draft `draft_id`, read under the lead's lock; `DraftNotPending` unless it is
     still waiting."""
     draft = session.scalars(
-        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
-        .where(Draft.id == draft_id, Draft.lead_id == lead_id)
+        for_workspace(select(Draft), Draft, lead.workspace_id)
+        .where(Draft.id == draft_id, Draft.lead_id == lead.id)
         .execution_options(populate_existing=True)
     ).one_or_none()
     if draft is None:
-        raise LookupError(f"no draft with id {draft_id} for lead {lead_id}")
+        raise LookupError(f"no draft with id {draft_id} for lead {lead.id}")
     if draft.status != "pending":
         raise DraftNotPending(draft.id, draft.status)
     return draft
@@ -202,7 +203,7 @@ def _expire(session: Session, draft: Draft, lead: Lead, now: datetime) -> None:
 def _close_lead(session: Session, lead: Lead, status: str, now: datetime, decided_by: str) -> None:
     """Close the lead's pending drafts with `status` and mark every message so far answered."""
     pending = session.scalars(
-        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(Draft), Draft, lead.workspace_id).where(
             Draft.lead_id == lead.id, Draft.status == "pending"
         )
     )
@@ -213,7 +214,7 @@ def _close_lead(session: Session, lead: Lead, status: str, now: datetime, decide
     # Cancels a scheduled draft; a worker drafting right now sees the watermark and discards.
     lead.draft_due_at = None
     latest_inbound = session.scalar(
-        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(Message.id)), Message, lead.workspace_id).where(
             Message.lead_id == lead.id, Message.direction == "in"
         )
     )
@@ -228,7 +229,7 @@ def _resolve(lead: Lead, message_id: int | None) -> None:
         lead.resolved_up_to_message_id = message_id
 
 
-def _locked_lead(session: Session, lead_id: int) -> Lead:
+def _locked_lead(session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID) -> Lead:
     """Lock the lead for the rest of the transaction and read it afresh.
 
     SQLite ignores `FOR UPDATE`, so a no-op write takes the lock first: SQLite's write lock
@@ -236,13 +237,13 @@ def _locked_lead(session: Session, lead_id: int) -> Lead:
     Postgres. Without it, two Sends could both see the draft pending and both reach the channel.
     """
     session.execute(
-        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(update(Lead), Lead, workspace_id)
         .where(Lead.id == lead_id)
         .values(id=Lead.id)
         .execution_options(synchronize_session=False)
     )
     lead = session.scalar(
-        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Lead), Lead, workspace_id)
         .where(Lead.id == lead_id)
         .with_for_update()
         .execution_options(populate_existing=True)

@@ -10,6 +10,9 @@ that leaves the setting as it was is neither kept nor sent.
 A workspace's own settings (BW-120) are changed through `core/workspace_settings.py`, which keeps
 the change with `record`, as setting `workspace`.
 
+What the host does to a workspace (BW-121, core/workspaces.py) is kept the same way, as settings
+`workspace_status` and `api_key`, and sent to nobody.
+
 A switch to automatic before the category or stage is ready is marked `forced`: the page allows
 it, as it always has; the API refuses it unless asked to force it.
 """
@@ -117,10 +120,10 @@ def reply_wait(
     _apply(session, lambda: save_wait(session, text, now=now))
 
 
-def history(session: Session, limit: int = 100) -> list[SettingsChange]:
-    """The latest changes, newest first."""
+def history(session: Session, workspace_id: int, limit: int = 100) -> list[SettingsChange]:
+    """The workspace's latest changes, newest first."""
     query = (
-        for_workspace(select(SettingsChange), SettingsChange, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(SettingsChange), SettingsChange, workspace_id)
         .order_by(SettingsChange.id.desc())
         .limit(limit)
     )

@@ -22,10 +22,10 @@ from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.core import actions, lead_facts, lead_offerings, opening, template_sends
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.db.models import Lead, LeadBrief, TemplateSend
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
+from wingman_leads.db.scope import for_workspace
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web import brief_page
-from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody, needs, workspace_of
 from wingman_leads.web.approvals import DecidedBy
 from wingman_leads.web.leads_api import _BY, _CHANNEL, _LOOKUP, Interest, LeadStageOut, _lookup
 
@@ -107,6 +107,7 @@ class NotesBody(BaseModel):
 
 @router.get(
     "/leads/{ref}/brief",
+    dependencies=[needs("knowledge")],
     response_model=Brief,
     responses={**_AUTH, **_LOOKUP},
     summary="The call brief, as the Desk shows it",
@@ -119,12 +120,13 @@ def get_brief(
 ) -> Brief:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
         return _brief(session, lead, deps.holder.current, deps.clock())
 
 
 @router.put(
     "/leads/{ref}/brief/notes",
+    dependencies=[needs("knowledge")],
     response_model=Brief,
     responses={**_AUTH, **_LOOKUP},
     summary="Save the brief's notes",
@@ -138,7 +140,7 @@ def save_notes(
 ) -> Brief:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
         row = opening.brief_row(session, lead.id)
         row.notes = body.notes.strip()
         row.notes_updated_at = deps.clock()
@@ -148,6 +150,7 @@ def save_notes(
 
 @router.post(
     "/leads/{ref}/brief/opening",
+    dependencies=[needs("knowledge", "claude")],
     response_model=Brief,
     responses={**_AUTH, **_LOOKUP},
     summary="Ask for the suggested opening line",
@@ -160,7 +163,7 @@ def suggest_opening(
     deps = request.app.state.deps
     k = deps.holder.current
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
         link = lead_offerings.current(session, lead.id, k)
         opening.suggest(
             session,
@@ -206,6 +209,7 @@ class LeadClosed(BaseModel):
 
 @router.post(
     "/leads/{ref}/reply",
+    dependencies=[needs("channels")],
     response_model=LeadClosed,
     responses={
         **_AUTH,
@@ -234,7 +238,7 @@ def reply_to_lead(
 ) -> LeadClosed:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
         try:
             actions.reply_myself(
                 session,
@@ -279,15 +283,21 @@ def lead_handled_outside(
 ) -> LeadClosed:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
-        actions.handled_outside(session, lead.id, now=deps.clock(), decided_by=body.decided_by)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
+        actions.handled_outside(
+            session,
+            lead.id,
+            now=deps.clock(),
+            decided_by=body.decided_by,
+            workspace_id=lead.workspace_id,
+        )
         return LeadClosed(lead_id=lead.id, action="handled-outside")
 
 
 def _brief(session: Session, lead: Lead, k: Knowledge, now: datetime) -> Brief:
     c = brief_page._context(session, lead, k, now)
     updated = session.scalar(
-        for_workspace(select(LeadBrief.notes_updated_at), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadBrief.notes_updated_at), LeadBrief, lead.workspace_id).where(
             LeadBrief.lead_id == lead.id
         )
     )
@@ -408,6 +418,7 @@ _PROPOSAL = {
 
 @router.get(
     "/leads/{ref}/templates/proposals",
+    dependencies=[needs("knowledge")],
     response_model=ProposalList,
     responses={**_AUTH, **_LOOKUP},
     summary="Template sends a stage proposes, waiting for a person",
@@ -418,9 +429,9 @@ def list_proposals(
     deps = request.app.state.deps
     k = deps.holder.current
     with deps.session_factory() as session:
-        lead = _lookup(session, ref, by, channel)
+        lead = _lookup(session, workspace_of(request), ref, by, channel)
         rows = session.scalars(
-            for_workspace(select(TemplateSend), TemplateSend, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(TemplateSend), TemplateSend, lead.workspace_id)
             .where(
                 TemplateSend.lead_id == lead.id,
                 TemplateSend.status == "pending",
@@ -434,6 +445,7 @@ def list_proposals(
 
 @router.post(
     "/leads/{ref}/templates/proposals/{proposal_id}/send",
+    dependencies=[needs("knowledge", "channels")],
     response_model=ProposalResult,
     responses={
         **_AUTH,
@@ -469,6 +481,7 @@ def send_proposal(
 
 @router.post(
     "/leads/{ref}/templates/proposals/{proposal_id}/dismiss",
+    dependencies=[needs("knowledge")],
     response_model=ProposalResult,
     responses={**_AUTH, **_LOOKUP, **_PROPOSAL},
     summary="Dismiss a proposed template",
@@ -496,7 +509,7 @@ def _act(
 ) -> ProposalResult:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead_id = _lookup(session, ref, by, channel).id
+        lead_id = _lookup(session, workspace_of(request), ref, by, channel).id
         session.rollback()  # the lookup's read ends before the lead is locked
         try:
             acted = template_sends.act_on_proposal(

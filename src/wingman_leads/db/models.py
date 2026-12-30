@@ -313,7 +313,8 @@ class SettingsChange(InWorkspace, Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
-    # category_mode, stage_mode, drafting, reply_wait or workspace
+    # category_mode, stage_mode, drafting, reply_wait or workspace; workspace_status or
+    # api_key for what the host did (BW-121)
     setting: Mapped[str] = mapped_column(String(20))
     # The category's or stage's id; None for the others.
     target: Mapped[str | None] = mapped_column(String(64))
