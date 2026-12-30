@@ -112,11 +112,14 @@ def refresh_templates(
         names = sorted({str(error["loc"][0]).upper() for error in exc.errors() if error["loc"]})
         typer.echo(f"Settings are invalid: {', '.join(names)}. Fix them in .env.")
         raise typer.Exit(code=1) from None
-    repo_mode = folder is None and settings.knowledge_repo is not None
-    folder = folder if folder is not None else settings.knowledge_dir
+    # A folder given is a local copy, with .env's account; else the workspace's own settings
+    # (BW-120) say which folder or repo, and which account.
+    ours = (_stored_over_env() if folder is None else None) or settings
+    repo_mode = folder is None and ours.knowledge_repo is not None
+    folder = folder if folder is not None else ours.knowledge_dir
     if not repo_mode and not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
-    if not settings.templates_configured:
+    if not ours.templates_configured:
         typer.echo(NO_TEMPLATE_CREDENTIALS)
         raise typer.Exit(code=1)
 
@@ -125,7 +128,7 @@ def refresh_templates(
         # to the one still open) like the dashboard's; pass a folder to write a local copy.
         _refresh_through_repo()
         return
-    source = _templates_source(settings, settings.whatsapp_graph_version)
+    source = _templates_source(ours, settings.whatsapp_graph_version)
     try:
         report = refresh_folder(folder, source)
     except TemplatesFetchError as exc:
@@ -315,6 +318,19 @@ def _workspace_settings(settings: Settings) -> WorkspaceSettings:
     finally:
         engine.dispose()
     raise typer.Exit(code=1)
+
+
+def _stored_over_env() -> ResolvedSettings | None:
+    """The default workspace's settings, stored ones included. None when the app's own required
+    settings aren't set: `templates refresh` also runs with only the account's, from .env."""
+    try:
+        settings = get_settings()
+    except ValidationError as exc:
+        if any(error["type"] == "missing" for error in exc.errors()):
+            return None
+        settings = _settings()  # says what is wrong and exits
+    upgrade_to_head(settings.database_url)
+    return _workspace_settings(settings).current()
 
 
 def _templates_source(account: TemplatesFields, graph_version: str) -> MetaTemplates:
