@@ -7,6 +7,7 @@ in the same commit as the row, so it is never lost or sent for a change that did
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -31,14 +32,18 @@ def canonical(offerings: list) -> bytes:
     return json.dumps(offerings, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
-def _row(session: Session) -> SentOfferings | None:
-    """The workspace's only row, if it has one."""
-    return session.scalar(for_workspace(select(SentOfferings), SentOfferings, DEFAULT_WORKSPACE_ID))
-
-
 class SentOfferingsStore:
-    def __init__(self, session_factory: sessionmaker[Session]):
+    """One workspace's sent offerings (BW-122); `events_on`: as `versions.VersionLog`'s."""
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        workspace_id: int = DEFAULT_WORKSPACE_ID,
+        events_on: Callable[[Session], bool] | None = None,
+    ):
         self._sessions = session_factory
+        self._workspace_id = workspace_id
+        self._events_on = events_on
 
     def load(self) -> Sent | None:
         """The kept list; None when there is none, or the database isn't migrated yet (nothing
@@ -46,18 +51,18 @@ class SentOfferingsStore:
         with self._sessions() as session:
             if not inspect(session.connection()).has_table(SentOfferings.__tablename__):
                 return None
-            row = _row(session)
+            row = self._row(session)
             return Sent(row.body.encode("utf-8"), row.sent_at) if row is not None else None
 
     def save(self, body: bytes, at: datetime, went_live: str | None) -> None:
         """Keep `body` as the sent offerings; with `went_live`, the new version it made live is
         announced in the same commit."""
         with self._sessions() as session:
-            row = _row(session)
+            row = self._row(session)
             if row is None:
                 session.add(
                     SentOfferings(
-                        workspace_id=DEFAULT_WORKSPACE_ID,
+                        workspace_id=self._workspace_id,
                         body=body.decode("utf-8"),
                         sent_at=at,
                     )
@@ -71,16 +76,24 @@ class SentOfferingsStore:
         """Forget the sent offerings; with `went_live`, announce the version the folder's made
         live, in the same commit."""
         with self._sessions() as session:
-            row = _row(session)
+            row = self._row(session)
             if row is not None:
                 session.delete(row)
             self._announce(session, went_live, at)
             session.commit()
 
-    @staticmethod
-    def _announce(session: Session, version: str | None, at: datetime) -> None:
+    def _row(self, session: Session) -> SentOfferings | None:
+        """The workspace's only row, if it has one."""
+        return session.scalar(
+            for_workspace(select(SentOfferings), SentOfferings, self._workspace_id)
+        )
+
+    def _announce(self, session: Session, version: str | None, at: datetime) -> None:
         if version is None:
             return
         from wingman_leads.core import events  # core imports knowledge
 
-        events.emit_knowledge_changed(session, version, [], HOW, at)
+        on = self._events_on(session) if self._events_on is not None else None
+        events.emit_knowledge_changed(
+            session, version, [], HOW, at, workspace_id=self._workspace_id, on=on
+        )

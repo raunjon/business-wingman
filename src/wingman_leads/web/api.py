@@ -31,8 +31,10 @@ never opens the dashboard, and a dashboard login never opens the API.
 
 A key belongs to one workspace, a business with its own leads, and opens only that: the key alone
 says which, and a row of another workspace is a 404 like an id that doesn't exist. A suspended
-workspace's keys get `403 workspace_suspended`. Only the default workspace has knowledge, channels
-and Claude so far: a route that needs one of them answers another workspace's key
+workspace's keys get `403 workspace_suspended`. Each workspace has its own knowledge: while it
+doesn't load or doesn't pass its checks, the routes that need it answer `409 knowledge_not_ready`,
+with what is wrong in `problems`, and only that workspace's do. Only the default workspace has
+channels and Claude so far: a route that needs one of them answers another workspace's key
 `409 not_ready`, with what is missing in `missing`. The host makes, changes and suspends workspaces
 under `/api/admin` (web/admin_api.py), with its own key (`WINGMAN_ADMIN_KEY`), which opens nothing
 else.
@@ -85,12 +87,17 @@ from wingman_leads.core.delivery import alert, handle_failure, record_status
 from wingman_leads.core.messaging import InboundResult
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Message, TemplateSend
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
+from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.models import SYSTEM_EVENTS
+from wingman_leads.knowledge.workspaces import KnowledgeNotReady
+from wingman_leads.settings import ResolvedSettings
 
 log = logging.getLogger(__name__)
 
 PREFIX = "/api"
 ADMIN_PREFIX = f"{PREFIX}/admin"
+# Tries again at once to load knowledge that isn't ready.
+RELOAD_ROUTE = f"{PREFIX}/knowledge/reload"
 CHANNEL = "relay"
 # WhatsApp's own limit for a text message.
 MAX_TEXT = 4096
@@ -119,8 +126,11 @@ class ApiError(Exception):
 class ErrorDetail(BaseModel):
     code: str = Field(description="A stable code, e.g. `unauthorized` or `invalid_request`.")
     message: str = Field(description="What went wrong, in a plain sentence.")
-    problems: list[dict[str, str]] | None = Field(
-        None, description="For `invalid_request`: each field and what is wrong with it."
+    problems: list[dict[str, str] | str] | None = Field(
+        None,
+        description="For `invalid_request`: each field and what is wrong with it. For "
+        "`knowledge_not_ready`, `invalid_knowledge` and `draft_failing`: what is wrong with the "
+        "knowledge, a line each.",
     )
     draft: dict[str, Any] | None = Field(
         None,
@@ -130,8 +140,7 @@ class ErrorDetail(BaseModel):
     reason: str | None = Field(None, description="For `send_failed`: why the channel refused.")
     missing: list[str] | None = Field(
         None,
-        description="For `not_ready`: what this workspace doesn't have yet (`knowledge`, "
-        "`channels`, `claude`).",
+        description="For `not_ready`: what this workspace doesn't have yet (`channels`, `claude`).",
     )
 
 
@@ -145,23 +154,59 @@ def workspace_of(request: Request) -> int:
 
 
 def needs(*parts: Literal["knowledge", "channels", "claude"]) -> Any:
-    """For a route that uses the process's one knowledge, channels or Claude client: those are the
-    default workspace's until BW-122, BW-123 and BW-125 give each workspace its own, so another
-    workspace's key is answered `409 not_ready`, before anything is looked up. The functions of
-    `core` that only such routes call still work on the default workspace; whoever opens a route to
-    the others passes them `workspace_of(request)` too."""
+    """For a route that uses the workspace's knowledge, or the process's channels or Claude client.
+
+    Knowledge is each workspace's own (BW-122): when it doesn't load or pass its checks, the
+    route answers `409 knowledge_not_ready` with the problems; when it does, the route takes it
+    from `holder_of(request)`. The channels and the Claude client are the default workspace's
+    until BW-123 and BW-125 give each workspace its own, so another workspace's key is answered
+    `409 not_ready`, before anything is looked up. The functions of `core` that only such routes
+    call still work on the default workspace; whoever opens a route to the others passes them
+    `workspace_of(request)` too."""
+    hosted = [part for part in parts if part != "knowledge"]
 
     async def ready(request: Request) -> None:
-        if workspace_of(request) != DEFAULT_WORKSPACE_ID:
+        if workspace_of(request) == DEFAULT_WORKSPACE_ID:
+            return
+        if hosted:
             raise ApiError(
                 409,
                 "not_ready",
-                f"This call needs {' and '.join(parts)}, which this workspace doesn't have yet.",
-                extra={"missing": list(parts)},
+                f"This call needs {' and '.join(hosted)}, which this workspace doesn't have yet.",
+                extra=dict(missing=hosted),
             )
+        # Built from files, GitHub or an offerings API when it isn't yet: off the event loop.
+        await run_in_threadpool(holder_of, request)
 
     ready.needs = parts
     return Depends(ready)
+
+
+def holder_of(request: Request) -> KnowledgeHolder:
+    """The knowledge of the call's workspace, the same one for the whole call. `ApiError`
+    `409 knowledge_not_ready` when it can't be used."""
+    holder = getattr(request.state, "holder", None)
+    if holder is None:
+        route = getattr(request.scope.get("route"), "path", None)
+        try:
+            holder = request.app.state.deps.holders.get(
+                workspace_of(request), retry=route == RELOAD_ROUTE
+            )
+        except KnowledgeNotReady as exc:
+            raise ApiError(
+                409,
+                "knowledge_not_ready",
+                "This workspace's knowledge doesn't load or doesn't pass its checks (see "
+                "problems). Put it right, then POST /api/knowledge/reload.",
+                extra=dict(problems=exc.problems),
+            ) from None
+        request.state.holder = holder
+    return holder
+
+
+def resolved_of(request: Request) -> ResolvedSettings:
+    """The settings of the call's workspace, as they are now."""
+    return request.app.state.deps.resolved_for(workspace_of(request))
 
 
 class InboundMessage(BaseModel):
@@ -518,7 +563,7 @@ class EventStored(BaseModel):
 )
 def lead_event(body: LeadEventIn, request: Request) -> EventStored:
     deps = request.app.state.deps
-    path = deps.holder.current.path
+    path = holder_of(request).current.path
     known = {*SYSTEM_EVENTS, *(path.events if path else [])}
     if body.event not in known:
         raise ApiError(
@@ -535,7 +580,11 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
         )
         # Locked (SQLite too), as publishing a draft does: a waiting draft may be superseded
         # and drafted again (BW-93).
-        lead = template_sends.lock_lead(session, lead_id) if lead_id is not None else None
+        lead = (
+            template_sends.lock_lead(session, lead_id, workspace_of(request))
+            if lead_id is not None
+            else None
+        )
         if lead is None:
             raise ApiError(
                 404,
@@ -660,7 +709,7 @@ def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
                     body.outcome,
                     body.reason,
                     "api",
-                    deps.holder.current,
+                    holder_of(request).current,
                     deps.clock(),
                     external_id=body.external_outcome_id,
                 )
@@ -754,7 +803,7 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
     k = deps.holder.current
     now = deps.clock()
     with deps.session_factory() as session:
-        lead = template_sends.lock_lead(session, body.lead_id)
+        lead = template_sends.lock_lead(session, body.lead_id, workspace_of(request))
         if lead is None:
             raise ApiError(404, "lead_not_found", "Wingman has no lead with this lead_id.")
         stored = _stored_send(session, workspace_of(request), body.external_send_id)
@@ -890,7 +939,7 @@ class ConversionStored(BaseModel):
 )
 def mark_converted(body: ConversionIn, request: Request) -> ConversionStored:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     with deps.session_factory() as session:
         lead_id = body.lead_id
         if lead_id is None:
@@ -899,7 +948,11 @@ def mark_converted(body: ConversionIn, request: Request) -> ConversionStored:
                     Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
                 )
             )
-        lead = template_sends.lock_lead(session, lead_id) if lead_id is not None else None
+        lead = (
+            template_sends.lock_lead(session, lead_id, workspace_of(request))
+            if lead_id is not None
+            else None
+        )
         if lead is None:
             raise ApiError(404, "lead_not_found", "Wingman has no such lead.")
         row, duplicate = conversions.mark(session, lead, k, "api", deps.clock())
@@ -1336,11 +1389,19 @@ def _describe_workspaces(document: dict) -> None:
                     operation["security"] = [{"adminKey": []}]
                     continue
                 add(operation["responses"], "403", "`workspace_suspended`: the host suspended it.")
-                missing = [
+                parts = [
                     name
                     for dependency in route.dependencies
                     for name in getattr(dependency.dependency, "needs", ())
                 ]
+                if "knowledge" in parts:
+                    add(
+                        operation["responses"],
+                        "409",
+                        "`knowledge_not_ready` (with `problems`): the workspace's knowledge "
+                        "doesn't load or doesn't pass its checks.",
+                    )
+                missing = [name for name in parts if name != "knowledge"]
                 if missing:
                     add(
                         operation["responses"],
@@ -1436,7 +1497,8 @@ _EVENT_TYPES = {
         "offerings (`PUT /api/offerings`) or forgot them (`DELETE`). `data.version` (the "
         "knowledge version id drafts record), `data.files` (the files that changed; empty when "
         "only the offerings did) and `data.how` (`save`, `reload`, `restore`, `start`, "
-        "`refresh`, `sync` or `sent`). `lead` is null."
+        "`refresh`, `sync` or `sent`). Like every `knowledge.*` event, it is sent only to the "
+        "workspace whose knowledge it is. `lead` is null."
     ),
     "knowledge.synced": (
         "With `KNOWLEDGE_REPO` set, the knowledge was synced from a new commit on the repo's "

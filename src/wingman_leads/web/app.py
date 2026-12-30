@@ -41,9 +41,9 @@ from wingman_leads.core.opening import ClaudeOpener, FakeOpener, OpeningWriter
 from wingman_leads.core.worker import WorkerThread
 from wingman_leads.core.workspace_settings import WorkspaceSettings
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
-from wingman_leads.db.models import Draft
+from wingman_leads.db.models import Draft, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
-from wingman_leads.knowledge.drafts import DraftStore
+from wingman_leads.knowledge.drafts import DraftStore, leave_repo
 from wingman_leads.knowledge.github import Author, GitHubClient
 from wingman_leads.knowledge.holder import (
     KnowledgeHolder,
@@ -51,10 +51,12 @@ from wingman_leads.knowledge.holder import (
     RefreshThread,
     SyncThread,
 )
+from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
 from wingman_leads.knowledge.sent_offerings import SentOfferingsStore
 from wingman_leads.knowledge.templates_refresh import TemplateSource
 from wingman_leads.knowledge.versions import VersionLog
+from wingman_leads.knowledge.workspaces import Holders
 from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import KnowledgeFields, ResolvedSettings, Settings
@@ -81,6 +83,9 @@ log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).parent
 SESSION_COOKIE = "wingman_session"
+# The settings a workspace's knowledge holder is built from. The webhook's secret isn't one: it is
+# read on each delivery.
+KNOWLEDGE_SOURCE = frozenset(KnowledgeFields.model_fields) - {"knowledge_webhook_secret"}
 
 
 @dataclass
@@ -113,17 +118,37 @@ class AppDeps:
     integration: Integration | None = None
     # Each workspace's own settings (BW-120). None: made from `settings`.
     workspace_settings: WorkspaceSettings | None = None
+    # Every workspace's knowledge (BW-122): the default's is `holder`, another's is built from its
+    # own settings when first used. None: made here.
+    holders: Holders | None = None
 
     def __post_init__(self) -> None:
         if self.workspace_settings is None:
             self.workspace_settings = WorkspaceSettings(self.settings)
         if self.integration is None:
             self.integration = Integration(self.workspace_settings)
+        if self.holders is None:
+            self.holders = Holders(
+                lambda: self.holder, lambda id, old: make_workspace_holder(self, id, old)
+            )
+            self.workspace_settings.on_change(self._knowledge_changed)
+
+    def _knowledge_changed(self, workspace_id: int, names: frozenset[str]) -> None:
+        # The default workspace's holder is replaced by `_follow_settings`.
+        if workspace_id != DEFAULT_WORKSPACE_ID and names & KNOWLEDGE_SOURCE:
+            self.holders.drop(workspace_id)
 
     @property
     def resolved(self) -> ResolvedSettings:
-        """The default workspace's settings now; nothing picks another workspace yet."""
+        """The default workspace's settings now; see `resolved_for` for any workspace's."""
         return self.workspace_settings.current()
+
+    def resolved_for(self, workspace_id: int) -> ResolvedSettings:
+        """A workspace's settings now."""
+        if workspace_id == DEFAULT_WORKSPACE_ID:
+            return self.resolved
+        with self.session_factory() as session:
+            return self.workspace_settings.resolve(session, workspace_id)
 
 
 def build_deps(
@@ -145,7 +170,8 @@ def build_deps(
     client, drafter, opener = _make_claude(session_factory, workspace_settings)
     core = MessagingCore(
         make_channels(settings, ours, integration),
-        lambda: holder.current.settings.debounce_seconds,
+        # Through `deps`: the holder is replaced when the knowledge's settings change.
+        lambda: deps.holder.current.settings.debounce_seconds,
     )
     deps = AppDeps(
         settings=settings,
@@ -192,9 +218,7 @@ def _follow_settings(deps: AppDeps) -> None:
     """Rebuild what `build_deps` made from the default workspace's settings when they change
     (BW-120). What a request or pass already holds finishes with the old part.
 
-    The relay's and events' targets need nothing here: `Integration` reads them on each use. The
-    knowledge holder isn't rebuilt yet (BW-122 does that per workspace), so a new knowledge source
-    is used from the next start."""
+    The relay's and events' targets need nothing here: `Integration` reads them on each use."""
 
     def on(names: set[str], rebuild: Callable[[], None]) -> None:
         def changed(workspace_id: int, changes: frozenset[str]) -> None:
@@ -216,13 +240,12 @@ def _follow_settings(deps: AppDeps) -> None:
         deps.templates_source = make_templates_source(deps.settings, deps.resolved)
 
     def knowledge() -> None:
-        log.warning("the knowledge source's settings changed; restart Wingman to use them")
+        replace_default_holder(deps)
 
     on({"anthropic_api_key", "drafter"}, claude)
     on({"ntfy_topic"}, notifier)
     on({n for n in ResolvedSettings.model_fields if n.startswith("whatsapp_")}, whatsapp)
-    # The webhook's secret is read on each delivery.
-    on(set(KnowledgeFields.model_fields) - {"knowledge_webhook_secret"}, knowledge)
+    on(set(KNOWLEDGE_SOURCE), knowledge)
 
 
 def make_templates_source(settings: Settings, ours: ResolvedSettings) -> TemplateSource | None:
@@ -278,11 +301,123 @@ def make_holder(
     )
 
 
+def make_workspace_holder(
+    deps: AppDeps, workspace_id: int, old: KnowledgeHolder | None = None
+) -> KnowledgeHolder:
+    """Another workspace's knowledge, from its own settings and nothing of the host's (BW-122):
+    its folder is `<KNOWLEDGE_ROOT>/<slug>`, filled from its repo when it has one, and its last
+    fetched offerings are kept beside the default workspace's copy, in a file of its own. `old` is
+    the holder it replaces. Raises `KnowledgeError`."""
+    with deps.session_factory() as session:
+        slug = session.scalar(select(Workspace.slug).where(Workspace.id == workspace_id))
+        ours = deps.workspace_settings.resolve(session, workspace_id)
+    if slug is None:
+        raise KnowledgeError(["there is no such workspace"])
+    folder = workspace_folder(deps.settings, slug)
+    if ours.knowledge_repo_configured:
+        folder.mkdir(parents=True, exist_ok=True)
+    on = _events_on(deps, workspace_id)
+    if old is not None and _repo_name(old) != (ours.knowledge_repo or "").lower():
+        _leave_repo(deps, workspace_id, on)
+    copy = deps.settings.offerings_saved_copy
+    holder = KnowledgeHolder(
+        folder,
+        OfferingsApi(
+            token=api_token(ours.offerings_api_token),
+            saved_copy=copy.with_name(f"{copy.stem}.{slug}{copy.suffix}"),
+        ),
+        knowledge_repo(ours),
+        sent=SentOfferingsStore(deps.session_factory, workspace_id, on),
+    )
+    _keep_records(deps, holder, workspace_id, ours, old)
+    return holder
+
+
+def workspace_folder(settings: Settings, slug: str) -> Path:
+    """The knowledge folder of a workspace other than the default, whose own is KNOWLEDGE_DIR."""
+    return settings.knowledge_root / slug
+
+
+def replace_default_holder(deps: AppDeps) -> None:
+    """The default workspace's knowledge settings changed (BW-122): load the knowledge again from
+    them and use it from now on. When it doesn't load, the holder there was stays, as a failed
+    Reload leaves the live version."""
+    ours, old = deps.resolved, deps.holder
+    try:
+        if ours.knowledge_repo_configured:
+            ours.knowledge_dir.mkdir(parents=True, exist_ok=True)
+        # Nothing of the old one's may land in the folder or the records while the new one loads.
+        with old.paused():
+            holder = make_holder(deps.settings, ours, deps.session_factory)
+            old.retire()
+            try:
+                if _repo_name(old) != (ours.knowledge_repo or "").lower():
+                    _leave_repo(deps, DEFAULT_WORKSPACE_ID, None)
+                _keep_records(deps, holder, DEFAULT_WORKSPACE_ID, ours, old)
+            finally:
+                deps.holder = holder  # whatever failed, never left with the retired one
+    except KnowledgeError as exc:
+        log.error(
+            "the knowledge's new settings can't be used, so version %s stays live: %s",
+            old.current.version,
+            "; ".join(exc.errors),
+        )
+        return
+    log.info("knowledge loaded with its new settings: version %s is live", holder.current.version)
+
+
+def _repo_name(holder: KnowledgeHolder) -> str:
+    return holder.repo.name.lower() if holder.repo is not None else ""
+
+
+def _leave_repo(deps: AppDeps, workspace_id: int, on: Callable[[Session], bool] | None) -> None:
+    with deps.session_factory() as session:
+        leave_repo(session, workspace_id, deps.clock(), on)
+        session.commit()
+
+
+def _events_on(deps: AppDeps, workspace_id: int) -> Callable[[Session], bool] | None:
+    """Whether the workspace's knowledge events have somewhere to go; None for the default, whose
+    sessions say (`core/events.py`)."""
+    if workspace_id == DEFAULT_WORKSPACE_ID:
+        return None
+    ours = deps.workspace_settings
+    return lambda session: ours.resolve(session, workspace_id).events_configured
+
+
+def _keep_records(
+    deps: AppDeps,
+    holder: KnowledgeHolder,
+    workspace_id: int,
+    ours: ResolvedSettings,
+    old: KnowledgeHolder | None = None,
+) -> None:
+    """Keep the workspace's versions, sent offerings and, in repo mode, its draft in the
+    database. `old`: the holder this one replaces."""
+    on = _events_on(deps, workspace_id)
+    # Each set of knowledge files that goes live is kept, so it can be seen and restored.
+    holder.keep_versions(
+        VersionLog(deps.session_factory, workspace_id, on),
+        replaces=old.current.version if old is not None else None,
+    )
+    # Offerings sent over the API (BW-130) are kept in the database, through the app's sessions
+    # so their `knowledge.changed` is written whenever events are on (BW-129 can switch them on
+    # at any time). A holder built without a store (a test's) reads the kept list here.
+    holder.keep_sent(SentOfferingsStore(deps.session_factory, workspace_id, on))
+    if holder.repo is not None:
+        # In repo mode the owner's edits go to a draft branch, not live (BW-113).
+        holder.keep_drafts(
+            make_draft_store(deps.settings, ours, holder, deps.session_factory, workspace_id, on)
+        )
+
+
 def make_draft_store(
     settings: Settings,
     ours: ResolvedSettings,
     holder: KnowledgeHolder,
     session_factory: sessionmaker[Session],
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    events_on: Callable[[Session], bool] | None = None,
 ) -> DraftStore:
     """The owner's draft and Wingman's own pull requests, in repo mode (BW-113, BW-115, BW-116);
     the app and the CLI build it the same way."""
@@ -296,6 +431,8 @@ def make_draft_store(
         base_branch=holder.repo.branch,
         labels=[x.strip() for x in ours.knowledge_pr_labels.split(",")],
         link=settings.public_base_url,
+        workspace_id=workspace_id,
+        events_on=events_on,
     )
 
 
@@ -333,13 +470,12 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
             worker = WorkerThread(deps, interval=deps.settings.worker_interval_seconds)
             worker.start()
             # Only refetches when settings.yaml sets offerings_url; otherwise each pass is a no-op.
-            refresher = RefreshThread(deps.holder, deps.settings.offerings_refresh_seconds)
+            refresher = RefreshThread(lambda: deps.holder, deps.settings.offerings_refresh_seconds)
             refresher.start()
             # Checks the repo's base branch for a new commit (BW-111), and syncs soon after
-            # GitHub's webhook wakes it (BW-112).
+            # GitHub's webhook wakes it (BW-112). With no repo, each pass is a no-op.
             syncer = app.state.knowledge_syncer
-            if syncer is not None:
-                syncer.start()
+            syncer.start()
         app.state.worker = worker
         try:
             yield
@@ -350,33 +486,23 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
                 refresher.stop()
             if syncer is not None:
                 syncer.stop()
+            deps.holders.stop()
             if worker is not None:
                 worker.stop()
 
     # Raises when a stored secret can't be read (no WINGMAN_SECRETS_KEY, or another one).
     deps.workspace_settings.load(deps.session_factory)
     integration = deps.integration.load(deps.session_factory)
-    # Each set of knowledge files that goes live is kept, so it can be seen and restored.
-    deps.holder.keep_versions(VersionLog(deps.session_factory))
-    # Offerings sent over the API (BW-130) are kept in the database, through the app's sessions
-    # so their `knowledge.changed` is written whenever events are on (BW-129 can switch them on
-    # at any time). A holder built without a store (a test's) reads the kept list here.
-    deps.holder.keep_sent(SentOfferingsStore(deps.session_factory))
-    if deps.holder.repo is not None:
-        # In repo mode the owner's edits go to a draft branch, not live (BW-113).
-        deps.holder.keep_drafts(
-            make_draft_store(deps.settings, deps.resolved, deps.holder, deps.session_factory)
-        )
+    _keep_records(deps, deps.holder, DEFAULT_WORKSPACE_ID, deps.resolved)
 
     app = FastAPI(
         title="Wingman", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.deps = deps
     app.state.integration = integration
-    app.state.knowledge_syncer = (
-        SyncThread(deps.holder, deps.settings.knowledge_sync_seconds)
-        if deps.holder.repo is not None
-        else None
+    # The default workspace's; another's is synced when its webhook says so (`Holders.sync_soon`).
+    app.state.knowledge_syncer = SyncThread(
+        lambda: deps.holder, deps.settings.knowledge_sync_seconds
     )
     # The last signed delivery from GitHub's webhook, for the Knowledge page.
     app.state.github_delivery = None

@@ -26,26 +26,28 @@ class ReplyWait:
     from_settings_page: bool
 
 
-def _row(session: Session) -> ReplyWaitSetting | None:
+def _row(session: Session, workspace_id: int) -> ReplyWaitSetting | None:
     """The workspace's only row, if it has one."""
-    return session.scalar(
-        for_workspace(select(ReplyWaitSetting), ReplyWaitSetting, DEFAULT_WORKSPACE_ID)
-    )
+    return session.scalar(for_workspace(select(ReplyWaitSetting), ReplyWaitSetting, workspace_id))
 
 
-def stored_seconds(session: Session) -> int | None:
-    row = _row(session)
+def stored_seconds(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> int | None:
+    row = _row(session, workspace_id)
     return None if row is None else row.seconds
 
 
-def current_wait(session: Session, knowledge_seconds: int) -> ReplyWait:
-    stored = stored_seconds(session)
+def current_wait(
+    session: Session, knowledge_seconds: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> ReplyWait:
+    stored = stored_seconds(session, workspace_id)
     if stored is None:
         return ReplyWait(knowledge_seconds, from_settings_page=False)
     return ReplyWait(stored, from_settings_page=True)
 
 
-def save_wait(session: Session, raw: str, *, now: datetime) -> int:
+def save_wait(
+    session: Session, raw: str, *, now: datetime, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> int:
     """Store the owner's choice from the form. Raises ValueError, in words for the owner, for
     anything but a whole number of seconds from 0 to `MAX_SECONDS`."""
     text = raw.strip()
@@ -54,20 +56,18 @@ def save_wait(session: Session, raw: str, *, now: datetime) -> int:
             f"The wait must be a whole number of seconds from 0 to {MAX_SECONDS}, not '{text}'."
         )
     seconds = int(text)
-    row = _row(session)
+    row = _row(session, workspace_id)
     if row is None:
-        session.add(
-            ReplyWaitSetting(workspace_id=DEFAULT_WORKSPACE_ID, seconds=seconds, changed_at=now)
-        )
+        session.add(ReplyWaitSetting(workspace_id=workspace_id, seconds=seconds, changed_at=now))
     else:
         row.seconds, row.changed_at = seconds, now
     session.commit()
     return seconds
 
 
-def clear_wait(session: Session) -> None:
+def clear_wait(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> None:
     """Forget the owner's choice: settings.yaml applies again."""
-    row = _row(session)
+    row = _row(session, workspace_id)
     if row is not None:
         session.delete(row)
     session.commit()

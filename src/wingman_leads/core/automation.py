@@ -50,6 +50,7 @@ def category_stats(
     *,
     min_decided: int = MIN_DECIDED,
     min_unedited_rate: float = MIN_UNEDITED_RATE,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> list[CategoryStats]:
     """One row per category in the knowledge folder, in its order.
 
@@ -62,7 +63,7 @@ def category_stats(
         c.id: dict.fromkeys(_OUTCOMES.values(), 0) for c in k.categories
     }
     rows = session.execute(
-        for_workspace(select(Draft.status, Draft.categories), Draft, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(Draft.status, Draft.categories), Draft, workspace_id).where(
             Draft.status.in_(_OUTCOMES)
         )
     )
@@ -71,7 +72,7 @@ def category_stats(
             if category_id in counts:
                 counts[category_id][_OUTCOMES[status]] += 1
 
-    stored = _stored_modes(session)
+    stored = _stored_modes(session, workspace_id)
     result = []
     for category in k.categories:
         c = counts[category.id]
@@ -105,7 +106,13 @@ def category_stats(
 
 
 def set_mode(
-    session: Session, category_id: str, mode: CategoryMode, *, k: Knowledge, now: datetime
+    session: Session,
+    category_id: str,
+    mode: CategoryMode,
+    *,
+    k: Knowledge,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> None:
     """Switch a category between "approval" and "auto", and commit.
 
@@ -123,12 +130,12 @@ def set_mode(
             f"{category_id!r} is a sensitive category; its replies always go to a person"
         )
     try:
-        key = (DEFAULT_WORKSPACE_ID, category_id)
-        setting = get_in_workspace(session, CategorySetting, key, DEFAULT_WORKSPACE_ID)
+        key = (workspace_id, category_id)
+        setting = get_in_workspace(session, CategorySetting, key, workspace_id)
         if setting is None:
             session.add(
                 CategorySetting(
-                    workspace_id=DEFAULT_WORKSPACE_ID,
+                    workspace_id=workspace_id,
                     category_id=category_id,
                     mode=mode,
                     changed_at=now,
@@ -143,13 +150,13 @@ def set_mode(
         raise
 
 
-def _stored_modes(session: Session) -> dict[str, CategoryMode]:
+def _stored_modes(session: Session, workspace_id: int) -> dict[str, CategoryMode]:
     return dict(
         session.execute(
             for_workspace(
                 select(CategorySetting.category_id, CategorySetting.mode),
                 CategorySetting,
-                DEFAULT_WORKSPACE_ID,
+                workspace_id,
             )
         ).all()
     )

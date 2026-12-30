@@ -2,6 +2,8 @@
 database."""
 
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -9,6 +11,8 @@ from typer.testing import CliRunner
 from wingman_leads.cli import app
 from wingman_leads.core import api_keys
 from wingman_leads.db.base import make_engine, make_session_factory
+
+EVENTCO = Path(__file__).resolve().parents[1] / "examples" / "eventco"
 
 
 @pytest.fixture(autouse=True)
@@ -74,3 +78,29 @@ def test_what_wont_do_is_said_and_writes_nothing():
         refused = run("create", "other", "Other", "--settings", "-", input=given)
         assert refused.exit_code == 1 and said in refused.output, refused.output
     assert len(run("list").output.splitlines()) == 2
+
+
+def check(*args: str):
+    return CliRunner().invoke(app, ["check", *args])
+
+
+def test_check_a_workspaces_folder(tmp_path):
+    assert run("create", "acme", "Acme").exit_code == 0
+    folder = tmp_path / "knowledge" / "workspaces" / "acme"
+
+    missing = check("--workspace", "acme")
+    assert missing.exit_code == 1 and "knowledge/workspaces/acme" in missing.output
+
+    shutil.copytree(EVENTCO, folder)
+    assert check("--workspace", "acme").output.startswith("OK ")
+    (folder / "faqs.yaml").write_text("- id: [")
+    broken = check("--workspace", "acme")
+    assert broken.exit_code == 1 and "faqs.yaml" in broken.output
+
+    # The default workspace's is KNOWLEDGE_DIR, as without the option.
+    shutil.copytree(EVENTCO, tmp_path / "knowledge", dirs_exist_ok=True)
+    assert check().output.startswith("OK ")
+    assert check("--workspace", "default").output == check().output
+    assert "no workspace 'nobody'" in check("--workspace", "nobody").output
+    both = check(str(folder), "--workspace", "acme")
+    assert both.exit_code == 1 and "not both" in both.output

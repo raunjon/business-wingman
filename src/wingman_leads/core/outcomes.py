@@ -19,7 +19,6 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.core import redraft, stages
 from wingman_leads.db.models import Lead, LeadEvent, LeadOutcome, Outcome, OutcomeSource
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
 from wingman_leads.knowledge.models import Knowledge
 
 LABELS: dict[str, str] = {
@@ -46,7 +45,7 @@ def record(
     """Store the outcome and act on it: move a converted lead on, close a not interested one,
     and draft again a reply waiting without it. The caller locks the lead and commits."""
     row = LeadOutcome(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=lead.workspace_id,
         lead_id=lead.id,
         outcome=outcome,
         reason=reason.strip()[:MAX_REASON],
@@ -60,7 +59,7 @@ def record(
     if outcome == "converted":
         session.add(
             LeadEvent(
-                workspace_id=DEFAULT_WORKSPACE_ID,
+                workspace_id=lead.workspace_id,
                 lead_id=lead.id,
                 external_id=f"{EVENT_PREFIX}{uuid.uuid4()}",
                 event="outcome_positive",

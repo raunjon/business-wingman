@@ -61,16 +61,16 @@ class Opening:
     at: datetime | None
 
 
-def current(session: Session, lead_id: int) -> Opening:
+def current(session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID) -> Opening:
     """The cached line, and whether the conversation moved on since."""
     brief = session.scalar(
-        for_workspace(select(LeadBrief), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadBrief), LeadBrief, workspace_id).where(
             LeadBrief.lead_id == lead_id
         )
     )
     if brief is None or brief.opening_line is None:
         return Opening(None, False, None)
-    stale = brief.opening_message_id != _newest(session, lead_id)
+    stale = brief.opening_message_id != _newest(session, lead_id, workspace_id)
     return Opening(brief.opening_line, stale, brief.opening_at)
 
 
@@ -83,54 +83,65 @@ def suggest(
     writer: OpeningWriter,
     now: datetime,
     api_key_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> Opening:
     """The cached line when it is still for the newest message; otherwise a new one, stored,
     with the call's spend against `api_key_id` (None: Wingman itself).
 
     Commits what the session holds before asking the model, so no write lock is held during the
     call (SQLite locks the whole database for a write); the caller commits the line."""
-    newest = _newest(session, lead_id)
-    cached = current(session, lead_id)
+    newest = _newest(session, lead_id, workspace_id)
+    cached = current(session, lead_id, workspace_id)
     if cached.line is not None and not cached.stale:
         return cached
-    turns = _turns(session, lead_id)
+    turns = _turns(session, lead_id, workspace_id)
     session.commit()
     written = writer.write(k, name, offering, turns)
-    spend.record(session, written, kind="opening", at=now, api_key_id=api_key_id, ref_id=lead_id)
+    spend.record(
+        session,
+        written,
+        kind="opening",
+        at=now,
+        api_key_id=api_key_id,
+        ref_id=lead_id,
+        workspace_id=workspace_id,
+    )
     line = written.line
     if line:
-        brief = brief_row(session, lead_id)
+        brief = brief_row(session, lead_id, workspace_id)
         brief.opening_line = line.strip()[:MAX_LINE]
         brief.opening_message_id = newest
         brief.opening_at = now
-    return current(session, lead_id)
+    return current(session, lead_id, workspace_id)
 
 
-def brief_row(session: Session, lead_id: int) -> LeadBrief:
+def brief_row(
+    session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> LeadBrief:
     """The lead's brief row, made when first needed."""
     brief = session.scalar(
-        for_workspace(select(LeadBrief), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadBrief), LeadBrief, workspace_id).where(
             LeadBrief.lead_id == lead_id
         )
     )
     if brief is None:
-        brief = LeadBrief(workspace_id=DEFAULT_WORKSPACE_ID, lead_id=lead_id, notes="")
+        brief = LeadBrief(workspace_id=workspace_id, lead_id=lead_id, notes="")
         session.add(brief)
         session.flush()
     return brief
 
 
-def _newest(session: Session, lead_id: int) -> int | None:
+def _newest(session: Session, lead_id: int, workspace_id: int) -> int | None:
     return session.scalar(
-        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(Message.id)), Message, workspace_id).where(
             Message.lead_id == lead_id
         )
     )
 
 
-def _turns(session: Session, lead_id: int) -> list[Turn]:
+def _turns(session: Session, lead_id: int, workspace_id: int) -> list[Turn]:
     rows = session.scalars(
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message), Message, workspace_id)
         .where(Message.lead_id == lead_id, Message.body.is_not(None))
         .order_by(Message.id.desc())
         .limit(HISTORY)

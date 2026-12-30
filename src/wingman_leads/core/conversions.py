@@ -42,14 +42,14 @@ def detect(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[Le
         return []
     after = lead.conversion_checked_up_to or 0
     newest = session.scalar(
-        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(Message.id)), Message, lead.workspace_id).where(
             Message.lead_id == lead.id
         )
     )
     if newest is None or newest <= after:
         return []
     confirmations = session.scalars(
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message), Message, lead.workspace_id)
         .where(
             Message.lead_id == lead.id,
             Message.id > after,
@@ -63,7 +63,7 @@ def detect(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[Le
     made = []
     for message in confirmations:
         ours = session.scalar(
-            for_workspace(select(TemplateSend.id), TemplateSend, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(TemplateSend.id), TemplateSend, lead.workspace_id)
             .where(TemplateSend.message_id == message.id)
             .limit(1)
         )
@@ -92,7 +92,7 @@ def mark(
 def current(session: Session, lead: Lead, k: Knowledge) -> LeadConversion | None:
     """The lead's conversion for the offering it is on now, if any."""
     return session.scalar(
-        for_workspace(select(LeadConversion), LeadConversion, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadConversion), LeadConversion, lead.workspace_id).where(
             LeadConversion.lead_id == lead.id,
             LeadConversion.offering_id == _offering_id(session, lead, k),
         )
@@ -106,7 +106,7 @@ def due(session: Session, lead: Lead, k: Knowledge) -> datetime | None:
     if k.path is None:
         return None
     return session.scalar(
-        for_workspace(select(Message.created_at), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message.created_at), Message, lead.workspace_id)
         .where(
             Message.lead_id == lead.id,
             Message.id > (lead.conversion_checked_up_to or 0),
@@ -135,14 +135,14 @@ def _convert(
     held by the unique constraint against one stored meanwhile). None when it had."""
     offering_id = _offering_id(session, lead, k)
     exists = session.scalar(
-        for_workspace(select(LeadConversion.id), LeadConversion, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadConversion.id), LeadConversion, lead.workspace_id).where(
             LeadConversion.lead_id == lead.id, LeadConversion.offering_id == offering_id
         )
     )
     if exists is not None:
         return None
     row = LeadConversion(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=lead.workspace_id,
         lead_id=lead.id,
         offering_id=offering_id,
         how=how,
@@ -160,7 +160,7 @@ def _convert(
 
 
 def _offering_id(session: Session, lead: Lead, k: Knowledge) -> str:
-    link = lead_offerings.current(session, lead.id, k)
+    link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
     return link.offering_id if link else ""
 
 
@@ -188,6 +188,7 @@ def funnels(
     *,
     since: datetime | None = None,
     until: datetime | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> tuple[list[Funnel], Funnel]:
     """For the Overview: per offering, the leads it was about (on it now, or converted for it)
     and how many of them converted for it, in the knowledge's order; then all leads together.
@@ -195,14 +196,14 @@ def funnels(
 
     `since`/`until` (the API's date filter) keep only leads first seen in `[since, until)`, with
     their conversions whenever they happened, so a row never converts more leads than it has."""
-    query = for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID)
+    query = for_workspace(select(Lead.id), Lead, workspace_id)
     if since is not None:
         query = query.where(Lead.created_at >= since)
     if until is not None:
         query = query.where(Lead.created_at < until)
     lead_ids = session.scalars(query).all()
     kept = set(lead_ids)
-    links = lead_offerings.current_many(session, lead_ids, k)
+    links = lead_offerings.current_many(session, lead_ids, k, workspace_id)
     about: dict[str, set[int]] = defaultdict(set)
     for lead_id, link in links.items():
         about[link.offering_id if link else ""].add(lead_id)
@@ -211,7 +212,7 @@ def funnels(
         for_workspace(
             select(LeadConversion.lead_id, LeadConversion.offering_id),
             LeadConversion,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         )
     ):
         if lead_id not in kept:

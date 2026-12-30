@@ -24,6 +24,7 @@ from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
 from wingman_leads.db.models import DeliveryReport, Event, Message
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.holder import ReloadResult
+from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web import webhooks
 from wingman_leads.web.auth import require_login
 
@@ -167,21 +168,32 @@ async def check_whatsapp(request: Request) -> Response:
     return _render(request, whatsapp_check=number)
 
 
-def category_stats_for(session: Session, deps):
+def category_stats_for(
+    session: Session, deps, workspace_id: int = DEFAULT_WORKSPACE_ID, k: Knowledge | None = None
+):
+    """The categories' modes and readiness, with `k`, the knowledge a call already holds (its
+    workspace's live one when left out)."""
+    ours = deps.resolved_for(workspace_id)
     return category_stats(
         session,
-        deps.holder.current,
-        min_decided=deps.resolved.auto_ready_min_decided,
-        min_unedited_rate=deps.resolved.auto_ready_min_unedited_rate,
+        k if k is not None else deps.holders.get(workspace_id).current,
+        min_decided=ours.auto_ready_min_decided,
+        min_unedited_rate=ours.auto_ready_min_unedited_rate,
+        workspace_id=workspace_id,
     )
 
 
-def stage_stats_for(session: Session, deps):
+def stage_stats_for(
+    session: Session, deps, workspace_id: int = DEFAULT_WORKSPACE_ID, k: Knowledge | None = None
+):
+    """The stages' template modes and readiness; `k` as for `category_stats_for`."""
+    ours = deps.resolved_for(workspace_id)
     return template_sends.stage_stats(
         session,
-        deps.holder.current,
-        min_decided=deps.resolved.auto_ready_min_decided,
-        min_unedited_rate=deps.resolved.auto_ready_min_unedited_rate,
+        k if k is not None else deps.holders.get(workspace_id).current,
+        min_decided=ours.auto_ready_min_decided,
+        min_unedited_rate=ours.auto_ready_min_unedited_rate,
+        workspace_id=workspace_id,
     )
 
 
@@ -207,9 +219,11 @@ class WhatsAppStatus:
     last_report_at: datetime | None
 
 
-def whatsapp_status(session: Session, deps) -> WhatsAppStatus | None:
-    """How WhatsApp is connected, or None when it isn't (the simulator only)."""
-    ours = deps.resolved
+def whatsapp_status(
+    session: Session, deps, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> WhatsAppStatus | None:
+    """How the workspace's WhatsApp is connected, or None when it isn't (the simulator only)."""
+    ours = deps.resolved_for(workspace_id)
     if not ours.whatsapp_configured:
         return None
     return WhatsAppStatus(
@@ -218,11 +232,11 @@ def whatsapp_status(session: Session, deps) -> WhatsAppStatus | None:
         graph_version=deps.settings.whatsapp_graph_version,
         webhook_url=deps.settings.public_base_url.rstrip("/") + webhooks.PATH,
         last_inbound_at=session.scalar(
-            for_workspace(
-                select(func.max(Message.created_at)), Message, DEFAULT_WORKSPACE_ID
-            ).where(Message.channel == webhooks.CHANNEL, Message.direction == "in")
+            for_workspace(select(func.max(Message.created_at)), Message, workspace_id).where(
+                Message.channel == webhooks.CHANNEL, Message.direction == "in"
+            )
         ),
-        last_report_at=_last_report_at(session),
+        last_report_at=_last_report_at(session, workspace_id),
     )
 
 
@@ -230,24 +244,22 @@ def whatsapp_status(session: Session, deps) -> WhatsAppStatus | None:
 _REPORTED = ("delivered", "read", "failed")
 
 
-def _last_report_at(session: Session) -> datetime | None:
+def _last_report_at(session: Session, workspace_id: int) -> datetime | None:
     """When the latest delivery report from Meta happened, by Meta's clock.
 
     A report for a stored message only updates that message, so look there; a report that came
     before its message waits in `DeliveryReport` until the worker applies or drops it."""
     applied = session.scalar(
-        for_workspace(
-            select(func.max(Message.delivery_status_at)), Message, DEFAULT_WORKSPACE_ID
-        ).where(
+        for_workspace(select(func.max(Message.delivery_status_at)), Message, workspace_id).where(
             Message.channel == webhooks.CHANNEL,
             Message.direction == "out",
             Message.delivery_status.in_(_REPORTED),
         )
     )
     waiting = session.scalar(
-        for_workspace(
-            select(func.max(DeliveryReport.at)), DeliveryReport, DEFAULT_WORKSPACE_ID
-        ).where(DeliveryReport.channel == webhooks.CHANNEL)
+        for_workspace(select(func.max(DeliveryReport.at)), DeliveryReport, workspace_id).where(
+            DeliveryReport.channel == webhooks.CHANNEL
+        )
     )
     return max((t for t in (applied, waiting) if t is not None), default=None)
 

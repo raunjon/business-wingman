@@ -124,7 +124,7 @@ def test_a_new_workspace_and_its_key_work_at_once(world):
     assert world.client.get("/api/usage", headers=bearer(secret)).status_code == 200
     # Nothing of the default workspace's comes with it, .env's settings included.
     leads = world.client.get("/api/leads", headers=bearer(secret))
-    assert leads.json()["error"]["code"] == "not_ready"
+    assert leads.json()["error"]["code"] == "knowledge_not_ready"
     with world.factory() as session:
         workspace = session.scalars(select(Workspace).where(Workspace.slug == "acme")).one()
         key = session.get(ApiKey, made["key"]["id"])

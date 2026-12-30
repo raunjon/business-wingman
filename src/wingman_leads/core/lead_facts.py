@@ -68,7 +68,7 @@ def for_lead(session: Session, lead: Lead, offering: Offering | None, k: Knowled
     """The lead's facts for `offering`, or None without one."""
     if offering is None:
         return None
-    seen = seen_facts(session, lead.id, offering, k)
+    seen = seen_facts(session, lead.id, offering, k, lead.workspace_id)
     stage = next_stage(k, lead.stage)
     missing = [f for f in _needed(stage, offering) if f not in seen]
     blocked_on = []
@@ -79,11 +79,15 @@ def for_lead(session: Session, lead: Lead, offering: Offering | None, k: Knowled
 
 
 def seen_facts(
-    session: Session, lead_id: int, offering: Offering, k: Knowledge
+    session: Session,
+    lead_id: int,
+    offering: Offering,
+    k: Knowledge,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> dict[str, datetime]:
     """Each fact of `offering` a delivered message to the lead carried, with the first time."""
     messages = session.scalars(
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message), Message, workspace_id)
         .where(
             Message.lead_id == lead_id,
             Message.direction == "out",

@@ -29,10 +29,12 @@ from wingman_leads.core.workspace_settings import InvalidSettings, WorkspaceSett
 from wingman_leads.db.base import make_engine, make_session_factory
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
 from wingman_leads.knowledge.check import check_knowledge, path_notices
 from wingman_leads.knowledge.holder import from_repo_message
 from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
+from wingman_leads.knowledge.sent_offerings import SentOfferingsStore
 from wingman_leads.knowledge.templates_refresh import refresh_folder, refresh_holder
 from wingman_leads.settings import (
     KnowledgeSettings,
@@ -45,7 +47,13 @@ from wingman_leads.settings import (
 from wingman_leads.setup_agent.agent import run_setup
 from wingman_leads.setup_agent.service import fetch_offerings
 from wingman_leads.setup_agent.store import describe, save_run
-from wingman_leads.web.app import build_deps, create_app, make_draft_store, make_holder
+from wingman_leads.web.app import (
+    build_deps,
+    create_app,
+    make_draft_store,
+    make_holder,
+    workspace_folder,
+)
 
 app = typer.Typer(help="Wingman: an AI that works your WhatsApp leads.", no_args_is_help=True)
 templates_app = typer.Typer(help="The WhatsApp account's message templates.", no_args_is_help=True)
@@ -81,18 +89,33 @@ def check(
         Path | None,
         typer.Argument(help="Knowledge folder to check. Default: KNOWLEDGE_DIR."),
     ] = None,
+    workspace: Annotated[
+        str | None,
+        typer.Option(
+            help="Check this workspace's folder (by its slug), with its own settings and any "
+            "offerings sent for it."
+        ),
+    ] = None,
 ) -> None:
     """Check a knowledge folder. Prints OK <version> and exits 0, or lists problems and exits 1.
     If settings.yaml sets offerings_url, the offerings are fetched from it and checked too."""
-    knowledge_settings = KnowledgeSettings()
-    folder = folder if folder is not None else knowledge_settings.knowledge_dir
+    sent = None
+    if workspace is not None:
+        if folder is not None:
+            typer.echo("Give a folder or --workspace, not both.")
+            raise typer.Exit(code=1)
+        folder, ours, sent = _workspace_knowledge(workspace)
+    else:
+        ours = KnowledgeSettings()
+        folder = folder if folder is not None else ours.knowledge_dir
     if not folder.is_dir():
         _fail(folder, [f"{folder} is not a folder"])
 
     files = read_folder(folder)
-    body, fetch_problems = fetch_offerings(files, knowledge_settings)
+    # Sent offerings replace the folder's, so there is nothing to fetch.
+    body, fetch_problems = (None, []) if sent is not None else fetch_offerings(files, ours)
     try:
-        knowledge = build_knowledge(files, body)
+        knowledge = build_knowledge(files, body, sent=sent)
     except KnowledgeError as exc:
         # After a failed fetch, the fetch's own line says why there are no offerings.
         _fail(folder, fetch_problems + [e for e in exc.errors if e != NOT_FETCHED])
@@ -103,6 +126,22 @@ def check(
     typer.echo(f"OK {knowledge.version}")
     for notice in path_notices(knowledge):
         typer.echo(f"Note: {notice}")
+
+
+def _workspace_knowledge(slug: str) -> tuple[Path, ResolvedSettings, bytes | None]:
+    """The folder and settings of a workspace, and the offerings sent for it, if any."""
+    settings = _settings()
+    with _database() as (session, workspace_settings):
+        workspace = workspaces.get(session, slug)
+        if workspace is None:
+            typer.echo(f"There is no workspace '{slug}'.")
+            raise typer.Exit(code=1)
+        ours = workspace_settings.resolve(session, workspace.id)
+        default = workspace.id == DEFAULT_WORKSPACE_ID
+        folder = ours.knowledge_dir if default else workspace_folder(settings, slug)
+        sessions = make_session_factory(session.get_bind())
+        sent = SentOfferingsStore(sessions, workspace.id).load()
+    return folder, ours, sent.body if sent is not None else None
 
 
 @templates_app.command("refresh")
