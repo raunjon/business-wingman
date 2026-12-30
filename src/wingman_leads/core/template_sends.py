@@ -561,7 +561,8 @@ def set_mode(session: Session, stage_id: str, mode: str, *, k: Knowledge, now: d
     if stage is None or stage.kind != "assistant" or not stage.template:
         raise ValueError(f"no assistant stage {stage_id!r} with a template in path.yaml")
     try:
-        setting = get_in_workspace(session, StageSetting, stage_id, DEFAULT_WORKSPACE_ID)
+        key = (DEFAULT_WORKSPACE_ID, stage_id)
+        setting = get_in_workspace(session, StageSetting, key, DEFAULT_WORKSPACE_ID)
         if setting is None:
             session.add(
                 StageSetting(

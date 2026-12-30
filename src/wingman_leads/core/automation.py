@@ -123,7 +123,8 @@ def set_mode(
             f"{category_id!r} is a sensitive category; its replies always go to a person"
         )
     try:
-        setting = get_in_workspace(session, CategorySetting, category_id, DEFAULT_WORKSPACE_ID)
+        key = (DEFAULT_WORKSPACE_ID, category_id)
+        setting = get_in_workspace(session, CategorySetting, key, DEFAULT_WORKSPACE_ID)
         if setting is None:
             session.add(
                 CategorySetting(

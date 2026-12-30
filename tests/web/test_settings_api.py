@@ -43,7 +43,7 @@ def events(world) -> list[dict]:
 
 def mode(world, model, key) -> str | None:
     with world.factory() as session:
-        row = session.get(model, key)
+        row = session.get(model, (1, key))
         return row.mode if row else None
 
 
