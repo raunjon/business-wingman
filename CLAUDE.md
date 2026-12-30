@@ -42,7 +42,9 @@ new kind of bug.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade
-    on a database with rows that reference the table.
+    on a database with rows that reference the table. A downgrade must leave rows the older code
+    can find (a one-row setting it reads by id 1), and rows written with an explicit id leave
+    Postgres's sequence behind: move it before inserts rely on it.
   - **Events after a change:** an event written in a later commit than the change it reports
     is lost if Wingman stops in between, and a retry sees no change. Write it in the same
     commit, or keep a mark on the row of what was announced so a retry sends it.

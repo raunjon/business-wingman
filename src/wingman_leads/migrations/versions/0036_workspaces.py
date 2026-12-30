@@ -131,6 +131,13 @@ def upgrade() -> None:
         )
     for table in ONE_ROW:
         op.create_index(_index_name("uq", table, ()), table, ["workspace_id"], unique=True)
+        if not sqlite:
+            # The row was written with id 1, which its sequence never counted: move past it, so
+            # another workspace's row doesn't get the same id.
+            op.execute(
+                f"SELECT setval(pg_get_serial_sequence('{table}', 'id'),"  # noqa: S608
+                f" (SELECT COALESCE(MAX(id), 1) FROM {table}))"
+            )
     for table, key in KEYED.items():
         _change_key(sqlite, table, (key,), ("workspace_id", key))
     for table, indexes in INDEXES.items():
@@ -161,6 +168,8 @@ def downgrade() -> None:
     for table, key in KEYED.items():
         _change_key(sqlite, table, ("workspace_id", key), (key,))
     for table in ONE_ROW:
+        # 0035's code reads only id 1; a row cleared and saved again since may have another.
+        op.execute(f"UPDATE {table} SET id = 1")  # noqa: S608
         op.drop_index(_index_name("uq", table, ()), table_name=table)
     for table, columns in UNIQUE.items():
         op.drop_index(_index_name("uq", table, columns), table_name=table)

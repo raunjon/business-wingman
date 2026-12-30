@@ -221,6 +221,33 @@ def test_the_downgrade_gives_back_the_old_schema_and_rows(before):
     command.upgrade(config, "head")
 
 
+def test_the_downgrade_gives_one_row_settings_the_id_the_old_code_reads(before):
+    _, config, engine = before
+    command.upgrade(config, "0036")
+    tables = ("drafting_settings", "reply_wait_settings", "integration_settings", "sent_offerings")
+    with engine.begin() as conn:
+        # Cleared and saved again on Postgres, whose sequence moves on.
+        conn.execute(text("UPDATE drafting_settings SET id = 7"))
+        conn.execute(
+            text(f"INSERT INTO reply_wait_settings (id, seconds, changed_at) VALUES (7, 5, '{AT}')")
+        )
+        conn.execute(
+            text(
+                "INSERT INTO integration_settings (id, updated_at, updated_by)"
+                f" VALUES (7, '{AT}', 'CRM')"
+            )
+        )
+        conn.execute(
+            text(f"INSERT INTO sent_offerings (id, body, sent_at) VALUES (7, '[]', '{AT}')")
+        )
+
+    command.downgrade(config, "0035")
+
+    with engine.connect() as conn:
+        ids = {t: conn.execute(text(f"SELECT id FROM {t}")).scalars().all() for t in tables}
+    assert ids == dict.fromkeys(tables, [1])
+
+
 def test_the_downgrade_refuses_while_another_workspace_has_rows(before):
     _, config, engine = before
     command.upgrade(config, "0036")
@@ -243,4 +270,5 @@ def test_postgres_drops_the_old_constraints_in_place():
     assert "ALTER TABLE leads DROP CONSTRAINT uq_leads_channel_external_id" in sql
     assert "ADD COLUMN workspace_id INTEGER DEFAULT '1' NOT NULL" in sql
     assert "PRIMARY KEY (workspace_id, category_id)" in sql
+    assert "setval(pg_get_serial_sequence('reply_wait_settings', 'id')" in sql
     assert "PRAGMA" not in sql and "_new_" not in sql
