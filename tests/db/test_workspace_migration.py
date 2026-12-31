@@ -91,10 +91,9 @@ def config_for(url: str, output=None) -> Config:
     return config
 
 
-@pytest.fixture
-def before(tmp_path):
-    """A database at 0035 holding `ROWS`: (its URL, its alembic config, an engine on it)."""
-    url = f"sqlite:///{tmp_path / 'm.db'}"
+def single_tenant(file: Path) -> tuple[str, Config, Engine]:
+    """A database at 0035 holding `ROWS`: its URL, its alembic config and an engine on it."""
+    url = f"sqlite:///{file}"
     config = config_for(url)
     command.upgrade(config, "0035")
     engine = create_engine(url)
@@ -110,6 +109,13 @@ def before(tmp_path):
                 names = ", ".join(f'"{name}"' for name in row)
                 marks = ", ".join(f":{name}" for name in row)
                 conn.execute(text(f"INSERT INTO {table} ({names}) VALUES ({marks})"), row)
+    return url, config, engine
+
+
+@pytest.fixture
+def before(tmp_path):
+    """See `single_tenant`."""
+    url, config, engine = single_tenant(tmp_path / "m.db")
     yield url, config, engine
     engine.dispose()
 

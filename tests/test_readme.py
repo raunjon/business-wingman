@@ -4,6 +4,9 @@ anchors, and every relative link names a file or folder in the repository."""
 import re
 from pathlib import Path
 
+from wingman_leads.settings import Settings, WorkspaceFields
+from wingman_leads.web.api import _openapi
+
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text()
 LINK = re.compile(r"\]\(([^)\s]+)\)")
@@ -44,6 +47,62 @@ def test_every_relative_link_names_a_file():
     assert links
     missing = sorted({link for link in links if not (ROOT / link).exists()})
     assert missing == []
+
+
+def _section(heading: str) -> str:
+    start = README.index(f"{heading}\n")
+    return README[start : README.index("\n## ", start + 1)]
+
+
+def _named_settings(table: str) -> set[str]:
+    """The settings in the first column of a table."""
+    cells = re.findall(r"^\| (`[A-Z_`, ]+`) \|", table, flags=re.M)
+    return {name.lower() for cell in cells for name in re.findall(r"[A-Z_]+", cell)}
+
+
+def test_the_settings_tables_say_whose_each_setting_is():
+    """Every setting is in one table: the host's, or a workspace's own (BW-120, BW-127)."""
+    hosts, workspaces = _section("## Configuration").split("**A workspace's settings**")
+
+    assert _named_settings(workspaces) == set(WorkspaceFields.model_fields)
+    assert _named_settings(hosts) == set(Settings.model_fields) - set(WorkspaceFields.model_fields)
+
+
+def test_every_event_is_in_the_events_table():
+    section = _section("### Events: what happens in Wingman, posted to your system")
+    named = re.findall(r"^\| `([a-z_.]+)` \|", section, flags=re.M)
+    assert sorted(named) == sorted(_openapi()["webhooks"])
+
+
+def test_the_hosting_section_names_only_settings_and_routes_that_exist():
+    section = _section("## Hosting Wingman for several businesses")
+    paths = _openapi()["paths"]
+
+    env = set(re.findall(r"^([A-Z_]+)=", section, flags=re.M))
+    assert env == {
+        "PUBLIC_BASE_URL",
+        "WINGMAN_ADMIN_KEY",
+        "WINGMAN_SECRETS_KEY",
+        "ANTHROPIC_API_KEY",
+    }
+    assert {name.lower() for name in env} <= set(Settings.model_fields)
+    prefixes = ("knowledge_", "relay_", "events_", "whatsapp_", "ntfy_", "host_", "anthropic_")
+    stored = {
+        n for n in re.findall(r"[`\"]([a-z]+_[a-z_]+)[`\"]", section) if n.startswith(prefixes)
+    }
+    assert len(stored) > 10
+    # Answers' names, not settings.
+    assert stored - {"knowledge_not_ready", "whatsapp_webhook_url"} <= set(
+        WorkspaceFields.model_fields
+    )
+    routes = {
+        re.sub(r"/workspaces/acme-events", "/workspaces/{slug}", route).replace(
+            "{id}", "{draft_id}"
+        )
+        for route in re.findall(r"/api/[a-z/{}\-]+", section)
+    }
+    assert "/api/admin/workspaces/{slug}/settings" in routes
+    assert routes <= set(paths)
 
 
 def test_the_api_areas_come_with_keys_and_usage_first():

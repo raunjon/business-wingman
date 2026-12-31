@@ -43,6 +43,8 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# tests/e2e builds on the helpers of these two, also when it is run alone.
+pythonpath = ["tests/web", "tests/db"]
 addopts = "-ra"
 
 [dependency-groups]
