@@ -376,7 +376,7 @@ def _render_try(
             "message": message,
             "result": result,
             "refused": refused,
-            "fake": deps.settings.drafter == "fake",
+            "fake": deps.resolved.drafter == "fake",
         },
         status_code=status_code,
     )
@@ -469,12 +469,12 @@ def _render_knowledge(
 
 def _webhook(request: Request) -> dict | None:
     """What setting up GitHub's webhook needs (BW-112); None outside repo mode."""
-    settings = request.app.state.deps.settings
-    if not settings.knowledge_repo_configured:
+    deps = request.app.state.deps
+    if deps.holder.repo is None:
         return None
     return {
-        "configured": settings.knowledge_webhook_configured,
-        "url": settings.public_base_url.rstrip("/") + github_webhook.PATH,
+        "configured": deps.resolved.knowledge_webhook_secret is not None,
+        "url": deps.settings.public_base_url.rstrip("/") + github_webhook.PATH,
         "events": github_webhook.EVENTS,
         "delivery": request.app.state.github_delivery,
     }

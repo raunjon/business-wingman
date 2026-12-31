@@ -1281,9 +1281,11 @@ _EVENT_TYPES = {
         "templates.yaml by then. `lead` is null."
     ),
     "settings.changed": (
-        "How Wingman behaves changed, on the Settings page or through `/api/settings`. "
-        "`data.setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`), "
-        "`data.target` (the category or stage; null otherwise), `data.before`, `data.after`, "
+        "How Wingman behaves changed, on the Settings page or through `/api/settings`, or a "
+        "workspace's own settings did. "
+        "`data.setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`, `workspace`), "
+        "`data.target` (the category or stage; null otherwise), `data.before` and `data.after` "
+        "(for `workspace`, the settings that changed by name, a secret only as a hint), "
         "`data.by` (the key's name, or `dashboard`) and `data.forced` (switched to automatic "
         "before it was ready). `lead` is null."
     ),

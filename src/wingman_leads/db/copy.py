@@ -5,8 +5,9 @@ the source is opened read-only and never written. The copy is then a file of its
 preview's migrations, worker and drafts touch only it.
 
 What the source's own system set over the API (where replies and events go, and their secrets:
-`integration_settings`, BW-129) is removed from the copy, so a preview never posts to that
-system or signs with its secrets.
+`integration_settings`, BW-129) and its workspaces' own settings (`workspace_settings`, BW-120)
+are removed from the copy, so a preview never posts to that system, sends through its number or
+signs with its secrets, and starts without the source's WINGMAN_SECRETS_KEY.
 """
 
 import os
@@ -49,7 +50,7 @@ def copy_database(source: Path, target: Path) -> str:
             to_db = sqlite3.connect(partial)
             try:
                 from_db.backup(to_db)
-                _drop_integration(to_db)
+                _drop_settings(to_db)
             finally:
                 to_db.close()
             os.replace(partial, target)
@@ -58,13 +59,14 @@ def copy_database(source: Path, target: Path) -> str:
     return revision
 
 
-def _drop_integration(db: sqlite3.Connection) -> None:
-    """Clears the copied integration settings (a source from before 0034 has no such table)."""
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'integration_settings'"
-    ).fetchone():
-        db.execute("DELETE FROM integration_settings")
-        db.commit()
+def _drop_settings(db: sqlite3.Connection) -> None:
+    """Clears the copied settings that reach outside (an older source lacks some tables)."""
+    for table in ("integration_settings", "workspace_settings"):
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone():
+            db.execute(f"DELETE FROM {table}")
+    db.commit()
 
 
 def _read_only(path: Path) -> sqlite3.Connection:

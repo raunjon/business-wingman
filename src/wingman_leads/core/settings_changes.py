@@ -7,6 +7,9 @@ validates and commits. Before calling it, the change is added to the session as 
 the setter's own commit, or not at all when the setter refuses (the caller rolls back). A change
 that leaves the setting as it was is neither kept nor sent.
 
+A workspace's own settings (BW-120) are changed through `core/workspace_settings.py`, which keeps
+the change with `record`, as setting `workspace`.
+
 A switch to automatic before the category or stage is ready is marked `forced`: the page allows
 it, as it always has; the API refuses it unless asked to force it.
 """
@@ -24,7 +27,7 @@ from wingman_leads.core.reply_wait import clear_wait, current_wait, save_wait, s
 from wingman_leads.db.models import SettingsChange
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import Knowledge
-from wingman_leads.settings import Settings
+from wingman_leads.settings import WorkspaceFields
 
 DASHBOARD = "dashboard"
 
@@ -88,7 +91,7 @@ def stage_mode(
 
 
 def drafting(
-    session: Session, settings: Settings, model: str, effort: str, *, now: datetime, who: Who
+    session: Session, settings: WorkspaceFields, model: str, effort: str, *, now: datetime, who: Who
 ) -> None:
     """Raises ValueError as `drafting.save_choice` does."""
     choice = current_choice(session, settings)
@@ -150,11 +153,28 @@ def _note(
     *,
     forced: bool = False,
 ) -> None:
-    if before == after:
-        return
+    if before != after:
+        record(session, setting, target, before, after, who, now, forced=forced)
+
+
+def record(
+    session: Session,
+    setting: str,
+    target: str | None,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    who: Who,
+    now: datetime,
+    *,
+    forced: bool = False,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    events_on: bool | None = None,
+) -> None:
+    """Add a change and its event to the session, for the caller to commit with the change
+    itself. `events_on`: see `events.emit_global`."""
     session.add(
         SettingsChange(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=workspace_id,
             at=now,
             setting=setting,
             target=target,
@@ -177,6 +197,8 @@ def _note(
             "forced": forced,
         },
         now,
+        workspace_id=workspace_id,
+        on=events_on,
     )
 
 

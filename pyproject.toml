@@ -8,6 +8,7 @@ requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
     "anthropic>=2.22.0",
+    "cryptography>=51.0.1",
     "fastapi>=0.168.2",
     "httpx>=0.29.0",
     "itsdangerous>=2.2.0",

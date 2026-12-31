@@ -304,7 +304,8 @@ class CategorySetting(Base):
 
 class SettingsChange(InWorkspace, Base):
     """One change to how Wingman behaves (BW-90): a category's or stage's mode, the drafting
-    model and effort, or the reply wait, with who made it. Written in the change's own commit,
+    model and effort, the reply wait, or a workspace's own settings (BW-120: secrets as hints
+    only), with who made it. Written in the change's own commit,
     with its `settings.changed` event."""
 
     __tablename__ = "settings_changes"
@@ -312,9 +313,9 @@ class SettingsChange(InWorkspace, Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
-    # category_mode, stage_mode, drafting or reply_wait
+    # category_mode, stage_mode, drafting, reply_wait or workspace
     setting: Mapped[str] = mapped_column(String(20))
-    # The category's or stage's id; None for drafting and the reply wait.
+    # The category's or stage's id; None for the others.
     target: Mapped[str | None] = mapped_column(String(64))
     before: Mapped[dict[str, Any]] = mapped_column(JSON)
     after: Mapped[dict[str, Any]] = mapped_column(JSON)
@@ -369,6 +370,24 @@ class IntegrationSetting(InWorkspace, Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     # The name of the API key that set them.
     updated_by: Mapped[str] = mapped_column(String(60))
+
+
+class WorkspaceSetting(Base):
+    """One of a workspace's own settings (BW-120, core/workspace_settings.py), by its name in
+    `settings.WorkspaceFields`. No row: not set (for the default workspace, `.env`'s value
+    applies)."""
+
+    __tablename__ = "workspace_settings"
+
+    workspace_id: Mapped[int] = _workspace_key()
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # As text; a secret's is ciphertext (core/secrets.py).
+    value: Mapped[str] = mapped_column(Text)
+    # What may be shown of a secret; null for a setting that isn't one.
+    hint: Mapped[str | None] = mapped_column(String(20))
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # The key's name, or "dashboard".
+    changed_by: Mapped[str] = mapped_column(String(60))
 
 
 class SentOfferings(InWorkspace, Base):

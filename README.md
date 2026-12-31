@@ -352,9 +352,9 @@ curl -X PUT https://wingman.example.com/api/integration \
        "events": {"url": "https://your-system.example.com/wingman/events", "secret": "..."}}'
 ```
 
-Send both parts every time; each replaces the last, and `null` clears one. Each address must be `http://` or `https://` and each secret at least 32 characters (`openssl rand -hex 32`); anything else is `422` and changes nothing. Make the secrets in your system and keep them there: Wingman never shows one again. `GET /api/integration` says what applies now, without the secrets: `{"relay": {"send_url", "secret_set", "source"}, "events": {"url", "secret_set", "source"}, "updated_at"}`, where `source` is `api` (set here), `env` (from `.env`) or null (nothing set).
+Send both parts every time; each replaces the last, and `null` clears one. Each address must be `http://` or `https://` and each secret at least 32 characters (`openssl rand -hex 32`); anything else is `422` and changes nothing. Make the secrets in your system and keep them there: Wingman never shows one again. `GET /api/integration` says what applies now, without the secrets: `{"relay": {"send_url", "secret_set", "source"}, "events": {"url", "secret_set", "source"}, "updated_at"}`, where `source` is `api` (set here), `settings` (stored in the [workspace's settings](#configuration)), `env` (from `.env`) or null (nothing set).
 
-What your system sets here wins over `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/`EVENTS_SECRET` in `.env`; with a part set to `null`, `.env`'s values apply again. Those stay for running Wingman without a system that sets them. The Settings page shows each address and where it came from.
+What your system sets here wins over `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/`EVENTS_SECRET` in `.env`, and over the same settings stored for the workspace; with a part set to `null`, those apply again. Those stay for running Wingman without a system that sets them. The Settings page shows each address and where it came from.
 
 ### Messages
 
@@ -574,7 +574,7 @@ Once your system sets an events address and secret with [`PUT /api/integration`]
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
 | `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, new offerings at `offerings_url`, offerings your system sent (`PUT /api/offerings`) or forgot (`DELETE`), or a sync from the knowledge repo. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`, `sync`, `sent`) |
 | `knowledge.synced` | With `KNOWLEDGE_REPO` set, the knowledge was synced from a new commit on the repo's base branch (sent after `knowledge.changed` when files changed). `lead` is null | `commit` (the commit now live), `version` |
-| `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`), `target`, `before`, `after`, `by` (the key's name, or `dashboard`), `forced` |
+| `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`, or a [workspace's own settings](#configuration) did. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`, `workspace`), `target`, `before`, `after` (for `workspace`, only the settings that changed, a secret as a hint), `by` (the key's name, or `dashboard`), `forced` |
 | `setup.proposal_ready` | A setup run finished (from the Setup page or `POST /api/setup/runs`). `lead` is null | `run_id`, `proposal_id` (null when it failed before proposing), `error`, `cost_usd` |
 | `template.status_changed` | Meta reviewed a submitted template draft, or changed its category; an approved one is in templates.yaml by then. `lead` is null | `draft_id`, `name`, `language`, `meta_id`, `status`, `reason`, `category`, `recategorised` |
 
@@ -594,35 +594,46 @@ with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` 
 
 ## Configuration
 
-All settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
+Settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
+
+They are of two kinds. **The host's settings** are for the whole Wingman process and are only ever read from `.env`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DASHBOARD_PASSWORD` | *required* | Password for the dashboard. |
+| `SESSION_SECRET` | *required* | Signs the login cookie. Any long random string. |
+| `DATABASE_URL` | `sqlite:///./data/wingman.db` | SQLite or Postgres (`postgresql+psycopg://...`). `docker compose` sets its own Postgres address. |
+| `NTFY_URL` | | An [ntfy](https://ntfy.sh) server (`https://ntfy.sh`, or your own) for push notifications; also needs a topic (`NTFY_TOPIC`, below). |
+| `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
+| `WINGMAN_API_KEY` | | An API key for your own system (at least 32 characters), kept as the key "from .env". Prefer keys made on the Settings page; see [Use Wingman from your own system](#use-wingman-from-your-own-system). |
+| `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
+| `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
+| `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
+| `OFFERINGS_REFRESH_SECONDS` | `300` | How often offerings from `offerings_url` are fetched again. |
+| `KNOWLEDGE_SYNC_SECONDS` | `300` | How often the base branch is checked for a new commit. |
+| `WINGMAN_SECRETS_KEY` | | Encrypts the secrets workspaces store in the database: `openssl rand -base64 32`. Needed once one is stored (below). |
+| `WHATSAPP_GRAPH_VERSION` | `v23.0` | Graph API version for every call. |
+| `OFFERINGS_SAVED_COPY` | `./data/offerings.json` (`/data/offerings.json` in Docker) | Where the last accepted offerings are kept, for a start while the API is down. |
+
+**A workspace's settings** belong to one business. Those in `.env` are the default workspace's (the only one a new or upgraded Wingman has):
 
 | Setting | Default | What it does |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | | Claude API key. Not needed with `DRAFTER=fake`. |
-| `DASHBOARD_PASSWORD` | *required* | Password for the dashboard. |
-| `SESSION_SECRET` | *required* | Signs the login cookie. Any long random string. |
-| `DATABASE_URL` | `sqlite:///./data/wingman.db` | SQLite or Postgres (`postgresql+psycopg://...`). `docker compose` sets its own Postgres address. |
 | `KNOWLEDGE_DIR` | `./examples/eventco` | The knowledge folder. `docker compose` mounts it into the app, writable, so the dashboard can save edits. |
 | `WINGMAN_MODEL` | cheapest: `claude-haiku-5-5` | Starting Claude model for drafts: `claude-haiku-5-5`, `claude-sonnet-5-5` or `claude-opus-5-5`. A model chosen on the Settings page is stored in the database and takes over. |
 | `WINGMAN_EFFORT` | `medium` | Starting effort: `low`, `medium` or `high`. Also changeable on the Settings page. |
 | `DRAFTER` | `claude` | `claude`, or `fake` to run without an API key. |
-| `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
-| `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
-| `WINGMAN_API_KEY` | | An API key for your own system (at least 32 characters), kept as the key "from .env". Prefer keys made on the Settings page; see [Use Wingman from your own system](#use-wingman-from-your-own-system). |
+| `NTFY_TOPIC` | | The topic a push notification goes to when a draft needs you. Anyone who knows it can read them, so it is kept as a secret. |
 | `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. Only if no system sets them over the API: values set with `PUT /api/integration` win over these. |
 | `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. Only if no system sets them over the API: values set with `PUT /api/integration` win over these. |
-| `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
-| `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
-| `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |
 | `AUTO_READY_MIN_UNEDITED_RATE` | `0.9` | ...and sent at least this share of them unedited. |
 | `OFFERINGS_API_TOKEN` | | Sent as a bearer token when `settings.yaml` sets `offerings_url`. Only if no system sends the offerings over the API (`PUT /api/offerings`). |
-| `OFFERINGS_REFRESH_SECONDS` | `300` | How often offerings from `offerings_url` are fetched again. |
 | `KNOWLEDGE_REPO` | | A GitHub repo (`owner/name`) the knowledge follows; see [Knowledge in a GitHub repo](#knowledge-in-a-github-repo). Unset: the folder is the knowledge. |
 | `KNOWLEDGE_BRANCH` | `master` | The repo's base branch: what is live. |
 | `KNOWLEDGE_PATH` | `knowledge` | The folder in the repo that holds the knowledge files (empty for the repo's root). |
 | `KNOWLEDGE_GITHUB_TOKEN` | | A fine-grained GitHub token for that one repo (Contents: Read and write; Pull requests: Read and write), required with `KNOWLEDGE_REPO`. Never shown or logged. |
-| `KNOWLEDGE_SYNC_SECONDS` | `300` | How often the base branch is checked for a new commit. |
 | `KNOWLEDGE_DRAFT_BRANCH` | `wingman/draft` | The branch the editor's and API's changes are committed to until published. Must differ from `KNOWLEDGE_BRANCH`. |
 | `KNOWLEDGE_COMMIT_NAME` | `Wingman` | The author name of Wingman's draft commits. |
 | `KNOWLEDGE_COMMIT_EMAIL` | `wingman@users.noreply.github.com` | The author email of Wingman's draft commits. |
@@ -630,8 +641,10 @@ All settings come from `.env` (or the environment). [`.env.example`](.env.exampl
 | `KNOWLEDGE_WEBHOOK_SECRET` | | The secret (at least 32 characters) of the repo's GitHub webhook, so a push to the base branch syncs at once. The webhook URL is `PUBLIC_BASE_URL` + `/webhooks/github`. |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | | The WhatsApp Business Account that holds the number and its templates. With `WHATSAPP_ACCESS_TOKEN` alone (no number connected), it lets Wingman read your templates. |
-| `WHATSAPP_GRAPH_VERSION` | `v23.0` | Graph API version for every call. |
-| `OFFERINGS_SAVED_COPY` | `./data/offerings.json` (`/data/offerings.json` in Docker) | Where the last accepted offerings are kept, for a start while the API is down. |
+
+A workspace's settings can also be stored in the database, one set per workspace; nothing in the dashboard or API sets them yet. For the default workspace a stored value wins over `.env`, and `.env` applies wherever nothing is stored, so an existing deployment changes nothing. Any other workspace has only what is stored for it: it never gets a value, a token or a folder from `.env`. They are checked by the same rules as `.env` (both or neither for the relay and the events, secrets of at least 32 characters) as a whole, and a change that doesn't pass writes nothing. Each change is kept in the settings history and sent as `settings.changed`. It applies without a restart, except where the knowledge comes from (the `KNOWLEDGE_*` settings and `OFFERINGS_API_TOKEN`), which is read at the next start.
+
+Stored secrets (tokens, secrets, the Claude key and the ntfy topic) are encrypted with `WINGMAN_SECRETS_KEY` and never shown again, only a hint such as their last four characters. Without the key none can be stored, and once one is, Wingman refuses to start without the key it was stored with. Keep a copy of it apart from the database: a lost key can't be recovered, and changing it isn't supported yet (the secrets would have to be set again). `wingman check`, and `wingman templates refresh` with a folder argument (or without `DASHBOARD_PASSWORD` and `SESSION_SECRET` set), read only `.env`.
 
 ## How it works
 

@@ -32,7 +32,8 @@ What becomes an event:
   `setup.proposal_ready`;
 - Meta's decision on a submitted template draft (`setup_agent/submission.py`) →
   `template.status_changed`;
-- a change to a mode, the drafting choice or the reply wait (`core/settings_changes.py`) →
+- a change to a mode, the drafting choice or the reply wait (`core/settings_changes.py`), or to a
+  workspace's own settings (`core/workspace_settings.py`, BW-120: secrets as hints only) →
   `settings.changed`.
 
 The last seven are about no lead: `lead` is null.
@@ -133,15 +134,24 @@ def emit_knowledge_synced(session: Session, version: str, commit: str, at: datet
     emit_global(session, "knowledge.synced", {"version": version, "commit": commit}, at)
 
 
-def emit_global(session: Session, type: str, data: dict[str, Any], at: datetime) -> None:
+def emit_global(
+    session: Session,
+    type: str,
+    data: dict[str, Any],
+    at: datetime,
+    *,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    on: bool | None = None,
+) -> None:
     """Add one event about no lead (`lead` null): knowledge, setup and templates (BW-88, BW-89).
-    Does nothing when events are off."""
-    if not enabled(session):
+    Does nothing when events are off: for the default workspace the session says, for another its
+    own settings do (`on`)."""
+    if not (enabled(session) if on is None else on):
         return
     event_id = str(uuid.uuid4())
     session.add(
         Event(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=workspace_id,
             event_id=event_id,
             type=type,
             lead_id=None,
