@@ -43,12 +43,17 @@ from wingman_leads.core import (
     stages,
     template_sends,
 )
-from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
+from wingman_leads.core.delivery import (
+    NOT_DELIVERED,
+    alert,
+    apply_waiting_reports,
+    workspaces_with_reports,
+)
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
 from wingman_leads.db.base import utcnow
 from wingman_leads.db.models import CategorySetting, Draft, Lead, Message
-from wingman_leads.db.scope import for_workspace
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
 
@@ -130,6 +135,8 @@ class WorkerThread(threading.Thread):
                 api_keys.prune(session, now)
         except Exception as error:
             log.error("pruning API usage failed: %s", type(error).__name__)
+        # Before the drafting, which can take minutes.
+        self._apply_other_reports(now)
         try:
             with deps.session_factory() as session:
                 return process_due(
@@ -146,6 +153,38 @@ class WorkerThread(threading.Thread):
             stack = "".join(traceback.format_tb(error.__traceback__))
             log.error("worker pass failed: %s\n%s", type(error).__name__, stack)
             return []
+
+    def _apply_other_reports(self, now: datetime) -> None:
+        """The other workspaces' waiting delivery reports (BW-123), which need no knowledge: their
+        messages go out through the API whether or not their leads are drafted for. The default
+        workspace's are applied by `process_due`. One workspace's failure stops no other's."""
+        deps = self._deps
+        try:
+            with deps.session_factory() as session:
+                waiting = workspaces_with_reports(session)
+        except Exception as error:
+            log.error("finding waiting delivery reports failed: %s", type(error).__name__)
+            return
+        for workspace_id in waiting:
+            if workspace_id == DEFAULT_WORKSPACE_ID:
+                continue
+            try:
+                k = deps.knowledge_for(workspace_id)
+                with deps.session_factory() as session:
+                    _apply_waiting_reports(
+                        session,
+                        now,
+                        k.version if k else "",
+                        deps.notifier_for(workspace_id),
+                        deps.settings.public_base_url,
+                        workspace_id,
+                    )
+            except Exception as error:
+                log.error(
+                    "workspace %d: applying waiting delivery reports failed: %s",
+                    workspace_id,
+                    type(error).__name__,
+                )
 
 
 def process_due(
@@ -168,7 +207,7 @@ def process_due(
     claim that has already expired.
     """
     workspace_id = core.workspace_id
-    _apply_waiting_reports(session, now, knowledge, notifier, base_url, workspace_id)
+    _apply_waiting_reports(session, now, knowledge.version, notifier, base_url, workspace_id)
     _rescore_interest(session, now, knowledge, workspace_id)
 
     due_ids = session.scalars(
@@ -228,7 +267,7 @@ def _rescore_interest(session: Session, now: datetime, k: Knowledge, workspace_i
 def _apply_waiting_reports(
     session: Session,
     now: datetime,
-    k: Knowledge,
+    knowledge_version: str,
     notifier: Notifier,
     base_url: str,
     workspace_id: int,
@@ -236,7 +275,7 @@ def _apply_waiting_reports(
     """Delivery reports that arrived before their message was stored; see `core.delivery`."""
     try:
         failures = apply_waiting_reports(
-            session, now=now, knowledge_version=k.version, workspace_id=workspace_id
+            session, now=now, knowledge_version=knowledge_version, workspace_id=workspace_id
         )
         session.commit()
     except Exception:

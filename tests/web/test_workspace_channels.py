@@ -34,9 +34,10 @@ from wingman_leads.channels.relay import verify_signature
 from wingman_leads.core import actions, events
 from wingman_leads.core.event_sender import EventSender, EventThread
 from wingman_leads.core.settings_changes import Who
-from wingman_leads.core.worker import process_due
+from wingman_leads.core.worker import WorkerThread, process_due
 from wingman_leads.db.models import (
     CategorySetting,
+    DeliveryReport,
     Draft,
     Event,
     Lead,
@@ -599,6 +600,65 @@ def test_a_status_report_moves_only_the_workspaces_own_message(world, two):
     assert response.status_code == 200
     now = {m.workspace_id: m.delivery_status for m in rows(world, Message) if m.id in ids.values()}
     assert now == {acme.id: "sent", bolt.id: "delivered"}
+
+
+def early_failure(world: World, space: Space) -> int:
+    """The workspace's system reports a message failed, then records the message; its lead."""
+    early = world.client.post(
+        "/api/messages/early/status?by=external_id", headers=space.key, json={"status": "failed"}
+    )
+    assert early.status_code == 200 and early.json()["message_id"] is None, early.text
+    stored = world.client.post(
+        "/api/messages/outbound",
+        headers=space.key,
+        json={"external_lead_id": "lead-1", "external_message_id": "early", "text": "Hello"},
+    )
+    assert stored.status_code == 200, stored.text
+    return stored.json()["lead_id"]
+
+
+def test_the_worker_applies_every_workspaces_early_reports(world, net, two):
+    """A report that beat its message is applied once the message is stored, with no knowledge."""
+    leads = {space.id: early_failure(world, space) for space in two}
+
+    WorkerThread(deps(world), interval=1).run_once(now=world.clock())
+
+    sent = rows(world, Message, Message.direction == "out")
+    assert {(m.workspace_id, m.delivery_status) for m in sent} == {(i, "failed") for i in leads}
+    assert rows(world, DeliveryReport) == []
+    drafts = rows(world, Draft, Draft.status == "pending")
+    assert {d.workspace_id: d.lead_id for d in drafts} == leads
+    titles = sorted(a.headers["Title"].split("]")[0] for a in net.to("ntfy.example.com"))
+    assert titles == ["[Acme", "[Bolt"]
+
+
+def test_one_workspaces_trouble_or_suspension_leaves_the_others_reports_applied(
+    world, two, monkeypatch, caplog
+):
+    acme, bolt = two
+    third = make(world, "cove")
+    for space in (acme, bolt, third):
+        early_failure(world, space)
+    assert admin(world, "post", "/bolt/suspend").status_code == 200
+    d = deps(world)
+    real = d.notifier_for
+
+    def broken(workspace_id):
+        if workspace_id == acme.id:
+            raise RuntimeError("a-secret")
+        return real(workspace_id)
+
+    monkeypatch.setattr(d, "notifier_for", broken)
+    WorkerThread(d, interval=1).run_once(now=world.clock())
+
+    assert owners(world, DeliveryReport) == {acme.id, bolt.id}
+    assert "a-secret" not in caplog.text
+    monkeypatch.undo()
+    admin(world, "post", "/bolt/resume")
+    WorkerThread(d, interval=1).run_once(now=world.clock() + timedelta(hours=2))
+    assert rows(world, DeliveryReport) == []
+    sent = rows(world, Message, Message.direction == "out")
+    assert {m.delivery_status for m in sent} == {"failed"}
 
 
 # ---------------------------------------------------------------- events

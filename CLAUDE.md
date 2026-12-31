@@ -44,7 +44,9 @@ new kind of bug.
     default workspace's. Channels, templates and alerts are per workspace: take them from
     `deps.core_for`, `templates_source_for` and `notifier_for`, never `deps.core`; a core knows
     only its own workspace's leads. One workspace's slow endpoint must hold up no other's: no
-    shared lock, thread or open transaction while posting (`core/event_sender.py`).
+    shared lock, thread or open transaction while posting (`core/event_sender.py`). Opening
+    a route to every workspace also opens what it leaves for later (a buffered delivery report):
+    check that the background pass that finishes it covers every workspace.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade

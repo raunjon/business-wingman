@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
 from wingman_leads.core.events import emit, message_data
-from wingman_leads.db.models import DeliveryReport, Draft, Lead, Message
+from wingman_leads.db.models import DeliveryReport, Draft, Lead, Message, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.notify.base import NOTIFY_TITLE, Notifier
 
@@ -129,6 +129,20 @@ def record_status(
         session.flush()
         return None
     return None  # it exists and this report is no step forward
+
+
+def workspaces_with_reports(session: Session) -> list[int]:
+    """The workspaces with a report waiting: a query about no single workspace. A suspended one's
+    wait until it is resumed."""
+    table = DeliveryReport.__table__
+    waiting = select(table.c.workspace_id)
+    return list(
+        session.scalars(
+            select(Workspace.id)
+            .where(Workspace.id.in_(waiting), Workspace.status != "suspended")
+            .order_by(Workspace.id)
+        )
+    )
 
 
 def apply_waiting_reports(
