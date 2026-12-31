@@ -138,6 +138,7 @@ def all_chats(
     order: Literal["activity", "urgent", "interest"] = "activity",
     limit: int | None = None,
     offset: int = 0,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> list[ChatSummary]:
     """Every lead's chat (or only `lead_ids`', or those matching `filters`), the most recent
     activity first (a lead without messages by when it was created). With `page` (from 1), only
@@ -148,7 +149,7 @@ def all_chats(
     has waited longest. `order="interest"` puts warm leads first, then cool (with leads not
     worked out yet), then cold, each the one that wrote last first (BW-77). A `priority`
     filter needs `rules`."""
-    parts = _ChatParts()
+    parts = _ChatParts(workspace_id)
     query = parts.where(
         for_workspace(
             select(
@@ -162,7 +163,7 @@ def all_chats(
                 parts.newest_draft.c.categories,
             ),
             Lead,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         ),
         lead_ids,
         filters,
@@ -218,11 +219,12 @@ def count_chats(
     *,
     filters: ChatFilter | None = None,
     rules: PriorityRules | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> int:
     """How many chats `all_chats` would list with these filters, over every page. One query."""
-    parts = _ChatParts()
+    parts = _ChatParts(workspace_id)
     inner = parts.where(
-        for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID), None, filters, rules
+        for_workspace(select(Lead.id), Lead, workspace_id), None, filters, rules
     ).subquery()
     return session.scalar(select(func.count()).select_from(inner)) or 0
 
@@ -238,7 +240,7 @@ BY_INTEREST = (
 )
 
 
-def offering_leads(choice: OfferingChoice):
+def offering_leads(choice: OfferingChoice, workspace_id: int):
     """The condition for leads about `choice` (see `OfferingChoice`); agrees with
     `core.lead_offerings.current_many`."""
     how = case((LeadOffering.how == "owner", 0), (LeadOffering.how == "ad", 1), else_=2)
@@ -252,7 +254,7 @@ def offering_leads(choice: OfferingChoice):
                 .label("rank"),
             ),
             LeadOffering,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         )
         .where(
             LeadOffering.how.in_(("owner", "ad", "model")),
@@ -271,7 +273,8 @@ class _ChatParts:
     """The joins every chat query shares: per-lead counts, the newest message, the pending
     draft, our newest reply and the newest draft's categories."""
 
-    def __init__(self) -> None:
+    def __init__(self, workspace_id: int) -> None:
+        self._workspace_id = workspace_id
         # Resolution goes by id (see `Lead.resolved_up_to_message_id`), so this does too.
         unresolved_in = (Message.direction == "in") & (
             Message.id > func.coalesce(Lead.resolved_up_to_message_id, 0)
@@ -289,7 +292,7 @@ class _ChatParts:
                     ).label("waiting_since"),
                 ),
                 Message,
-                DEFAULT_WORKSPACE_ID,
+                workspace_id,
             )
             .join(Lead, Lead.id == Message.lead_id)
             .group_by(Message.lead_id)
@@ -308,7 +311,7 @@ class _ChatParts:
                 .label("rank"),
             ),
             Message,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         ).subquery()
         self.newest = select(ranked.c.id, ranked.c.lead_id).where(ranked.c.rank == 1).subquery()
         # A new message supersedes the pending draft, so there is at most one; the newest wins.
@@ -322,7 +325,7 @@ class _ChatParts:
                     .label("rank"),
                 ),
                 Draft,
-                DEFAULT_WORKSPACE_ID,
+                workspace_id,
             )
             .where(Draft.status == "pending")
             .subquery()
@@ -332,7 +335,7 @@ class _ChatParts:
             .where(pending_ranked.c.rank == 1)
             .subquery()
         )
-        self.newest_draft = _newest_drafts()
+        self.newest_draft = _newest_drafts(workspace_id)
         self.last = aliased(Message, name="last_message")
         self.reply = aliased(Message, name="last_reply")
         self.pending = aliased(Draft, name="pending_draft")
@@ -387,16 +390,16 @@ class _ChatParts:
         if filters.interest is not None:
             query = query.where(Lead.interest == filters.interest)
         if filters.offering is not None:
-            query = query.where(offering_leads(filters.offering))
+            query = query.where(offering_leads(filters.offering, self._workspace_id))
         if filters.stages is not None:
             query = query.where(Lead.stage.in_(sorted(filters.stages)))
         if filters.open_only:
             query = query.where(Lead.lost_at.is_(None))
         if filters.q:
             q = filters.q.strip()
-            in_messages = for_workspace(
-                select(Message.lead_id), Message, DEFAULT_WORKSPACE_ID
-            ).where(_finds(Message.body, q))
+            in_messages = for_workspace(select(Message.lead_id), Message, self._workspace_id).where(
+                _finds(Message.body, q)
+            )
             query = query.where(
                 or_(
                     _finds(Lead.display_name, q),
@@ -479,7 +482,7 @@ def _position_postgres(element, compiler, **kw):
     return f"strpos({compiler.process(element.clauses, **kw)})"
 
 
-def _newest_drafts():
+def _newest_drafts(workspace_id: int):
     """Each lead's newest draft: its lead and categories."""
     ranked = for_workspace(
         select(
@@ -490,30 +493,30 @@ def _newest_drafts():
             .label("rank"),
         ),
         Draft,
-        DEFAULT_WORKSPACE_ID,
+        workspace_id,
     ).subquery()
     return select(ranked.c.lead_id, ranked.c.categories).where(ranked.c.rank == 1).subquery()
 
 
-def open_by_category(session: Session) -> dict[str, int]:
+def open_by_category(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> dict[str, int]:
     """How many open chats are about each category (by its newest draft), largest first. One
     query, however many leads; a chat in several categories counts in each."""
-    newest = _newest_drafts()
+    newest = _newest_drafts(workspace_id)
     last_in = (
         for_workspace(
             select(Message.lead_id, func.max(Message.id).label("last_in_id")),
             Message,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         )
         .where(Message.direction == "in")
         .group_by(Message.lead_id)
         .subquery()
     )
-    pending = for_workspace(select(Draft.lead_id), Draft, DEFAULT_WORKSPACE_ID).where(
+    pending = for_workspace(select(Draft.lead_id), Draft, workspace_id).where(
         Draft.status == "pending"
     )
     rows = session.execute(
-        for_workspace(select(newest.c.categories), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(newest.c.categories), Lead, workspace_id)
         .join(Lead, Lead.id == newest.c.lead_id)
         .outerjoin(last_in, last_in.c.lead_id == Lead.id)
         .where(
@@ -528,11 +531,11 @@ def open_by_category(session: Session) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
-def pending_queue(session: Session) -> list[Draft]:
+def pending_queue(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> list[Draft]:
     """Drafts waiting for the owner, oldest first (ties in creation order)."""
     return list(
         session.scalars(
-            for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Draft), Draft, workspace_id)
             .where(Draft.status == "pending")
             .order_by(Draft.created_at, Draft.id)
         )
@@ -540,15 +543,20 @@ def pending_queue(session: Session) -> list[Draft]:
 
 
 def lead_view(
-    session: Session, lead_id: int, *, now: datetime, limit: int | None = None
+    session: Session,
+    lead_id: int,
+    *,
+    now: datetime,
+    limit: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> LeadView:
     """One lead's conversation with its drafts: every message, or the newest `limit`.
     Raises `LookupError` for an unknown lead."""
-    lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID)
+    lead = get_in_workspace(session, Lead, lead_id, workspace_id)
     if lead is None:
         raise LookupError(f"no lead with id {lead_id}")
     newest_first = (
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message), Message, workspace_id)
         .where(Message.lead_id == lead_id)
         .order_by(Message.id.desc())
     )
@@ -557,7 +565,7 @@ def lead_view(
     messages = list(reversed(session.scalars(newest_first).all()))
     total = (
         session.scalar(
-            for_workspace(select(func.count()), Message, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(select(func.count()), Message, workspace_id).where(
                 Message.lead_id == lead_id
             )
         )
@@ -565,7 +573,7 @@ def lead_view(
     )
     drafts = list(
         session.scalars(
-            for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Draft), Draft, workspace_id)
             .where(Draft.lead_id == lead_id)
             .order_by(Draft.id)
         )

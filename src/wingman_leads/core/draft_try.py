@@ -79,6 +79,7 @@ def try_draft(
     lead_id: int | None = None,
     message: str | None = None,
     api_key_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> TryResult:
     """Draft a reply from the live and the draft knowledge. Raises `TryRefused`."""
     store = holder.drafts if holder.repo is not None else None
@@ -102,8 +103,8 @@ def try_draft(
     with sessions() as session:
         try:
             if lead_id is not None:
-                live_in = _lead_inputs(session, lead_id, live_k)
-                draft_in = _lead_inputs(session, lead_id, draft_k)
+                live_in = _lead_inputs(session, lead_id, live_k, workspace_id)
+                draft_in = _lead_inputs(session, lead_id, draft_k, workspace_id)
             else:
                 one = [HistoryItem(direction="in", text=text[:MAX_MESSAGE], kind="text", at=now)]
                 live_in = draft_in = _Inputs(one, None, None, None)
@@ -114,7 +115,14 @@ def try_draft(
     draft_out = _run(drafter, draft_k, draft_in, now)
     with sessions() as session:
         for outcome in (live_out, draft_out):
-            spend.record_run(session, outcome, kind="draft_try", at=now, api_key_id=api_key_id)
+            spend.record_run(
+                session,
+                outcome,
+                kind="draft_try",
+                at=now,
+                api_key_id=api_key_id,
+                workspace_id=workspace_id,
+            )
         session.commit()
     return TryResult(
         live=_side(live_out, live_k, now),
@@ -124,12 +132,12 @@ def try_draft(
     )
 
 
-def _lead_inputs(session: Session, lead_id: int, k: Knowledge) -> _Inputs:
-    lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID)
+def _lead_inputs(session: Session, lead_id: int, k: Knowledge, workspace_id: int) -> _Inputs:
+    lead = get_in_workspace(session, Lead, lead_id, workspace_id)
     if lead is None:
         raise TryRefused("unknown_lead", NOT_A_LEAD)
     recent = session.scalars(
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message), Message, workspace_id)
         .where(Message.lead_id == lead_id)
         .order_by(Message.id.desc())
         .limit(HISTORY_MESSAGES)
@@ -140,7 +148,7 @@ def _lead_inputs(session: Session, lead_id: int, k: Knowledge) -> _Inputs:
         HistoryItem(direction=m.direction, text=m.body, kind=m.kind, at=m.created_at)
         for m in reversed(recent)
     ]
-    link = lead_offerings.current(session, lead_id, k)
+    link = lead_offerings.current(session, lead_id, k, workspace_id)
     facts = lead_facts.for_lead(session, lead, link.offering if link else None, k)
     status = lead_status.for_lead(session, lead, k)
     return _Inputs(

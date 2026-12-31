@@ -39,18 +39,25 @@ class Link:
         return self.offering.id
 
 
-def current(session: Session, lead_id: int, k: Knowledge) -> Link | None:
+def current(
+    session: Session, lead_id: int, k: Knowledge, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> Link | None:
     """The lead's offering now, or None when nothing links it and no offering is current."""
-    return current_many(session, [lead_id], k)[lead_id]
+    return current_many(session, [lead_id], k, workspace_id)[lead_id]
 
 
-def current_many(session: Session, lead_ids: Iterable[int], k: Knowledge) -> dict[int, Link | None]:
+def current_many(
+    session: Session,
+    lead_ids: Iterable[int],
+    k: Knowledge,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> dict[int, Link | None]:
     """`current` for several leads, in one query."""
     ids = list(dict.fromkeys(lead_ids))
     rows: dict[int, list[LeadOffering]] = defaultdict(list)
     if ids:
         found = session.scalars(
-            for_workspace(select(LeadOffering), LeadOffering, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(LeadOffering), LeadOffering, workspace_id)
             .where(LeadOffering.lead_id.in_(ids))
             .order_by(LeadOffering.id)
         )
@@ -68,19 +75,30 @@ def choice(k: Knowledge, offering_id: str) -> OfferingChoice | None:
     return OfferingChoice(offering_id, frozenset(o.id for o in k.offerings), now_on)
 
 
-def from_ad(session: Session, lead_id: int, ad_id: str | None, k: Knowledge, now: datetime) -> None:
+def from_ad(
+    session: Session,
+    lead_id: int,
+    ad_id: str | None,
+    k: Knowledge,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> None:
     """Link the lead to the offering its click-to-WhatsApp ad maps to. Only the first link
     counts: a lead already linked by an ad or by the owner keeps it; an ad that isn't in
     `path.yaml` `ads` changes nothing."""
     if not ad_id or k.path is None:
         return
     offering_id = next((a.offering for a in k.path.ads if a.ad_id == ad_id), None)
-    if offering_id is None or _offering(k, offering_id) is None or _settled(session, lead_id, k):
+    if (
+        offering_id is None
+        or _offering(k, offering_id) is None
+        or _settled(session, lead_id, k, workspace_id)
+    ):
         return
-    _before_change(session, lead_id, k, now)
+    _before_change(session, lead_id, k, now, workspace_id)
     session.add(
         LeadOffering(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=workspace_id,
             lead_id=lead_id,
             offering_id=offering_id,
             how="ad",
@@ -92,26 +110,35 @@ def from_ad(session: Session, lead_id: int, ad_id: str | None, k: Knowledge, now
 
 
 def from_model(
-    session: Session, lead_id: int, offering_id: str | None, k: Knowledge, now: datetime
+    session: Session,
+    lead_id: int,
+    offering_id: str | None,
+    k: Knowledge,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> None:
     """Record the model's guess, unless an ad or the owner settled the lead's offering, the
     offering isn't in the knowledge, or it is the guess already recorded."""
     if offering_id:
         offering_id = offering_id.removeprefix("offering:")
-    if not offering_id or _offering(k, offering_id) is None or _settled(session, lead_id, k):
+    if (
+        not offering_id
+        or _offering(k, offering_id) is None
+        or _settled(session, lead_id, k, workspace_id)
+    ):
         return
     last = session.scalar(
-        for_workspace(select(LeadOffering.offering_id), LeadOffering, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(LeadOffering.offering_id), LeadOffering, workspace_id)
         .where(LeadOffering.lead_id == lead_id, LeadOffering.how == "model")
         .order_by(LeadOffering.id.desc())
         .limit(1)
     )
     if last == offering_id:
         return
-    _before_change(session, lead_id, k, now)
+    _before_change(session, lead_id, k, now, workspace_id)
     session.add(
         LeadOffering(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=workspace_id,
             lead_id=lead_id,
             offering_id=offering_id,
             how="model",
@@ -121,7 +148,14 @@ def from_model(
     session.flush()
 
 
-def choose(session: Session, lead_id: int, offering_id: str, k: Knowledge, now: datetime) -> None:
+def choose(
+    session: Session,
+    lead_id: int,
+    offering_id: str,
+    k: Knowledge,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> None:
     """The owner's choice (also how a suggestion is confirmed). Raises ValueError for an
     offering that isn't in the knowledge. Choosing the owner's current choice again changes
     nothing.
@@ -133,23 +167,21 @@ def choose(session: Session, lead_id: int, offering_id: str, k: Knowledge, now: 
         raise ValueError(f"unknown offering '{offering_id}'")
     # Locked first, as receiving a message and publishing a draft do, so they take turns.
     lead = session.scalars(
-        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
-        .where(Lead.id == lead_id)
-        .with_for_update()
+        for_workspace(select(Lead), Lead, workspace_id).where(Lead.id == lead_id).with_for_update()
     ).one()
-    before = current(session, lead_id, k)
+    before = current(session, lead_id, k, workspace_id)
     last = session.scalar(
-        for_workspace(select(LeadOffering.offering_id), LeadOffering, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(LeadOffering.offering_id), LeadOffering, workspace_id)
         .where(LeadOffering.lead_id == lead_id, LeadOffering.how == "owner")
         .order_by(LeadOffering.id.desc())
         .limit(1)
     )
     if last == offering_id:
         return
-    _before_change(session, lead_id, k, now)
+    _before_change(session, lead_id, k, now, workspace_id)
     session.add(
         LeadOffering(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=workspace_id,
             lead_id=lead_id,
             offering_id=offering_id,
             how="owner",
@@ -172,13 +204,13 @@ def _resolve(lead_id: int, rows: list[LeadOffering], k: Knowledge) -> Link | Non
     return Link(lead_id, now_on, "current", suggested=False) if now_on else None
 
 
-def _settled(session: Session, lead_id: int, k: Knowledge) -> bool:
+def _settled(session: Session, lead_id: int, k: Knowledge, workspace_id: int) -> bool:
     """Whether the owner or an ad links the lead to an offering still in the knowledge. A link
     to a removed offering is skipped by `_resolve`, so it mustn't block new links either."""
     known = [o.id for o in k.offerings]
     return (
         session.scalar(
-            for_workspace(select(LeadOffering.id), LeadOffering, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(LeadOffering.id), LeadOffering, workspace_id)
             .where(
                 LeadOffering.lead_id == lead_id,
                 LeadOffering.how.in_(_SETTLED),
@@ -194,11 +226,13 @@ def _offering(k: Knowledge, offering_id: str) -> Offering | None:
     return next((o for o in k.offerings if o.id == offering_id), None)
 
 
-def _before_change(session: Session, lead_id: int, k: Knowledge, now: datetime) -> None:
+def _before_change(
+    session: Session, lead_id: int, k: Knowledge, now: datetime, workspace_id: int
+) -> None:
     """A confirmation already sent counts for the offering the lead was on then (BW-82): judged
     before the lead's offering changes, not at the next worker pass."""
     from wingman_leads.core import conversions  # it reads this module
 
-    lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID)
+    lead = get_in_workspace(session, Lead, lead_id, workspace_id)
     if lead is not None:
         conversions.detect(session, lead, k, now)

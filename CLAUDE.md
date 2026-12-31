@@ -39,9 +39,16 @@ new kind of bug.
     `db/scope.py` (`for_workspace`, `get_in_workspace`) and every insert sets it
     (`tests/db/test_scope.py` checks both). Uniqueness is within a workspace. Scope the select that
     reads the table, never an outer select of subqueries or an outer-joined model. An API route's
-    workspace is its key's (`web.api.workspace_of`); one that uses the process's knowledge, channels
-    or Claude client declares it with `needs(...)`, or another workspace's key would act on the
-    default workspace's.
+    workspace is its key's (`web.api.workspace_of`); one that uses the process's channels or Claude
+    client declares it with `needs(...)`, or another workspace's key would act on the default
+    workspace's. Knowledge and settings are each workspace's own: a route declares
+    `needs("knowledge")` and reads `holder_of(request)` and `resolved_of(request)`, never
+    `deps.holder` or `deps.resolved`, which are the default workspace's.
+  - **Replaced objects:** a holder (or store) rebuilt when settings change can still be in the hands
+    of a request that got it before. Every method of the old one that writes a row or calls
+    GitHub checks, inside the lock, that it wasn't retired: the rows are the new one's now.
+  - **What a record was made on:** when settings change, compare everything that says where a record
+    belongs (the knowledge's repo, base branch and folder: `drafts.repo_source`), not only the repo.
   - **Workspace settings:** a business's own settings are read from the resolved settings (stored
     over `.env`), before any branch on them, in CLI commands too. While a change is being saved,
     what depends on it (whether events are on) is judged by the settings as changed, not by those

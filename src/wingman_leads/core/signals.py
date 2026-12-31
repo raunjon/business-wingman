@@ -43,11 +43,12 @@ def verified(
     up_to_message_id: int,
     signals: list[Signal],
     listed: Sequence[SignalDef] = BUILTIN_SIGNALS,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> list[tuple[Signal, int]]:
     """The listed signals whose quote is in the lead's text messages up to `up_to_message_id`,
     each with the newest such message's id. One per type: the first the model gave."""
     messages = session.execute(
-        for_workspace(select(Message.id, Message.body), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message.id, Message.body), Message, workspace_id)
         .where(
             Message.lead_id == lead_id,
             Message.direction == "in",
@@ -86,17 +87,19 @@ def checked(
     return kept
 
 
-def current(session: Session, lead_id: int) -> list[LeadSignal]:
+def current(
+    session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> list[LeadSignal]:
     """The lead's latest signal of each type, newest first."""
     latest = (
-        for_workspace(select(func.max(LeadSignal.id)), LeadSignal, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(func.max(LeadSignal.id)), LeadSignal, workspace_id)
         .where(LeadSignal.lead_id == lead_id)
         .group_by(LeadSignal.type)
         .scalar_subquery()
     )
     return list(
         session.scalars(
-            for_workspace(select(LeadSignal), LeadSignal, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(LeadSignal), LeadSignal, workspace_id)
             .where(LeadSignal.id.in_(latest))
             .order_by(LeadSignal.id.desc())
         )
@@ -111,18 +114,20 @@ def record(
     draft_id: int | None,
     now: datetime,
     listed: Sequence[SignalDef] = BUILTIN_SIGNALS,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> list[LeadSignal]:
     """Store the verified signals that are new or changed for this lead; return them."""
     if not signals:
         return []
-    known = {s.type: s for s in current(session, lead_id)}
+    known = {s.type: s for s in current(session, lead_id, workspace_id)}
     stored = []
-    for signal, message_id in verified(session, lead_id, up_to_message_id, signals, listed):
+    kept = verified(session, lead_id, up_to_message_id, signals, listed, workspace_id)
+    for signal, message_id in kept:
         before = known.get(signal.type)
         if before is not None and (before.strength, before.kind) == (signal.strength, signal.kind):
             continue
         row = LeadSignal(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=workspace_id,
             lead_id=lead_id,
             type=signal.type,
             strength=signal.strength,

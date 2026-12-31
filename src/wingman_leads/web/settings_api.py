@@ -21,8 +21,17 @@ from wingman_leads.channels.whatsapp_cloud import CheckError
 from wingman_leads.core import settings_changes
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
 from wingman_leads.web import webhooks
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, needs, workspace_of
+from wingman_leads.web.api import (
+    PREFIX,
+    ApiError,
+    ErrorBody,
+    holder_of,
+    needs,
+    resolved_of,
+    workspace_of,
+)
 from wingman_leads.web.settings_page import (
     category_stats_for,
     stage_stats_for,
@@ -179,12 +188,13 @@ _NOT_READY = {
 )
 def get_settings(request: Request) -> SettingsOut:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
+    ours, workspace_id = resolved_of(request), workspace_of(request)
     descriptions = {c.id: c.description for c in k.categories}
     with deps.session_factory() as session:
-        choice = current_choice(session, deps.resolved)
-        wait = current_wait(session, k.settings.debounce_seconds)
-        whatsapp = whatsapp_status(session, deps)
+        choice = current_choice(session, ours, workspace_id)
+        wait = current_wait(session, k.settings.debounce_seconds, workspace_id)
+        whatsapp = whatsapp_status(session, deps, workspace_id)
         return SettingsOut(
             knowledge_version=k.version,
             categories=[
@@ -197,7 +207,7 @@ def get_settings(request: Request) -> SettingsOut:
                     replied_myself=c.replied_myself,
                     handled_outside=c.handled_outside,
                 )
-                for c in category_stats_for(session, deps)
+                for c in category_stats_for(session, deps, workspace_id, k)
             ],
             stages=[
                 StageOut(
@@ -209,7 +219,7 @@ def get_settings(request: Request) -> SettingsOut:
                     dismissed=s.dismissed,
                     asks_for_money=s.asks_for_money,
                 )
-                for s in stage_stats_for(session, deps)
+                for s in stage_stats_for(session, deps, workspace_id, k)
             ],
             drafting=DraftingOut(
                 model=choice.model,
@@ -234,8 +244,8 @@ def get_settings(request: Request) -> SettingsOut:
                 last_report_at=whatsapp.last_report_at,
             ),
             ready_when=Thresholds(
-                min_decided=deps.resolved.auto_ready_min_decided,
-                min_unedited_rate=deps.resolved.auto_ready_min_unedited_rate,
+                min_decided=ours.auto_ready_min_decided,
+                min_unedited_rate=ours.auto_ready_min_unedited_rate,
             ),
         )
 
@@ -254,14 +264,16 @@ def get_settings(request: Request) -> SettingsOut:
 )
 def set_category_mode(request: Request, category_id: str, body: ModeBody) -> CategoryOut:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     category = next((c for c in k.categories if c.id == category_id), None)
     if category is None:
         raise ApiError(404, "category_not_found", "No category with this id in the knowledge.")
     if body.mode == "auto" and category.sensitive:
         raise ApiError(422, "sensitive", "A sensitive category's replies always go to a person.")
     with deps.session_factory() as session:
-        stats = _find(category_stats_for(session, deps), "category_id", category_id)
+        stats = _find(
+            category_stats_for(session, deps, workspace_of(request), k), "category_id", category_id
+        )
         _check_ready(body, stats)
         settings_changes.category_mode(
             session,
@@ -271,6 +283,7 @@ def set_category_mode(request: Request, category_id: str, body: ModeBody) -> Cat
             now=deps.clock(),
             who=_who(request),
             ready=stats.ready_for_auto,
+            **_whose(request),
         )
     return next(c for c in get_settings(request).categories if c.id == category_id)
 
@@ -285,9 +298,11 @@ def set_category_mode(request: Request, category_id: str, body: ModeBody) -> Cat
 )
 def set_stage_mode(request: Request, stage_id: str, body: ModeBody) -> StageOut:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     with deps.session_factory() as session:
-        stats = _find(stage_stats_for(session, deps), "stage_id", stage_id)
+        stats = _find(
+            stage_stats_for(session, deps, workspace_of(request), k), "stage_id", stage_id
+        )
         if stats is None:
             raise ApiError(
                 404, "stage_not_found", "No assistant stage with this id sends a template."
@@ -301,6 +316,7 @@ def set_stage_mode(request: Request, stage_id: str, body: ModeBody) -> StageOut:
             now=deps.clock(),
             who=_who(request),
             ready=stats.ready_for_auto,
+            **_whose(request),
         )
     return next(s for s in get_settings(request).stages if s.id == stage_id)
 
@@ -317,7 +333,13 @@ def set_drafting(request: Request, body: DraftingBody) -> DraftingOut:
     with deps.session_factory() as session:
         try:
             settings_changes.drafting(
-                session, deps.resolved, body.model, body.effort, now=deps.clock(), who=_who(request)
+                session,
+                resolved_of(request),
+                body.model,
+                body.effort,
+                now=deps.clock(),
+                who=_who(request),
+                **_whose(request),
             )
         except ValueError as exc:
             raise ApiError(422, "invalid_choice", str(exc)) from None
@@ -337,9 +359,10 @@ def set_reply_wait(request: Request, body: ReplyWaitBody) -> ReplyWaitOut:
         settings_changes.reply_wait(
             session,
             None if body.seconds is None else str(body.seconds),
-            knowledge_seconds=deps.holder.current.settings.debounce_seconds,
+            knowledge_seconds=holder_of(request).current.settings.debounce_seconds,
             now=deps.clock(),
             who=_who(request),
+            **_whose(request),
         )
     return get_settings(request).reply_wait
 
@@ -407,6 +430,17 @@ def history(request: Request) -> History:
 def _who(request: Request) -> settings_changes.Who:
     caller = request.state.api_key
     return settings_changes.Who(by=caller.name, api_key_id=caller.id)
+
+
+def _whose(request: Request) -> dict[str, Any]:
+    """The workspace a change is made in, and whether its `settings.changed` has somewhere to go
+    (for the default the session says, core/events.py)."""
+    workspace_id = workspace_of(request)
+    default = workspace_id == DEFAULT_WORKSPACE_ID
+    return dict(
+        workspace_id=workspace_id,
+        events_on=None if default else resolved_of(request).events_configured,
+    )
 
 
 def _find(stats, field: str, wanted: str):

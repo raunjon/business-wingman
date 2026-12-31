@@ -372,6 +372,9 @@ class Settings(WorkspaceFields, DatabaseSettings, TemplatesSettings):
     # the last accepted copy is kept for a start while the API is down.
     offerings_refresh_seconds: float = Field(default=300, gt=0)
     offerings_saved_copy: Path = Path("./data/offerings.json")
+    # Where the knowledge folders of workspaces other than the default are (BW-122), each named
+    # after its workspace's slug. The default workspace's is KNOWLEDGE_DIR.
+    knowledge_root: Path = Path("./knowledge/workspaces")
 
     # The messaging API for a business's own system: sent as a bearer token. Unset, there is no
     # API at all (its routes answer 404).

@@ -81,7 +81,7 @@ def rescore(
 ) -> LeadInterest | None:
     """Work out the lead's interest now and store it on the lead; return the snapshot written
     when the level changed (None when it didn't)."""
-    current = {s.type: s for s in signals.current(session, lead.id)}
+    current = {s.type: s for s in signals.current(session, lead.id, lead.workspace_id)}
     level, reasons = evaluate(rules, current, lead.last_inbound_at, now)
     changed = level != lead.interest
     before_level, before_reasons = lead.interest, list(lead.interest_reasons or [])
@@ -94,7 +94,7 @@ def rescore(
     if not changed:
         return None
     snapshot = LeadInterest(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=lead.workspace_id,
         lead_id=lead.id,
         level=level,
         reasons=reasons,

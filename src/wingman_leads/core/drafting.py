@@ -23,11 +23,9 @@ from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.settings import WorkspaceFields
 
 
-def _row(session: Session) -> DraftingSetting | None:
+def _row(session: Session, workspace_id: int) -> DraftingSetting | None:
     """The workspace's only row, if it has one."""
-    return session.scalar(
-        for_workspace(select(DraftingSetting), DraftingSetting, DEFAULT_WORKSPACE_ID)
-    )
+    return session.scalar(for_workspace(select(DraftingSetting), DraftingSetting, workspace_id))
 
 
 def starting_choice(settings: WorkspaceFields) -> DraftingChoice:
@@ -35,8 +33,10 @@ def starting_choice(settings: WorkspaceFields) -> DraftingChoice:
     return DraftingChoice(settings.wingman_model or CHEAPEST.id, settings.wingman_effort)
 
 
-def current_choice(session: Session, settings: WorkspaceFields) -> DraftingChoice:
-    row = _row(session)
+def current_choice(
+    session: Session, settings: WorkspaceFields, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> DraftingChoice:
+    row = _row(session, workspace_id)
     # A stored model that this version no longer supports falls back to the starting values,
     # rather than failing every draft.
     if row is None or supported_model(row.model) is None:
@@ -44,7 +44,14 @@ def current_choice(session: Session, settings: WorkspaceFields) -> DraftingChoic
     return DraftingChoice(row.model, row.effort)
 
 
-def save_choice(session: Session, model: str, effort: str, *, now: datetime) -> DraftingChoice:
+def save_choice(
+    session: Session,
+    model: str,
+    effort: str,
+    *,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> DraftingChoice:
     """Store the owner's choice. Raises ValueError, in words for the owner, for anything that
     isn't a supported model and effort."""
     if supported_model(model) is None:
@@ -52,10 +59,10 @@ def save_choice(session: Session, model: str, effort: str, *, now: datetime) -> 
         raise ValueError(f"'{model}' is not a model Wingman supports. Choose one of: {names}.")
     if effort not in EFFORTS:
         raise ValueError(f"'{effort}' is not an effort level. Choose low, medium or high.")
-    row = _row(session)
+    row = _row(session, workspace_id)
     if row is None:
         row = DraftingSetting(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=workspace_id,
             model=model,
             effort=effort,
             changed_at=now,
