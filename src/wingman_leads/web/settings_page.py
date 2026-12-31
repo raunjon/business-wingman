@@ -24,6 +24,7 @@ from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
 from wingman_leads.db.models import DeliveryReport, Event, Message, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.holder import ReloadResult
+from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web import webhooks
 from wingman_leads.web.auth import require_login
 
@@ -167,21 +168,32 @@ async def check_whatsapp(request: Request) -> Response:
     return _render(request, whatsapp_check=number)
 
 
-def category_stats_for(session: Session, deps):
+def category_stats_for(
+    session: Session, deps, workspace_id: int = DEFAULT_WORKSPACE_ID, k: Knowledge | None = None
+):
+    """The categories' modes and readiness, with `k`, the knowledge a call already holds (its
+    workspace's live one when left out)."""
+    ours = deps.resolved_for(workspace_id)
     return category_stats(
         session,
-        deps.holder.current,
-        min_decided=deps.resolved.auto_ready_min_decided,
-        min_unedited_rate=deps.resolved.auto_ready_min_unedited_rate,
+        k if k is not None else deps.holders.get(workspace_id).current,
+        min_decided=ours.auto_ready_min_decided,
+        min_unedited_rate=ours.auto_ready_min_unedited_rate,
+        workspace_id=workspace_id,
     )
 
 
-def stage_stats_for(session: Session, deps):
+def stage_stats_for(
+    session: Session, deps, workspace_id: int = DEFAULT_WORKSPACE_ID, k: Knowledge | None = None
+):
+    """The stages' template modes and readiness; `k` as for `category_stats_for`."""
+    ours = deps.resolved_for(workspace_id)
     return template_sends.stage_stats(
         session,
-        deps.holder.current,
-        min_decided=deps.resolved.auto_ready_min_decided,
-        min_unedited_rate=deps.resolved.auto_ready_min_unedited_rate,
+        k if k is not None else deps.holders.get(workspace_id).current,
+        min_decided=ours.auto_ready_min_decided,
+        min_unedited_rate=ours.auto_ready_min_unedited_rate,
+        workspace_id=workspace_id,
     )
 
 

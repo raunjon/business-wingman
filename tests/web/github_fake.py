@@ -16,7 +16,8 @@ FOLDER = "knowledge/"
 
 
 class GitHub:
-    def __init__(self, files: dict[str, bytes]):
+    def __init__(self, files: dict[str, bytes], repo: str = REPO, token: str = TOKEN):
+        self.repo, self.token = repo, token
         self.commits: dict[str, dict[str, bytes]] = {}
         self.parents: dict[str, str | None] = {}
         # A merge commit's second parent (Wingman catching its PR branch up with the base).
@@ -70,7 +71,7 @@ class GitHub:
         head = pull.get("head_sha") or self.refs.get(pull["head"])
         return {
             "number": number,
-            "html_url": f"https://github.com/{REPO}/pull/{number}",
+            "html_url": f"https://github.com/{self.repo}/pull/{number}",
             "state": pull["state"],
             "merged": pull.get("merged", False),
             "merged_at": pull.get("merged_at"),
@@ -115,10 +116,10 @@ class GitHub:
         return self.commits[self.refs[branch]]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        assert request.headers["Authorization"] == f"Bearer {self.token}"
         if self.fail_status is not None:
             return httpx.Response(self.fail_status, json={"message": "Bad credentials"})
-        path = request.url.path.removeprefix(f"/repos/{REPO}")
+        path = request.url.path.removeprefix(f"/repos/{self.repo}")
         if path.startswith(("/pulls", "/issues/")):
             if request.method != "GET":
                 self.writes.append((request.method, path))

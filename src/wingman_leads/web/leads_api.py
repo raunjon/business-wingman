@@ -34,7 +34,7 @@ from wingman_leads.db.models import (
 from wingman_leads.db.models import LeadOffering as LeadOfferingRow
 from wingman_leads.db.scope import for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, needs, workspace_of
+from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, holder_of, needs, workspace_of
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -134,7 +134,7 @@ def list_leads(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> LeadList:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     about = None
     if offering is not None:
         about = lead_offerings.choice(k, offering)
@@ -150,10 +150,18 @@ def list_leads(
         stages=stages.stage_filter(k.path, stage, to_call),
         open_only=to_call,
     )
+    workspace_id = workspace_of(request)
     with deps.session_factory() as session:
-        total = count_chats(session, filters=filters)
-        chats = all_chats(session, filters=filters, order="interest", limit=limit, offset=offset)
-        links = lead_offerings.current_many(session, [c.lead.id for c in chats], k)
+        total = count_chats(session, filters=filters, workspace_id=workspace_id)
+        chats = all_chats(
+            session,
+            filters=filters,
+            order="interest",
+            limit=limit,
+            offset=offset,
+            workspace_id=workspace_id,
+        )
+        links = lead_offerings.current_many(session, [c.lead.id for c in chats], k, workspace_id)
         leads = [_summary(c, links[c.lead.id], k) for c in chats]
     more = offset + limit < total
     return LeadList(leads=leads, total=total, next_offset=offset + limit if more else None)
@@ -386,7 +394,7 @@ def get_lead(
     request: Request, ref: str, by: _BY = "wingman_id", channel: _CHANNEL = None
 ) -> LeadDetail:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     with deps.session_factory() as session:
         lead = _lookup(session, workspace_of(request), ref, by, channel)
         return _detail(session, lead, k)
@@ -453,11 +461,13 @@ def choose_offering(
     channel: _CHANNEL = None,
 ) -> LeadDetail:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     with deps.session_factory() as session:
         lead = _lookup(session, workspace_of(request), ref, by, channel)
         try:
-            lead_offerings.choose(session, lead.id, body.offering_id, k, deps.clock())
+            lead_offerings.choose(
+                session, lead.id, body.offering_id, k, deps.clock(), lead.workspace_id
+            )
         except ValueError:
             raise ApiError(
                 422, "invalid_request", f"No offering '{body.offering_id}' in the knowledge."
@@ -467,8 +477,8 @@ def choose_offering(
 
 
 def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
-    [chat] = all_chats(session, lead_ids=[lead.id])
-    link = lead_offerings.current(session, lead.id, k)
+    [chat] = all_chats(session, lead_ids=[lead.id], workspace_id=lead.workspace_id)
+    link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
     summary = _summary(chat, link, k)
     history = session.scalars(
         for_workspace(select(LeadOfferingRow), LeadOfferingRow, lead.workspace_id)
@@ -510,7 +520,7 @@ def _detail(session: Session, lead: Lead, k: Knowledge) -> LeadDetail:
         **summary.model_dump(exclude={"offering"}),
         offering=offering,
         facts=_facts(facts),
-        signals=[_signal(s, k) for s in signals.current(session, lead.id)],
+        signals=[_signal(s, k) for s in signals.current(session, lead.id, lead.workspace_id)],
         outcomes=[
             OutcomeOut(
                 outcome=o.outcome, reason=o.reason, stage=o.stage, source=o.source, at=o.created_at

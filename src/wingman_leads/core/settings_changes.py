@@ -52,9 +52,11 @@ def category_mode(
     now: datetime,
     who: Who,
     ready: bool,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    events_on: bool | None = None,
 ) -> None:
     """Raises ValueError as `automation.set_mode` does."""
-    before = _category_mode(session, k, category_id)
+    before = _category_mode(session, k, category_id, workspace_id)
     _note(
         session,
         "category_mode",
@@ -64,8 +66,15 @@ def category_mode(
         who,
         now,
         forced=mode == "auto" and not ready,
+        workspace_id=workspace_id,
+        events_on=events_on,
     )
-    _apply(session, lambda: automation.set_mode(session, category_id, mode, k=k, now=now))
+    _apply(
+        session,
+        lambda: automation.set_mode(
+            session, category_id, mode, k=k, now=now, workspace_id=workspace_id
+        ),
+    )
 
 
 def stage_mode(
@@ -77,9 +86,11 @@ def stage_mode(
     now: datetime,
     who: Who,
     ready: bool,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    events_on: bool | None = None,
 ) -> None:
     """Raises ValueError as `template_sends.set_mode` does."""
-    before = _stage_mode(session, stage_id)
+    before = _stage_mode(session, stage_id, workspace_id)
     _note(
         session,
         "stage_mode",
@@ -89,35 +100,87 @@ def stage_mode(
         who,
         now,
         forced=mode == "auto" and not ready,
+        workspace_id=workspace_id,
+        events_on=events_on,
     )
-    _apply(session, lambda: template_sends.set_mode(session, stage_id, mode, k=k, now=now))
+    _apply(
+        session,
+        lambda: template_sends.set_mode(
+            session, stage_id, mode, k=k, now=now, workspace_id=workspace_id
+        ),
+    )
 
 
 def drafting(
-    session: Session, settings: WorkspaceFields, model: str, effort: str, *, now: datetime, who: Who
+    session: Session,
+    settings: WorkspaceFields,
+    model: str,
+    effort: str,
+    *,
+    now: datetime,
+    who: Who,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    events_on: bool | None = None,
 ) -> None:
     """Raises ValueError as `drafting.save_choice` does."""
-    choice = current_choice(session, settings)
+    choice = current_choice(session, settings, workspace_id)
     before = {"model": choice.model, "effort": choice.effort}
-    _note(session, "drafting", None, before, {"model": model, "effort": effort}, who, now)
-    _apply(session, lambda: save_choice(session, model, effort, now=now))
+    _note(
+        session,
+        "drafting",
+        None,
+        before,
+        {"model": model, "effort": effort},
+        who,
+        now,
+        workspace_id=workspace_id,
+        events_on=events_on,
+    )
+    _apply(session, lambda: save_choice(session, model, effort, now=now, workspace_id=workspace_id))
 
 
 def reply_wait(
-    session: Session, seconds: str | None, *, knowledge_seconds: int, now: datetime, who: Who
+    session: Session,
+    seconds: str | None,
+    *,
+    knowledge_seconds: int,
+    now: datetime,
+    who: Who,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    events_on: bool | None = None,
 ) -> None:
     """`seconds` None clears the page's value (settings.yaml applies again). Raises ValueError
     as `reply_wait.save_wait` does."""
-    before = _wait(session, knowledge_seconds)
+    before = _wait(session, knowledge_seconds, workspace_id)
     if seconds is None:
         after = {"seconds": knowledge_seconds, "from_settings_page": False}
-        _note(session, "reply_wait", None, before, after, who, now)
-        _apply(session, lambda: clear_wait(session))
+        _note(
+            session,
+            "reply_wait",
+            None,
+            before,
+            after,
+            who,
+            now,
+            workspace_id=workspace_id,
+            events_on=events_on,
+        )
+        _apply(session, lambda: clear_wait(session, workspace_id))
         return
     text = seconds.strip()
     after = {"seconds": int(text) if text.isdigit() else text, "from_settings_page": True}
-    _note(session, "reply_wait", None, before, after, who, now)
-    _apply(session, lambda: save_wait(session, text, now=now))
+    _note(
+        session,
+        "reply_wait",
+        None,
+        before,
+        after,
+        who,
+        now,
+        workspace_id=workspace_id,
+        events_on=events_on,
+    )
+    _apply(session, lambda: save_wait(session, text, now=now, workspace_id=workspace_id))
 
 
 def history(session: Session, workspace_id: int, limit: int = 100) -> list[SettingsChange]:
@@ -130,19 +193,22 @@ def history(session: Session, workspace_id: int, limit: int = 100) -> list[Setti
     return list(session.scalars(query))
 
 
-def _category_mode(session: Session, k: Knowledge, category_id: str) -> str:
-    stored = automation._stored_modes(session).get(category_id, "approval")
+def _category_mode(session: Session, k: Knowledge, category_id: str, workspace_id: int) -> str:
+    stored = automation._stored_modes(session, workspace_id).get(category_id, "approval")
     category = next((c for c in k.categories if c.id == category_id), None)
     return "approval" if category is not None and category.sensitive else stored
 
 
-def _stage_mode(session: Session, stage_id: str) -> str:
-    return template_sends._stored_modes(session, DEFAULT_WORKSPACE_ID).get(stage_id, "approval")
+def _stage_mode(session: Session, stage_id: str, workspace_id: int) -> str:
+    return template_sends._stored_modes(session, workspace_id).get(stage_id, "approval")
 
 
-def _wait(session: Session, knowledge_seconds: int) -> dict[str, Any]:
-    wait = current_wait(session, knowledge_seconds)
-    return {"seconds": wait.seconds, "from_settings_page": stored_seconds(session) is not None}
+def _wait(session: Session, knowledge_seconds: int, workspace_id: int) -> dict[str, Any]:
+    wait = current_wait(session, knowledge_seconds, workspace_id)
+    return {
+        "seconds": wait.seconds,
+        "from_settings_page": stored_seconds(session, workspace_id) is not None,
+    }
 
 
 def _note(
@@ -155,9 +221,22 @@ def _note(
     now: datetime,
     *,
     forced: bool = False,
+    workspace_id: int,
+    events_on: bool | None,
 ) -> None:
     if before != after:
-        record(session, setting, target, before, after, who, now, forced=forced)
+        record(
+            session,
+            setting,
+            target,
+            before,
+            after,
+            who,
+            now,
+            forced=forced,
+            workspace_id=workspace_id,
+            events_on=events_on,
+        )
 
 
 def record(

@@ -29,7 +29,15 @@ from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.db.models import Draft, DraftStatus, Lead, Message
 from wingman_leads.db.scope import for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge
-from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody, needs, workspace_of
+from wingman_leads.web.api import (
+    MAX_TEXT,
+    PREFIX,
+    ApiError,
+    ErrorBody,
+    holder_of,
+    needs,
+    workspace_of,
+)
 
 log = logging.getLogger(__name__)
 
@@ -268,7 +276,7 @@ def list_drafts(
 def get_draft(draft_id: int, request: Request) -> DraftDetail:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        return _detail(session, workspace_of(request), draft_id, deps.holder.current)
+        return _detail(session, workspace_of(request), draft_id, holder_of(request).current)
 
 
 @router.post(
@@ -286,7 +294,7 @@ def check_draft(draft_id: int, body: CheckBody, request: Request) -> DraftCheck:
         draft = get_in_workspace(session, Draft, draft_id, workspace_of(request))
         if draft is None:
             raise ApiError(404, "unknown_draft", "There is no draft with this id.")
-        marks, failures = _judged(draft, body.text, deps.holder.current)
+        marks, failures = _judged(draft, body.text, holder_of(request).current)
     return DraftCheck(fact_marks=marks, check_failures=failures)
 
 

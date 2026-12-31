@@ -68,6 +68,10 @@ class FakeGit:
         self.parents[sha] = parent
         return sha
 
+    def find_pull(self, head, state="all") -> None:
+        """No pull requests in this repo."""
+        return None
+
     def set_branch(self, branch, commit) -> None:
         self.refs[branch] = commit
 

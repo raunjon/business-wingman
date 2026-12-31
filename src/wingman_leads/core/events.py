@@ -40,7 +40,8 @@ The last seven are about no lead: `lead` is null.
 
 An event belongs to the workspace of what changed, and is written only when that workspace has
 somewhere to send its own (BW-123): the session's `on` is asked about each workspace a commit
-touched, so one workspace's change is never written for, or sent to, another.
+touched, so one workspace's change is never written for, or sent to, another. The events about no
+lead (a workspace's knowledge and settings) are its own the same way.
 
 A draft written and discarded in the same transaction (the lead wrote again while it was being
 drafted) is no event: nobody was ever asked to approve it.
@@ -123,21 +124,38 @@ def emit(session: Session, type: str, lead: Lead, data: dict[str, Any], at: date
 
 
 def emit_knowledge_changed(
-    session: Session, version: str, files: list[str], how: str, at: datetime
+    session: Session,
+    version: str,
+    files: list[str],
+    how: str,
+    at: datetime,
+    *,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    on: bool | None = None,
 ) -> None:
     """A new knowledge version went live (BW-88): its id, the files that changed and how
     (`save`, `reload`, `restore`, `start` for files changed in the folder while Wingman was
     down, `refresh` for offerings fetched again from `offerings_url`, or `sent` for offerings
     the business's own system sent or forgot over the API (BW-130); those two with no files).
     Not about a lead. Does nothing when events are off."""
-    emit_global(session, "knowledge.changed", {"version": version, "files": files, "how": how}, at)
+    data = {"version": version, "files": files, "how": how}
+    emit_global(session, "knowledge.changed", data, at, workspace_id=workspace_id, on=on)
 
 
-def emit_knowledge_synced(session: Session, version: str, commit: str, at: datetime) -> None:
+def emit_knowledge_synced(
+    session: Session,
+    version: str,
+    commit: str,
+    at: datetime,
+    *,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+    on: bool | None = None,
+) -> None:
     """The knowledge was synced from its GitHub repo (BW-111): the commit now live and the
     knowledge version it went live as. Sent with the version kept for it. Does nothing when
     events are off."""
-    emit_global(session, "knowledge.synced", {"version": version, "commit": commit}, at)
+    data = {"version": version, "commit": commit}
+    emit_global(session, "knowledge.synced", data, at, workspace_id=workspace_id, on=on)
 
 
 def emit_global(

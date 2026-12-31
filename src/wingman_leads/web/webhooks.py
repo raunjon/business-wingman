@@ -310,7 +310,9 @@ def _apply_templates(
     holder = deps.holder_for(workspace_id)
     if holder is None:
         # It has submitted none either: drafting one needs the knowledge.
-        log.info("WhatsApp webhook: template updates skipped, the workspace has no knowledge yet")
+        log.info(
+            "WhatsApp webhook: template updates skipped, the workspace's knowledge isn't ready"
+        )
         return []
     decisions = []
     with deps.session_factory() as session:

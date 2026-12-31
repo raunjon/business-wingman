@@ -22,7 +22,7 @@ from wingman_leads.core.stats import PERIODS, overview_numbers
 from wingman_leads.core.views import count_chats
 from wingman_leads.db.models import Event
 from wingman_leads.db.scope import for_workspace, get_in_workspace
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, needs, workspace_of
+from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, holder_of, needs, workspace_of
 from wingman_leads.web.leads_page import start_of_day
 from wingman_leads.web.overview_page import tile_filters
 
@@ -113,12 +113,14 @@ def get_conversions(
     if since and until and since > until:
         raise ApiError(422, "invalid_range", "`from` must not be after `to`.")
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     zone = k.settings.zone
     start = datetime.combine(since, time(), zone) if since else None
     end = datetime.combine(until + timedelta(days=1), time(), zone) if until else None
     with deps.session_factory() as session:
-        rows, total = conversions.funnels(session, k, since=start, until=end)
+        rows, total = conversions.funnels(
+            session, k, since=start, until=end, workspace_id=workspace_of(request)
+        )
     return Conversions(
         since=since,
         until=until,
@@ -130,16 +132,20 @@ def get_conversions(
 @metrics.get("/overview", response_model=Overview, responses=_AUTH, summary="The Overview")
 def get_overview(request: Request) -> Overview:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     now = deps.clock()
     rules = priority.rules(k, now)
     today = start_of_day(now, k.settings.zone)
     with deps.session_factory() as session:
         counts = {
-            key: count_chats(session, filters=filters, rules=rules)
+            key: count_chats(
+                session, filters=filters, rules=rules, workspace_id=workspace_of(request)
+            )
             for key, _label, filters, _params in tile_filters(today)
         }
-        numbers = overview_numbers(session, now=now, zone=k.settings.zone)
+        numbers = overview_numbers(
+            session, now=now, zone=k.settings.zone, workspace_id=workspace_of(request)
+        )
     return Overview(
         at=now,
         chats=Chats(**counts),

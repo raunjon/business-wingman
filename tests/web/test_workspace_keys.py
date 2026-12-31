@@ -2,6 +2,7 @@
 route in the OpenAPI document, so a new one is covered as soon as it exists."""
 
 import json
+import shutil
 from datetime import timedelta
 
 import pytest
@@ -9,7 +10,7 @@ from sqlalchemy import select
 from test_workspaces import KEY as ENV_KEY
 from test_workspaces import MARK, add_other_workspace
 from test_workspaces import OTHER_KEY as FIRST_KEY
-from world import START, World
+from world import EVENTCO, START, World
 
 from wingman_leads.core import api_keys
 from wingman_leads.db.base import Base
@@ -52,11 +53,19 @@ def bearer(secret: str) -> dict:
     return {"Authorization": f"Bearer {secret}"}
 
 
-@pytest.fixture(scope="module")
-def two(tmp_path_factory):
-    """A world whose default workspace has one of everything, and a second, empty workspace.
-    Returns the world, the first's ids and the second's key. Shared: nothing here may change it."""
-    world = World(tmp_path_factory.mktemp("two"), events=True)
+@pytest.fixture(scope="module", params=["with knowledge", "without knowledge"])
+def two(tmp_path_factory, request):
+    """A world whose default workspace has one of everything, and a second, empty workspace, whose
+    knowledge is ready or not. Returns the world, the first's ids and the second's key. Shared:
+    nothing here may change the first."""
+    folder = tmp_path_factory.mktemp("two")
+    if request.param == "with knowledge":
+        shutil.copytree(EVENTCO, folder / "workspaces" / "second")
+    settings = dict(
+        knowledge_root=folder / "workspaces", offerings_saved_copy=folder / "offerings.json"
+    )
+    world = World(folder, events=True, settings=settings)
+    world.second_has_knowledge = request.param == "with knowledge"
     ids = add_other_workspace(world, workspace_id=1)
     with world.factory() as session:
         session.add(Workspace(id=1, slug="default", name="Default", status="active"))
@@ -102,23 +111,30 @@ def rows(world: World) -> dict[str, list]:
 @pytest.mark.parametrize(("method", "path"), ROUTES, ids=lambda v: v)
 def test_a_second_workspaces_key_neither_reads_nor_changes_the_first(two, method, path):
     world, ids, secret = two
-    before = rows(world)
+    before, live = rows(world), world.holder.current
 
     response = call(world, method, path, ids, secret)
 
-    assert rows(world) == before
+    assert rows(world) == before and world.holder.current is live
     assert MARK not in response.text
     if "{" in path:
         # Nothing tells an id that is another workspace's from one that is nobody's.
         unknown = call(world, method, path, None, secret)
         assert (response.status_code, response.json()) == (unknown.status_code, unknown.json())
-    if response.status_code == 409:
-        error = response.json()["error"]
+    error = response.json()["error"] if response.status_code == 409 else dict(code=None)
+    if error["code"] == "not_ready":
+        assert error["missing"] == ["claude"]
+    elif error["code"] in ("not_connected", "message_id_conflict"):
         # Its channels are its own (BW-123): none is connected to check, and the documented
         # message in and message out have the same id.
-        if error["code"] not in ("not_connected", "message_id_conflict"):
-            assert error["code"] == "not_ready"
-            assert error["missing"] and set(error["missing"]) <= {"knowledge", "claude"}
+        pass
+    elif world.second_has_knowledge:
+        # Its own knowledge answers, or refuses the example body.
+        assert error["code"] != "knowledge_not_ready"
+        assert response.status_code in (200, 201, 404, 409, 422), response.text
+    elif error["code"] is not None:
+        assert error["code"] == "knowledge_not_ready"
+        assert any("file is missing" in problem for problem in error["problems"])
     else:
         assert response.status_code == (404 if "{" in path else 200), response.text
 
@@ -302,6 +318,8 @@ def test_the_document_says_what_each_route_needs():
     operations = {(m, p): DOCUMENT["paths"][p][m]["responses"] for m, p in ROUTES}
 
     assert all("workspace_suspended" in r["403"]["description"] for r in operations.values())
-    assert "not_ready" in json.dumps(operations["get", "/api/leads"]["409"])
+    # A message is taken in with or without the workspace's knowledge, as from WhatsApp.
     assert "not_ready" not in json.dumps(operations["post", "/api/messages/inbound"])
+    leads = json.dumps(operations["get", "/api/leads"]["409"])
+    assert "`knowledge_not_ready`" in leads and "`not_ready`" not in leads
     assert "not_ready" not in json.dumps(operations["get", "/api/usage"])

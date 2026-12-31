@@ -32,10 +32,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from wingman_leads.core import settings_changes
-from wingman_leads.core.secrets import SecretBox, hint
+from wingman_leads.core.secrets import SecretBox, SecretsKeyError, hint
 from wingman_leads.core.settings_changes import Who
-from wingman_leads.db.models import WorkspaceSetting
+from wingman_leads.db.models import IntegrationSetting, WorkspaceSetting
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
+from wingman_leads.knowledge.drafts import leave_repo, repo_source
 from wingman_leads.settings import ResolvedSettings, Settings, WorkspaceFields
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,14 @@ SECRETS = frozenset(
 ) | {"ntfy_topic"}
 # Blank is a value for these (the repo's root, no labels); for any other it clears the setting.
 _MAY_BE_BLANK = frozenset({"knowledge_path", "knowledge_pr_labels"})
+
+_SOURCE = ("knowledge_repo", "knowledge_branch", "knowledge_path")
+_DEFAULTS = dict((name, WorkspaceFields.model_fields[name].default) for name in _SOURCE)
+
+NOT_ITS_FOLDER = (
+    "KNOWLEDGE_DIR is only the default workspace's: this workspace's folder is the one named after "
+    "its slug under the host's KNOWLEDGE_ROOT"
+)
 
 Listener = Callable[[int, frozenset[str]], None]
 
@@ -79,6 +88,10 @@ class WorkspaceSettings:
         with factory() as session:
             self._check_key(session)
             stored = self._stored(session, DEFAULT_WORKSPACE_ID)
+            repo = stored.get("knowledge_repo", self._env["knowledge_repo"])
+            # Saves are refused; `.env` can still name a repo a workspace took first.
+            if repo and self._repo_user(session, repo, but=DEFAULT_WORKSPACE_ID) is not None:
+                log.error("KNOWLEDGE_REPO is another workspace's repo too: give each its own")
         before, self._current = self._current, _build({**self._env, **stored})
         self._stored_names = frozenset(stored)
         changed = {n for n in NAMES if getattr(before, n) != getattr(self._current, n)}
@@ -98,6 +111,23 @@ class WorkspaceSettings:
     def resolve(self, session: Session, workspace_id: int) -> ResolvedSettings:
         """`workspace_id`'s settings as stored now, over `.env` for the default workspace only."""
         return self._resolved(workspace_id, self._stored(session, workspace_id))
+
+    def others_repos(self, session: Session) -> list[tuple[int, ResolvedSettings]]:
+        """The settings of each workspace but the default whose knowledge repo has a webhook
+        secret, so a GitHub delivery can be matched to one. About no single workspace; one whose
+        settings can't be read is left out, so it doesn't stop the others' deliveries."""
+        found = []
+        for workspace_id in sorted(_workspaces_with_settings(session)):
+            if workspace_id == DEFAULT_WORKSPACE_ID:
+                continue
+            names = {row.name for row in _rows(session, workspace_id)}
+            if not {"knowledge_repo", "knowledge_webhook_secret"} <= names:
+                continue
+            try:
+                found.append((workspace_id, self.resolve(session, workspace_id)))
+            except (InvalidSettings, SecretsKeyError) as error:
+                log.error("workspace %d: settings not read: %s", workspace_id, type(error).__name__)
+        return found
 
     def on_change(self, listener: Listener) -> None:
         """Call `listener(workspace_id, names)` after each change is committed."""
@@ -157,11 +187,15 @@ class WorkspaceSettings:
         given = {name: _given(name, value) for name, value in changes.items()}
         wanted = {n: v for n, v in {**before, **given}.items() if v is not None}
         resolved = self._resolved(workspace_id, wanted)
+        if workspace_id != DEFAULT_WORKSPACE_ID and given.get("knowledge_dir") is not None:
+            raise InvalidSettings([NOT_ITS_FOLDER])
         # Kept as the rules left them (trimmed, say).
         after = {n: _text(getattr(resolved, n)) if n in wanted else None for n in given}
         changed = frozenset(n for n, value in after.items() if value != before.get(n))
         if not changed:
             return resolved, changed
+        if "knowledge_repo" in changed and resolved.knowledge_repo is not None:
+            self._check_repo_is_free(session, workspace_id, resolved.knowledge_repo)
         if not self._box.has_key and any(n in SECRETS and after[n] is not None for n in changed):
             raise InvalidSettings(
                 ["WINGMAN_SECRETS_KEY is not set in the environment, so no secret can be stored"]
@@ -182,6 +216,9 @@ class WorkspaceSettings:
             row.changed_by = who.by
 
         names = sorted(changed)
+        # By the settings as changed, not those in memory: the change that turns events on
+        # is itself one. Another workspace's goes to its own system only, never the host's.
+        on = resolved.events_configured or _events_set_over_api(session, workspace_id)
         settings_changes.record(
             session,
             "workspace",
@@ -191,11 +228,30 @@ class WorkspaceSettings:
             who,
             now,
             workspace_id=workspace_id,
-            # An address stored in this very change counts at once; else the session says (one set
-            # over the API counts too). Always the workspace's own, never the host's.
-            events_on=workspace_id != DEFAULT_WORKSPACE_ID and resolved.events_configured or None,
+            events_on=on,
         )
+        # From the values as stored: settings saved under older rules may not resolve any more.
+        env = self._env if workspace_id == DEFAULT_WORKSPACE_ID else _DEFAULTS
+        was = [before.get(name, env[name]) for name in _SOURCE]
+        if repo_source(*was) != repo_source(*(getattr(resolved, name) for name in _SOURCE)):
+            leave_repo(session, workspace_id, now, lambda _: on)
         return resolved, changed
+
+    def _check_repo_is_free(self, session: Session, workspace_id: int, repo: str) -> None:
+        """One repo, one workspace: two on it would each open pull requests on the same branches,
+        and a webhook delivery couldn't be told apart (BW-122)."""
+        if self._repo_user(session, repo, but=workspace_id) is not None:
+            raise InvalidSettings([f"KNOWLEDGE_REPO: {repo} is already another workspace's"])
+
+    def _repo_user(self, session: Session, repo: str, but: int) -> int | None:
+        """A workspace other than `but` whose knowledge comes from `repo`. Like `_check_key`, it
+        is about no single workspace."""
+        for other in sorted({DEFAULT_WORKSPACE_ID, *_workspaces_with_settings(session)} - {but}):
+            env = self._env["knowledge_repo"] if other == DEFAULT_WORKSPACE_ID else None
+            stored = {row.name: row.value for row in _rows(session, other)}
+            if _repo_key(stored.get("knowledge_repo", env)) == _repo_key(repo):
+                return other
+        return None
 
     def _resolved(self, workspace_id: int, stored: Mapping[str, str]) -> ResolvedSettings:
         env = self._env if workspace_id == DEFAULT_WORKSPACE_ID else {}
@@ -226,6 +282,19 @@ class WorkspaceSettings:
 def _rows(session: Session, workspace_id: int) -> list[WorkspaceSetting]:
     query = for_workspace(select(WorkspaceSetting), WorkspaceSetting, workspace_id)
     return list(session.scalars(query.execution_options(populate_existing=True)))
+
+
+def _repo_key(repo: str | None) -> str:
+    """GitHub's names ignore case."""
+    return (repo or "").lower()
+
+
+def _events_set_over_api(session: Session, workspace_id: int) -> bool:
+    """`PUT /api/integration` gave an address for events, which wins over these settings."""
+    row = session.scalar(
+        for_workspace(select(IntegrationSetting), IntegrationSetting, workspace_id)
+    )
+    return row is not None and bool(row.events_url and row.events_secret)
 
 
 def _workspaces_with_settings(session: Session) -> list[int]:

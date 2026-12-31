@@ -25,7 +25,15 @@ from wingman_leads.db.models import Lead, LeadBrief, TemplateSend
 from wingman_leads.db.scope import for_workspace
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web import brief_page
-from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody, needs, workspace_of
+from wingman_leads.web.api import (
+    MAX_TEXT,
+    PREFIX,
+    ApiError,
+    ErrorBody,
+    holder_of,
+    needs,
+    workspace_of,
+)
 from wingman_leads.web.approvals import DecidedBy
 from wingman_leads.web.leads_api import _BY, _CHANNEL, _LOOKUP, Interest, LeadStageOut, _lookup
 
@@ -121,7 +129,7 @@ def get_brief(
     deps = request.app.state.deps
     with deps.session_factory() as session:
         lead = _lookup(session, workspace_of(request), ref, by, channel)
-        return _brief(session, lead, deps.holder.current, deps.clock())
+        return _brief(session, lead, holder_of(request).current, deps.clock())
 
 
 @router.put(
@@ -141,11 +149,11 @@ def save_notes(
     deps = request.app.state.deps
     with deps.session_factory() as session:
         lead = _lookup(session, workspace_of(request), ref, by, channel)
-        row = opening.brief_row(session, lead.id)
+        row = opening.brief_row(session, lead.id, lead.workspace_id)
         row.notes = body.notes.strip()
         row.notes_updated_at = deps.clock()
         session.commit()
-        return _brief(session, lead, deps.holder.current, deps.clock())
+        return _brief(session, lead, holder_of(request).current, deps.clock())
 
 
 @router.post(
@@ -161,10 +169,10 @@ def suggest_opening(
     request: Request, ref: str, by: _BY = "wingman_id", channel: _CHANNEL = None
 ) -> Brief:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     with deps.session_factory() as session:
         lead = _lookup(session, workspace_of(request), ref, by, channel)
-        link = lead_offerings.current(session, lead.id, k)
+        link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
         opening.suggest(
             session,
             lead.id,
@@ -174,6 +182,7 @@ def suggest_opening(
             deps.opener,
             deps.clock(),
             api_key_id=request.state.api_key.id,
+            workspace_id=lead.workspace_id,
         )
         session.commit()
         return _brief(session, lead, k, deps.clock())
@@ -426,7 +435,7 @@ def list_proposals(
     request: Request, ref: str, by: _BY = "wingman_id", channel: _CHANNEL = None
 ) -> ProposalList:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     with deps.session_factory() as session:
         lead = _lookup(session, workspace_of(request), ref, by, channel)
         rows = session.scalars(
@@ -514,7 +523,7 @@ def _act(
             acted = template_sends.act_on_proposal(
                 session,
                 deps.core_for(workspace_of(request)),
-                deps.holder.current,
+                holder_of(request).current,
                 lead_id,
                 proposal_id,
                 action,
