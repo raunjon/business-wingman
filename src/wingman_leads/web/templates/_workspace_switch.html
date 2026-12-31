@@ -1,0 +1,24 @@
+{# The workspace the dashboard shows, and the menu to change it (BW-126). Not there with only one:
+   then the dashboard is as it always was. Works without JavaScript. #}
+{%- set all = every_workspace(request) %}
+{%- if all | length > 1 %}
+{%- set now = chosen_workspace(request) %}
+<details class="workspace-switch">
+  <summary><span class="visually-hidden">Workspace: </span><span class="workspace-name">{{ now.name }}</span> <span class="workspace-status{% if now.suspended %} is-suspended{% endif %}">{{ now.status }}</span></summary>
+  <form method="post" action="/workspace" class="workspace-menu">
+    <input type="hidden" name="next" value="{{ after_switch(request.url.path) }}">
+    {% for status, label in [("active", "Active"), ("suspended", "Suspended")] %}
+    {% set group = all | selectattr("status", "equalto", status) | list %}
+    {% if group %}
+    <p class="muted small" id="workspaces-{{ status }}">{{ label }}</p>
+    <ul aria-labelledby="workspaces-{{ status }}">
+      {% for w in group %}
+      <li><button type="submit" name="slug" value="{{ w.slug }}"{% if w.id == now.id %} aria-current="true"{% endif %}>{{ w.name }}</button></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% endfor %}
+    <a href="/workspaces">Manage workspaces</a>
+  </form>
+</details>
+{%- endif %}

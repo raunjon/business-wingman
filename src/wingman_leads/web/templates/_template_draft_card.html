@@ -42,7 +42,7 @@
   {% endif %}
 
   {% if not d.with_meta %}
-  <form method="post" action="/setup/drafts/{{ d.row.id }}/regenerate" class="draft-regenerate">
+  <form method="post" action="/setup/drafts/{{ d.row.id }}/regenerate" class="draft-regenerate">{{ workspace_field(request) }}
     <label class="small" for="note-{{ d.row.id }}">Ask for another version</label>
     <div class="draft-note-row">
       <input id="note-{{ d.row.id }}" name="note" type="text" placeholder="e.g. shorter, mention the venue" value="">
@@ -52,14 +52,14 @@
   {% endif %}
   <div class="setup-actions">
     {% if d.with_meta %}
-    <form method="post" action="/setup/check-templates"><button type="submit" class="button button-quiet" data-busy="Checking…">Check with WhatsApp</button></form>
+    <form method="post" action="/setup/check-templates">{{ workspace_field(request) }}<button type="submit" class="button button-quiet" data-busy="Checking…">Check with WhatsApp</button></form>
     {% else %}
-    <form method="post" action="/setup/drafts/{{ d.row.id }}/discard"><button type="submit" class="button button-quiet">Throw away</button></form>
+    <form method="post" action="/setup/drafts/{{ d.row.id }}/discard">{{ workspace_field(request) }}<button type="submit" class="button button-quiet">Throw away</button></form>
     <a class="button button-quiet" href="/setup/drafts/{{ d.row.id }}">Edit</a>
     {% if d.ready %}
-      {% if can_submit %}<form method="post" action="/setup/drafts/{{ d.row.id }}/submit"><input type="hidden" name="revision" value="{{ d.row.revision }}"><button type="submit" class="button" data-busy="Submitting…">{{ "Submit again" if d.row.meta_id else "Submit to WhatsApp" }}</button></form>
+      {% if can_submit %}<form method="post" action="/setup/drafts/{{ d.row.id }}/submit">{{ workspace_field(request) }}<input type="hidden" name="revision" value="{{ d.row.revision }}"><button type="submit" class="button" data-busy="Submitting…">{{ "Submit again" if d.row.meta_id else "Submit to WhatsApp" }}</button></form>
       {% else %}<span class="small muted">Wingman can't submit without WhatsApp credentials: use <em>Copy for Meta</em> above for your own system.</span>{% endif %}
-    {% elif not d.submitted %}<form method="post" action="/setup/drafts/{{ d.row.id }}/approve"><input type="hidden" name="revision" value="{{ d.row.revision }}"><button type="submit" class="button"{% if not d.can_approve %} disabled title="Fix the problems first"{% endif %}>Approve</button></form>{% endif %}
+    {% elif not d.submitted %}<form method="post" action="/setup/drafts/{{ d.row.id }}/approve">{{ workspace_field(request) }}<input type="hidden" name="revision" value="{{ d.row.revision }}"><button type="submit" class="button"{% if not d.can_approve %} disabled title="Fix the problems first"{% endif %}>Approve</button></form>{% endif %}
     {% endif %}
   </div>
 </section>

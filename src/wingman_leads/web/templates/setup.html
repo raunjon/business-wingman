@@ -12,7 +12,7 @@
     <p class="muted small">Proposal {{ row.id }} · {{ row.created_at.strftime("%-d %b, %H:%M") }} · {{ row.model }}{% if row.cost_usd is not none %} · ${{ "%.2f" | format(row.cost_usd) }}{% endif %}</p>
     {% endif %}
   </div>
-  <form method="post" action="/setup/run">
+  <form method="post" action="/setup/run">{{ workspace_field(request) }}
     <button type="submit" class="button{% if row %} button-quiet{% endif %}"{% if running or not can_run %} disabled{% endif %}>{% if running %}Running…{% elif row %}Run again{% else %}Run setup{% endif %}</button>
   </form>
 </div>
@@ -63,7 +63,7 @@
         {% for gap in row.gaps %}
         <li class="setup-gap"><span class="pill {{ 'pill-bad' if gap.state == 'missing' else 'pill-warn' }}">{{ 'missing' if gap.state == 'missing' else 'not approved' }}</span> <span class="setup-gap-name">{{ words(gap.purpose) }}{% if gap.templates %} <span class="muted small">{{ gap.templates | join(", ") }}</span>{% endif %}</span>
           {% if gap.purpose in drafted %}<a class="small" href="#draft-{{ drafted[gap.purpose] }}">See the draft</a>
-          {% else %}<form method="post" action="/setup/drafts" class="inline-form"><input type="hidden" name="purpose" value="{{ gap.purpose }}"><button type="submit" class="button button-quiet button-small"{% if not can_run %} disabled{% endif %} data-busy="Drafting…">Draft it</button></form>{% endif %}
+          {% else %}<form method="post" action="/setup/drafts" class="inline-form">{{ workspace_field(request) }}<input type="hidden" name="purpose" value="{{ gap.purpose }}"><button type="submit" class="button button-quiet button-small"{% if not can_run %} disabled{% endif %} data-busy="Drafting…">Draft it</button></form>{% endif %}
         </li>
         {% endfor %}
       </ul>
@@ -117,7 +117,7 @@
         {% elif c.state == "rejected" %}
         <span class="pill">Rejected</span>
         {% elif is_latest %}
-        <form method="post" action="/setup/{{ pid }}/approve">
+        <form method="post" action="/setup/{{ pid }}/approve">{{ workspace_field(request) }}
           <input type="hidden" name="change" value="{{ c.id }}">
           <button type="submit" formaction="/setup/{{ pid }}/reject" class="button button-quiet"{% if locked %} disabled{% endif %}>Reject</button>
           <button type="submit" class="button"{% if locked %} disabled{% endif %}>Approve</button>
@@ -141,7 +141,7 @@
 </div>
 
 {% if is_latest and open %}
-<form method="post" action="/setup/{{ pid }}/approve" class="setup-bar">
+<form method="post" action="/setup/{{ pid }}/approve" class="setup-bar">{{ workspace_field(request) }}
   <input type="hidden" name="all" value="1">
   <span class="muted small">{{ open | length }} change{{ "" if open | length == 1 else "s" }} left</span>
   <button type="submit" formaction="/setup/{{ pid }}/reject" class="button button-quiet"{% if locked %} disabled{% endif %}>Reject all</button>

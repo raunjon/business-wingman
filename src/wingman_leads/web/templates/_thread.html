@@ -31,7 +31,7 @@
       {%- if item.buttons and item.tap_as %}
       <div class="msg-buttons" role="group" aria-label="Tap a button to answer">
         {%- for title in item.buttons %}
-        <form method="post" action="/simulator/send" hx-post="/simulator/send" hx-target="#thread" hx-swap="innerHTML">
+        <form method="post" action="/simulator/send" hx-post="/simulator/send" hx-target="#thread" hx-swap="innerHTML">{{ workspace_field(request) }}
           <input type="hidden" name="lead" value="{{ item.tap_as }}">
           <button type="submit" class="msg-button" name="text" value="{{ title }}">{{ title }}</button>
         </form>

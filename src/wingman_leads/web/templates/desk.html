@@ -2,7 +2,7 @@
 {% block title %}{% if lead %}{{ lead.name }} · {% endif %}Wingman{% endblock %}
 {% block main_class %}desk mode-{{ mode }}{% if info_open %} info-open{% endif %}{% endblock %}
 {% block content %}
-{% from "_thread.html" import thread_item %}
+{% from "_thread.html" import thread_item with context %}
 {% include "_desk_list.html" %}
 
 <section class="pane-chat" aria-label="Conversation">

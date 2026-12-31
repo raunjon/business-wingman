@@ -30,7 +30,7 @@
 
 <div class="row-actions">
   {% if can_refresh %}
-  <form method="post" action="/knowledge/templates/refresh">
+  <form method="post" action="/knowledge/templates/refresh">{{ workspace_field(request) }}
     <button type="submit" class="button">Refresh from WhatsApp</button>
   </form>
   {% endif %}

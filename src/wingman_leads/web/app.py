@@ -76,12 +76,14 @@ from wingman_leads.web import (
     knowledge_page,
     leads_page,
     overview_page,
+    page_workspace,
     settings_page,
     setup_page,
     simulator,
     template_drafts,
     template_page,
     webhooks,
+    workspaces_page,
 )
 from wingman_leads.web.workspace_parts import Parts, TaggedNotifier, WorkspaceParts
 
@@ -711,16 +713,19 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.state.knowledge_syncer = SyncThread(
         lambda: deps.holder, deps.settings.knowledge_sync_seconds
     )
-    # The last signed delivery from GitHub's webhook, for the Knowledge page.
+    # The last signed delivery from GitHub's webhook, for the Knowledge page: the default
+    # workspace's, and the others' by id.
     app.state.github_delivery = None
+    app.state.github_deliveries = {}
     app.state.setup_runners = setup_page.SetupRunners()
-    # The default workspace's, for the Setup page.
+    # The default workspace's.
     app.state.setup_runner = app.state.setup_runners.of(DEFAULT_WORKSPACE_ID)
     deps.changes.watch(deps.session_factory)
     app.state.stream_timing = events.StreamTiming()
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
     app.state.templates.env.globals["waiting_count"] = _waiting_count
     app.state.templates.env.globals["default_live_url"] = dashboard.default_live_url
+    app.state.templates.env.globals.update(page_workspace.TEMPLATE_GLOBALS)
     # Changes with the stylesheet, so a browser holding an old copy fetches the new one.
     app.state.templates.env.globals["static_version"] = hashlib.sha256(
         (WEB_DIR / "static" / "app.css").read_bytes()
@@ -741,6 +746,9 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
         return {"ok": True, "knowledge_version": deps.holder.current.version}
 
     app.include_router(auth.router)
+    # Which workspace every page below is about (BW-126), and the page that manages them.
+    app.include_router(page_workspace.router)
+    app.include_router(workspaces_page.router)
     app.include_router(dashboard.router)
     app.include_router(events.router)
     app.include_router(leads_page.router)
@@ -761,6 +769,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.include_router(webhooks.router)
     # The API for a business's own system: API keys, never a login (BW-84).
     api.install(app)
+    page_workspace.install(app)
     # Switched off, the simulator's routes don't exist at all (404), not just hidden.
     if deps.settings.simulator_enabled:
         app.include_router(simulator.router)
@@ -768,10 +777,11 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
 
 
 def _waiting_count(request: Request) -> int:
-    """Drafts waiting for the owner, for the Queue link in every page's navigation."""
+    """Drafts waiting for the owner in the workspace shown, for the Queue link in every page's
+    navigation."""
     with request.app.state.deps.session_factory() as session:
         return session.scalar(
-            for_workspace(select(func.count()), Draft, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(func.count()), Draft, page_workspace.workspace_of(request))
             .select_from(Draft)
             .where(Draft.status == "pending")
         )

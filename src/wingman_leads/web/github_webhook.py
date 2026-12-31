@@ -81,9 +81,12 @@ async def receive(request: Request) -> Response:
         return PlainTextResponse("Unauthorized", status_code=401)
 
     event = request.headers.get("X-GitHub-Event", "")
-    if any(s.workspace_id == DEFAULT_WORKSPACE_ID for s in signers):
-        # The Knowledge page is the default workspace's.
-        request.app.state.github_delivery = Delivery(at=datetime.now(UTC), event=event[:40])
+    delivery = Delivery(at=datetime.now(UTC), event=event[:40])
+    for signer in signers:
+        if signer.workspace_id == DEFAULT_WORKSPACE_ID:
+            request.app.state.github_delivery = delivery
+        else:
+            request.app.state.github_deliveries[signer.workspace_id] = delivery
     if event == "ping":
         return PlainTextResponse("pong")
     try:
@@ -115,6 +118,13 @@ async def receive(request: Request) -> Response:
         )
         return PlainTextResponse("Check queued", status_code=202)
     return PlainTextResponse("Ignored", status_code=202)
+
+
+def last_delivery(app, workspace_id: int) -> Delivery | None:
+    """The last delivery the workspace's secret signed since Wingman started."""
+    if workspace_id == DEFAULT_WORKSPACE_ID:
+        return app.state.github_delivery
+    return app.state.github_deliveries.get(workspace_id)
 
 
 def _sources(deps) -> list[Source]:

@@ -11,7 +11,7 @@
   {% if draft or lead.window_open %}
   <details class="chat-menu">
     <summary aria-label="More for this chat" title="More">⋮</summary>
-    <form method="post" action="/leads/{{ lead.lead_id }}/handled" class="handled">
+    <form method="post" action="/leads/{{ lead.lead_id }}/handled" class="handled">{{ workspace_field(request) }}
       <button type="submit" class="menu-item">Handled outside the chat</button>
     </form>
   </details>

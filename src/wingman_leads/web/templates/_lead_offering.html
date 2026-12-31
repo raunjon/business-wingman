@@ -9,12 +9,12 @@
     <p class="muted small">Not linked to an offering yet.</p>
     {% endif %}
     {% if offering.suggested %}
-    <form method="post" action="/leads/{{ lead.lead_id }}/offering" class="inline">
+    <form method="post" action="/leads/{{ lead.lead_id }}/offering" class="inline">{{ workspace_field(request) }}
       <input type="hidden" name="offering_id" value="{{ offering.id }}">
       <button type="submit" class="button button-small">Confirm</button>
     </form>
     {% endif %}
-    <form method="post" action="/leads/{{ lead.lead_id }}/offering" class="offering-change">
+    <form method="post" action="/leads/{{ lead.lead_id }}/offering" class="offering-change">{{ workspace_field(request) }}
       <label for="offering-choice" class="small">{{ "Move to" if offering.name else "Link to" }}</label>
       <select id="offering-choice" name="offering_id">
         {% for o in offering.choices %}<option value="{{ o.id }}"{% if o.id == offering.id %} selected{% endif %}>{{ o.label }}</option>{% endfor %}

@@ -227,7 +227,7 @@ def test_the_poller_asks_on_an_event_and_polls_only_while_the_stream_is_down(wor
 
 def test_the_page_script_reconnects_and_catches_up(world):
     script = world.client.get("/static/desk.js").text
-    assert 'new EventSource("/events")' in script
+    assert 'new EventSource("/events"' in script
     # On every (re)connect the page asks once for whatever it missed while the stream was down.
     opened = re.search(r'addEventListener\("open", function \(\) \{(.*?)\}\);', script, re.S)
     # The stream's own first event asks for what was missed (once its cursor is read); asking

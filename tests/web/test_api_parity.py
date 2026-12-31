@@ -89,12 +89,24 @@ MAPPED: dict[tuple[str, str], tuple[str, str]] = {
         "DELETE",
         "/api/admin/workspaces/{slug}/keys/{key_id}",
     ),
+    # The Workspaces page (BW-126): the host's, as the admin API is.
+    ("POST", "/workspaces"): ("POST", "/api/admin/workspaces"),
+    ("POST", "/workspaces/{slug}/settings"): ("PUT", "/api/admin/workspaces/{slug}/settings"),
+    ("POST", "/workspaces/{slug}/keys"): ("POST", "/api/admin/workspaces/{slug}/keys"),
+    ("POST", "/workspaces/{slug}/keys/{key_id}/revoke"): (
+        "DELETE",
+        "/api/admin/workspaces/{slug}/keys/{key_id}",
+    ),
+    ("POST", "/workspaces/{slug}/suspend"): ("POST", "/api/admin/workspaces/{slug}/suspend"),
+    ("POST", "/workspaces/{slug}/resume"): ("POST", "/api/admin/workspaces/{slug}/resume"),
 }
 
 # (method, dashboard path) → why it has no API route.
 DASHBOARD_ONLY: dict[tuple[str, str], str] = {
     ("POST", "/login"): "Signs a person in to the dashboard; the API uses keys, not sessions.",
     ("POST", "/logout"): "Ends a dashboard session; the API has none.",
+    ("POST", "/workspace"): "Which workspace the dashboard shows (BW-126), kept in its session; "
+    "an API call's workspace is its key's.",
     ("POST", "/webhooks/whatsapp"): "Meta's webhook into Wingman, not a dashboard action.",
     ("POST", "/webhooks/whatsapp/{webhook_token}"): "The same, for one workspace's number.",
     ("POST", "/webhooks/github"): "GitHub's webhook into Wingman (BW-112), signed with "

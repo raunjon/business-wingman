@@ -16,7 +16,7 @@
   {% elif claude.budget_reached %}
   <p class="setup-banner setup-warn" role="status"><strong>Claude budget for this month reached.</strong> ${{ "%.2f" | format(claude.host_spend_usd) }} of ${{ "%.2f" | format(claude.monthly_cap_usd) }} is spent, so replies wait for you until next month or a higher <code>HOST_KEY_MONTHLY_CAP_USD</code>.</p>
   {% endif %}
-  <form method="post" action="/settings/drafting" class="stack">
+  <form method="post" action="/settings/drafting" class="stack">{{ workspace_field(request) }}
     <label for="model">Claude model</label>
     <select id="model" name="model">
       {% for m in models %}
@@ -43,7 +43,7 @@
 <section class="card panel" aria-labelledby="wait-heading">
   <h2 id="wait-heading">Reply wait</h2>
   {% if wait_saved %}<p class="success" role="status">Saved: messages that arrive from now on use it.</p>{% endif %}
-  <form method="post" action="/settings/reply-wait" class="stack">
+  <form method="post" action="/settings/reply-wait" class="stack">{{ workspace_field(request) }}
     <label for="seconds">Seconds to wait after a lead's last message before drafting</label>
     <input id="seconds" name="seconds" type="number" inputmode="numeric" min="0" max="{{ max_wait }}" step="1" value="{{ reply_wait.seconds }}" required>
     <p class="muted small">
@@ -55,7 +55,7 @@
     <button type="submit" class="button">Save</button>
   </form>
   {% if reply_wait.from_settings_page %}
-  <form method="post" action="/settings/reply-wait/clear" class="secondary">
+  <form method="post" action="/settings/reply-wait/clear" class="secondary">{{ workspace_field(request) }}
     <button type="submit" class="button button-quiet">Use settings.yaml ({{ knowledge_wait }} seconds)</button>
   </form>
   {% endif %}
@@ -90,12 +90,13 @@
   {% elif whatsapp_check_error %}
   <p class="error" role="alert" id="whatsapp-check">{{ whatsapp_check_error }}</p>
   {% endif %}
-  <form method="post" action="/settings/whatsapp/check">
+  <form method="post" action="/settings/whatsapp/check">{{ workspace_field(request) }}
     <button type="submit" class="button">Check connection</button>
   </form>
   {% else %}
   <p>Not connected: leads come only from the simulator.</p>
-  <p class="muted small">To connect a number, set <code>WHATSAPP_ACCESS_TOKEN</code>, <code>WHATSAPP_PHONE_NUMBER_ID</code>, <code>WHATSAPP_APP_SECRET</code> and <code>WHATSAPP_VERIFY_TOKEN</code> in Wingman's environment and restart it.</p>
+  {% if own_settings %}<p class="muted small">To connect a number, set it in <a href="{{ own_settings }}">this workspace's settings</a>.</p>{% else %}
+  <p class="muted small">To connect a number, set <code>WHATSAPP_ACCESS_TOKEN</code>, <code>WHATSAPP_PHONE_NUMBER_ID</code>, <code>WHATSAPP_APP_SECRET</code> and <code>WHATSAPP_VERIFY_TOKEN</code> in Wingman's environment and restart it.</p>{% endif %}
   {% endif %}
 </section>
 
@@ -108,7 +109,7 @@
   </dl>
   {% else %}
   <p>Off: replies to leads your system passed in are refused.</p>
-  <p class="muted small">Your system sets where they go with <code>PUT /api/integration</code>, or set <code>RELAY_SEND_URL</code> and <code>RELAY_SECRET</code> in Wingman's environment and restart it.</p>
+  <p class="muted small">Your system sets where they go with <code>PUT /api/integration</code>, or set <code>RELAY_SEND_URL</code> and <code>RELAY_SECRET</code> in {% if own_settings %}<a href="{{ own_settings }}">this workspace's settings</a>{% else %}Wingman's environment and restart it{% endif %}.</p>
   {% endif %}
 </section>
 
@@ -132,7 +133,7 @@
   {% endif %}
   {% else %}
   <p>Off: no events are sent.</p>
-  <p class="muted small">To post messages, drafts and insights to your own system as they happen, your system sets where they go with <code>PUT /api/integration</code>, or set <code>EVENTS_URL</code> and <code>EVENTS_SECRET</code> in Wingman's environment and restart it.</p>
+  <p class="muted small">To post messages, drafts and insights to your own system as they happen, your system sets where they go with <code>PUT /api/integration</code>, or set <code>EVENTS_URL</code> and <code>EVENTS_SECRET</code> in {% if own_settings %}<a href="{{ own_settings }}">this workspace's settings</a>{% else %}Wingman's environment and restart it{% endif %}.</p>
   {% endif %}
 </section>
 
@@ -144,7 +145,8 @@
   </p>
   {% if api_key_error %}<p class="error" role="alert">{{ api_key_error }}</p>{% endif %}
   {% if new_key %}
-  <div class="success" role="status" id="new-api-key">
+  {# hx-history: htmx keeps no copy of this page in the browser's storage for Back. #}
+  <div hx-history="false" class="success" role="status" id="new-api-key">
     <p>Key <strong>{{ new_key[0] }}</strong> made. Copy it now: Wingman keeps only a hash, so it can't show it again.</p>
     <p><code class="api-secret">{{ new_key[1] }}</code>
       <button type="button" class="button button-quiet button-small" data-copy="#new-api-key .api-secret">Copy</button></p>
@@ -166,7 +168,7 @@
             {% if k.revoked_at %}
             <span class="muted">Revoked {{ k.revoked_at.strftime("%d %b %Y") }}</span>
             {% else %}
-            <form method="post" action="/settings/api-keys/{{ k.id }}/revoke">
+            <form method="post" action="/settings/api-keys/{{ k.id }}/revoke">{{ workspace_field(request) }}
               <button type="submit" class="button button-quiet">Revoke</button>
             </form>
             {% endif %}
@@ -179,7 +181,7 @@
   {% else %}
   <p>No keys yet: the API refuses every call.</p>
   {% endif %}
-  <form method="post" action="/settings/api-keys" class="stack">
+  <form method="post" action="/settings/api-keys" class="stack">{{ workspace_field(request) }}
     <label for="api-key-name">Name of the system that will use it</label>
     <input id="api-key-name" name="name" maxlength="60" placeholder="Your CRM" required>
     <button type="submit" class="button">Make a key</button>
@@ -246,7 +248,7 @@
     </ul>
   </div>
   {% endif %}
-  <form method="post" action="/settings/reload">
+  <form method="post" action="/settings/reload">{{ workspace_field(request) }}
     <button type="submit" class="button">Reload</button>
   </form>
 </section>
@@ -276,7 +278,7 @@
             {% if c.sensitive %}
             <button type="button" class="button button-quiet" disabled>Always a person</button>
             {% else %}
-            <form method="post" action="/settings/categories/{{ c.category_id }}/mode">
+            <form method="post" action="/settings/categories/{{ c.category_id }}/mode">{{ workspace_field(request) }}
               {% if c.mode == "auto" %}
               <span class="mode">Automatic</span>
               <input type="hidden" name="mode" value="approval">
@@ -320,7 +322,7 @@
           <td>{{ s.decided }}</td>
           <td>{% if s.unedited_rate is none %}–{% else %}{{ "%.0f%%" | format(s.unedited_rate * 100) }}{% endif %}</td>
           <td>
-            <form method="post" action="/settings/stages/{{ s.stage_id }}/mode">
+            <form method="post" action="/settings/stages/{{ s.stage_id }}/mode">{{ workspace_field(request) }}
               {% if s.mode == "auto" %}
               <span class="mode">Automatic</span>
               <input type="hidden" name="mode" value="approval">
@@ -339,6 +341,7 @@
   </div>
 </section>
 {% endif %}
+<p class="secondary"><a href="/workspaces">Workspaces</a> <span class="muted small">· the businesses on this Wingman, their keys and their own settings</span></p>
 <form method="post" action="/logout" class="secondary">
   <button type="submit" class="button button-quiet">Log out</button>
 </form>

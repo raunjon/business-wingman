@@ -34,7 +34,7 @@
     {% endif %}
     {% if from_api %}Offerings come from <code>{{ from_api }}</code> and are fetched again, not restored.{% endif %}
   </p>
-  <form method="post" action="/knowledge/versions/{{ kept.id }}/restore">
+  <form method="post" action="/knowledge/versions/{{ kept.id }}/restore">{{ workspace_field(request) }}
     <button type="submit" class="button">Restore this version</button>
   </form>
 </section>

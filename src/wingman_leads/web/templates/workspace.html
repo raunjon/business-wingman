@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}{{ w.name }} · Workspaces · Wingman{% endblock %}
+{% block content %}
+<p><a href="/workspaces" class="back">&larr; Workspaces</a></p>
+<h1>{{ w.name }} <span class="pill{{ ' pill-ok' if w.status == 'active' else ' pill-warn' }}">{{ w.status }}</span></h1>
+
+{% if new_key %}
+{# hx-history: htmx keeps no copy of this page in the browser's storage for Back. #}
+<div class="card panel" role="status" id="new-key" hx-history="false">
+  <p>{% if webhook_url %}<strong>{{ w.name }}</strong> is made, with its first key,{% else %}Key{% endif %} <strong>{{ new_key[0] }}</strong>. Copy it now: Wingman keeps only a hash, so it can't show it again.</p>
+  <p><code class="api-secret">{{ new_key[1] }}</code>
+    <button type="button" class="button button-quiet button-small" data-copy="#new-key .api-secret">Copy</button></p>
+  {% if webhook_url %}
+  <p>If it gets a WhatsApp number of its own, give Meta this webhook URL. It answers once the number's settings are saved below.</p>
+  <p><code class="webhook-url">{{ webhook_url }}</code>
+    <button type="button" class="button button-quiet button-small" data-copy="#new-key .webhook-url">Copy</button></p>
+  {% endif %}
+</div>
+{% endif %}
+
+<section class="card panel" aria-labelledby="now-heading">
+  <h2 id="now-heading">Now</h2>
+  <dl class="facts">
+    <dt>Slug</dt><dd><code>{{ w.slug }}</code></dd>
+    <dt>Leads</dt><dd>{{ w.leads }}</dd>
+    <dt>Host's Claude, this month</dt><dd>${{ "%.2f" | format(w.spent_usd) }} {% if w.cap_usd is not none %}of ${{ "%.2f" | format(w.cap_usd) }}{% else %}(no cap){% endif %}</dd>
+    <dt>Last activity</dt><dd>{% if w.last_activity_at %}{{ w.last_activity_at.strftime("%d %b %H:%M UTC") }}{% else %}none yet{% endif %}</dd>
+    <dt>Channels</dt><dd><span class="pill {{ w.channels[0] }}">{{ w.channels[1] }}</span></dd>
+    <dt>Knowledge</dt><dd><span class="pill {{ knowledge[0] }}">{{ knowledge[1] }}</span>{% if folder %} <span class="muted small">in <code>{{ folder }}</code></span>{% endif %}</dd>
+  </dl>
+  {% if problems %}<ul class="error" id="knowledge-problems">{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}
+  <div class="refused-actions">
+    <form method="post" action="/workspace">
+      <input type="hidden" name="slug" value="{{ w.slug }}">
+      <button type="submit" class="button button-quiet">Show it on the dashboard</button>
+    </form>
+    {% if w.status == "suspended" %}
+    <form method="post" action="/workspaces/{{ w.slug }}/resume"><button type="submit" class="button">Resume</button></form>
+    {% endif %}
+  </div>
+  {% if w.status == "active" %}
+  <details class="draft-discard">
+    <summary class="button button-quiet">Suspend</summary>
+    <form method="post" action="/workspaces/{{ w.slug }}/suspend">
+      <p>Its keys are refused at once, and its drafts, automatic sends and events stop. All its data is kept, and Resume carries on.</p>
+      <button type="submit" class="button">Suspend {{ w.name }}</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+
+<section class="card panel" aria-labelledby="keys-heading" id="keys">
+  <h2 id="keys-heading">API keys</h2>
+  {% if key_error %}<p class="error" role="alert">{{ key_error }}</p>{% endif %}
+  {% if keys %}
+  <div class="table-scroll">
+    <table class="categories">
+      <thead><tr><th scope="col">Key</th><th scope="col">Made</th><th scope="col">Last used</th><th scope="col"></th></tr></thead>
+      <tbody>
+        {% for k in keys %}
+        <tr id="key-{{ k.id }}">
+          <th scope="row">{{ k.name }} <span class="muted small block"><code>{{ k.hint }}</code></span></th>
+          <td>{{ k.created_at.strftime("%d %b %Y") }}</td>
+          <td>{% if k.last_used_at %}{{ k.last_used_at.strftime("%d %b %H:%M UTC") }}{% else %}never{% endif %}</td>
+          <td>{% if k.revoked_at %}<span class="muted">Revoked {{ k.revoked_at.strftime("%d %b %Y") }}</span>{% else %}
+            <form method="post" action="/workspaces/{{ w.slug }}/keys/{{ k.id }}/revoke"><button type="submit" class="button button-quiet">Revoke</button></form>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p>No keys: its API refuses every call.</p>{% endif %}
+  <form method="post" action="/workspaces/{{ w.slug }}/keys" class="stack">
+    <label for="key-name">Name of the system that will use it</label>
+    <input id="key-name" name="name" maxlength="{{ key_name_max }}" placeholder="Its CRM" required>
+    <button type="submit" class="button">Make a key</button>
+  </form>
+</section>
+
+<section class="card panel" aria-labelledby="settings-heading" id="settings">
+  <h2 id="settings-heading">Settings</h2>
+  {% if saved %}<p class="success" role="status">Saved.</p>{% endif %}
+  {% if errors %}
+  <div class="error" role="alert"><p><strong>Not saved.</strong></p>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+    {% if typed and typed.had_secrets %}<p>Type the secrets again: they aren't sent back to the page.</p>{% endif %}
+  </div>
+  {% endif %}
+  <p class="muted small">A change applies at once. A blank box uses {% if is_default %}Wingman's environment{% else %}the default{% endif %}, shown in grey. A stored secret is kept while its box is blank.{% if not can_store_secrets %} No secret can be stored until <code>WINGMAN_SECRETS_KEY</code> is set in Wingman's environment.{% endif %}</p>
+  <form method="post" action="/workspaces/{{ w.slug }}/settings" class="workspace-settings" autocomplete="off">
+    {% for g in groups %}
+    <fieldset>
+      <legend>{{ g.title }}</legend>
+      {% if g.note %}<p class="muted small">{{ g.note }}</p>{% endif %}
+      {% for f in g.fields %}
+      {% set b = f.box %}
+      <div class="workspace-setting">
+        <label for="set-{{ b.name }}">{{ b.label }}</label>
+        {% if b.secret %}
+        <input id="set-{{ b.name }}" name="set:{{ b.name }}" type="password" autocomplete="new-password" placeholder="{{ f.hint or f.unset }}">
+        {% if f.hint %}
+        <label class="workspace-clear"><input type="checkbox" name="clear:{{ b.name }}" value="1"{% if f.cleared %} checked{% endif %}> Remove the one stored (<code>{{ f.hint }}</code>)</label>
+        {% endif %}
+        {% else %}
+        <input type="hidden" name="was:{{ b.name }}" value="{{ f.was }}">
+        {% if b.choices %}
+        <select id="set-{{ b.name }}" name="set:{{ b.name }}">
+          <option value="">Default{% if f.unset %} ({{ f.unset }}){% endif %}</option>
+          {% for c in b.choices %}<option value="{{ c }}"{% if c == f.value %} selected{% endif %}>{{ c }}</option>{% endfor %}
+        </select>
+        {% else %}
+        <input id="set-{{ b.name }}" name="set:{{ b.name }}" value="{{ f.value }}" placeholder="{{ f.unset }}" autocapitalize="none" spellcheck="false">
+        {% endif %}
+        {% endif %}
+        {% if b.note %}<span class="muted small">{{ b.note }}</span>{% endif %}
+      </div>
+      {% endfor %}
+    </fieldset>
+    {% endfor %}
+    <button type="submit" class="button">Save settings</button>
+  </form>
+</section>
+{% endblock %}

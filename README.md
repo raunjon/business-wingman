@@ -346,9 +346,15 @@ On the Settings page, under *API keys*, give the key the name of the system that
 
 A workspace is one business in a Wingman that hosts several: its own leads, settings and API keys. A new or upgraded Wingman has one, `default`, and needs nothing from this section.
 
-**A key opens one workspace.** Nothing in a call says which workspace it is for: the key does. Lists and counts hold only that workspace's rows, and another workspace's id answers `404`, exactly like an id that doesn't exist. Keys made on the Settings page, and `WINGMAN_API_KEY`, open the default workspace.
+**A key opens one workspace.** Nothing in a call says which workspace it is for: the key does. Lists and counts hold only that workspace's rows, and another workspace's id answers `404`, exactly like an id that doesn't exist. A key made on the Settings page opens the workspace the dashboard shows then; `WINGMAN_API_KEY` opens the default one.
 
-**What a workspace has of its own.** Its knowledge, its channels, its Claude key or a budget on the host's, and its background work (its leads' drafts, stage moves, automatic templates and events), all described below. Its system does with its key what the default workspace's does; the dashboard shows the default workspace only.
+**What a workspace has of its own.** Its knowledge, its channels, its Claude key or a budget on the host's, and its background work (its leads' drafts, stage moves, automatic templates and events), all described below. Its system does with its key what the default workspace's does.
+
+**The dashboard is the host's.** One password opens it, for every workspace; the businesses themselves don't log in. It shows one workspace at a time:
+
+- **Switching:** once there is a second workspace, the header names the one shown, with its status, and its menu changes it. Every page then shows and changes that workspace only. The choice goes for every tab. A page still open on another workspace says so, keeps what you typed and offers to switch back; until then nothing can be sent or saved from it. The address of a lead of another workspace answers "not found", with a button to switch.
+- **A suspended workspace** can be looked at, not changed, until it is resumed.
+- **The Workspaces page** (`/workspaces`, linked at the bottom of Settings) lists them with their leads, spend this month on the host's Claude key and its cap, last activity, and whether their knowledge and channels are ready. There you make a workspace (its first key and webhook URL are shown this once; the admin API also gives the URL later), change its [own settings](#configuration), make and revoke its keys, and suspend or resume it. A stored secret shows only as a hint; leaving its box blank keeps it. The settings that belong to the whole server are listed there too, read-only: they are set in `.env`.
 
 **How background work is shared.** Each pass goes over every active workspace, with that workspace's own knowledge, channels and settings:
 

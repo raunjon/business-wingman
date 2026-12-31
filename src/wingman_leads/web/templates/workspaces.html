@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Workspaces · Wingman{% endblock %}
+{% block content %}
+<p><a href="/settings" class="back">&larr; Settings</a></p>
+<h1>Workspaces</h1>
+<p class="muted">Each business on this Wingman, with its own leads, knowledge, channels and keys.</p>
+
+<section class="card panel" aria-label="Every workspace">
+  <div class="table-scroll">
+    <table class="categories workspaces" id="workspaces">
+      <thead>
+        <tr><th scope="col">Workspace</th><th scope="col">Leads</th><th scope="col">Host's Claude, this month</th><th scope="col">Last activity</th><th scope="col">Knowledge</th><th scope="col">Channels</th></tr>
+      </thead>
+      <tbody>
+        {% for w in rows %}
+        <tr id="workspace-{{ w.slug }}">
+          <th scope="row"><a href="/workspaces/{{ w.slug }}">{{ w.name }}</a> <span class="muted small block"><code>{{ w.slug }}</code> · {{ w.status }}</span></th>
+          <td data-label="Leads">{{ w.leads }}</td>
+          <td data-label="Host's Claude">${{ "%.2f" | format(w.spent_usd) }} <span class="muted small">{% if w.cap_usd is not none %}of ${{ "%.2f" | format(w.cap_usd) }}{% else %}no cap{% endif %}</span></td>
+          <td data-label="Last activity">{% if w.last_activity_at %}{{ w.last_activity_at.strftime("%d %b %H:%M UTC") }}{% else %}none yet{% endif %}</td>
+          <td data-label="Knowledge"><span class="pill {{ w.knowledge[0] }}">{{ w.knowledge[1] }}</span></td>
+          <td data-label="Channels"><span class="pill {{ w.channels[0] }}">{{ w.channels[1] }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card panel" aria-labelledby="new-heading" id="new">
+  <h2 id="new-heading">New workspace</h2>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="/workspaces" class="stack">
+    <label for="new-name">Name of the business</label>
+    <input id="new-name" name="name" maxlength="{{ name_max }}" value="{{ name }}" placeholder="Acme Events" required>
+    <label for="new-slug">Slug</label>
+    <input id="new-slug" name="slug" maxlength="{{ slug_max }}" value="{{ slug }}" placeholder="acme-events" pattern="[a-z0-9]+(-[a-z0-9]+)*" title="Lower-case letters, digits and single hyphens" autocapitalize="none" spellcheck="false" required>
+    <p class="muted small">Lower-case letters, digits and single hyphens. Its address here and its knowledge folder's name; it can't be changed. It starts with no leads and none of this server's settings.</p>
+    <button type="submit" class="button">Make the workspace</button>
+  </form>
+</section>
+
+<section class="card panel" aria-labelledby="host-heading" id="host">
+  <h2 id="host-heading">This server</h2>
+  <p class="muted small">For every workspace, set in Wingman's environment.</p>
+  <dl class="facts">
+    {% for name, value in host %}<dt><code>{{ name }}</code></dt><dd>{{ value }}</dd>
+    {% endfor %}
+  </dl>
+</section>
+{% endblock %}

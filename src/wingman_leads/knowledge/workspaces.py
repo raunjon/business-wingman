@@ -144,6 +144,17 @@ class Holders:
                 return entry.holder
             raise KnowledgeNotReady(list(entry.problems or [STILL_LOADING]))
 
+    def peek(self, workspace_id: int) -> list[str] | None:
+        """The problems of the workspace's knowledge as it was last found, without building or
+        waiting: none when it is ready, and None when nothing has asked for it yet."""
+        if workspace_id == DEFAULT_WORKSPACE_ID:
+            return []
+        entry = self._entry(workspace_id)
+        with self._lock:
+            if entry.holder is not None:
+                return []
+            return None if entry.problems is None else list(entry.problems)
+
     def _load(self, workspace_id: int) -> None:
         try:
             self.get(workspace_id, retry=True)

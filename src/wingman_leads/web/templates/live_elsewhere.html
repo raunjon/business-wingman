@@ -1,0 +1,13 @@
+{# What /live answers a page whose workspace isn't the chosen one any more (BW-126): a notice in the
+   poller's place and nothing else, so what is typed on the page stays. It goes on asking, and the
+   page picks up where it was once the dashboard is back on its workspace. #}
+<div id="live" class="workspace-moved" role="status" hx-get="{{ live_url }}" hx-trigger="{% include "_live_trigger.html" %}" hx-swap="outerHTML">
+  <p>This page shows {{ page.name if page else "another workspace" }}, but the dashboard is on <strong>{{ now.name }}</strong> now, maybe from another tab. Nothing can be sent or saved from here meanwhile.</p>
+  {% if page %}
+  <form method="post" action="/workspace" hx-post="/workspace" hx-swap="none">
+    <input type="hidden" name="slug" value="{{ page.slug }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    <button type="submit" class="button">Switch back to {{ page.name }}</button>
+  </form>
+  {% endif %}
+</div>

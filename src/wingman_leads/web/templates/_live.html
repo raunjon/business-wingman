@@ -2,4 +2,4 @@
    and nothing moves; otherwise the answer is a new poller plus the parts that changed, swapped in
    by id. It asks when the event stream says something changed (BW-55, desk.js) and when the tab
    comes back into view; every 5 seconds only while the stream is down. #}
-<div id="live" hidden data-waiting="{{ waiting }}" hx-get="{{ live_url }}" hx-trigger="every 5s [document.visibilityState === 'visible' &amp;&amp; !window.wingmanPushed], wingman:changed[document.visibilityState === 'visible'] from:document, visibilitychange[document.visibilityState === 'visible'] from:document" hx-swap="outerHTML" hx-vals="js:{typed: window.wingmanTyped ? wingmanTyped() : 0, viewing: window.wingmanViewing ? wingmanViewing() : 0}"></div>
+<div id="live" hidden data-waiting="{{ waiting }}" hx-get="{{ live_url }}" hx-trigger="{% include "_live_trigger.html" %}" hx-swap="outerHTML" hx-vals="js:{typed: window.wingmanTyped ? wingmanTyped() : 0, viewing: window.wingmanViewing ? wingmanViewing() : 0}"></div>

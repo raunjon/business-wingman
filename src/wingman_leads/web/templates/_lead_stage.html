@@ -23,7 +23,7 @@
   {% endif %}
   {% if stage.proposal %}
   {% set p = stage.proposal %}
-  <form method="post" action="/leads/{{ lead.lead_id }}/templates/{{ p.id }}" class="stage-proposal" id="stage-proposal">
+  <form method="post" action="/leads/{{ lead.lead_id }}/templates/{{ p.id }}" class="stage-proposal" id="stage-proposal">{{ workspace_field(request) }}
     <p class="small"><strong>{{ p.stage }}</strong> proposes sending <code>{{ p.template }}</code>:</p>
     {% if p.header_note %}<p class="small muted template-media">{{ p.header_note }}</p>{% endif %}
     <blockquote class="small proposal-text template-text">{{ p.text }}</blockquote>
@@ -47,7 +47,7 @@
     <summary class="small">Record a payment or cancellation</summary>
     <div class="stage-record-actions">
       {% for event, label in stage.record.items() %}
-      <form method="post" action="/leads/{{ lead.lead_id }}/events" class="inline">
+      <form method="post" action="/leads/{{ lead.lead_id }}/events" class="inline">{{ workspace_field(request) }}
         <input type="hidden" name="event" value="{{ event }}">
         <button type="submit" class="button button-quiet button-small">{{ "Mark paid" if event == "payment_received" else label }}</button>
       </form>
