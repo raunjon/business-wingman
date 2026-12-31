@@ -27,6 +27,7 @@ from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from wingman_leads.assistant.claude import BUDGET_REACHED
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.core import draft_try
 from wingman_leads.knowledge import drafts
@@ -621,8 +622,7 @@ def discard_draft(request: Request) -> Response:
 
 @router.post(
     "/draft/try",
-    # It makes paid calls, and the only drafter yet is on the default workspace's Claude key.
-    dependencies=[needs("claude")],
+    dependencies=[needs("knowledge")],
     response_model=TryOut,
     responses={
         **_AUTH,
@@ -632,7 +632,8 @@ def discard_draft(request: Request) -> Response:
         },
         409: {
             "model": ErrorBody,
-            "description": "`draft_failing`: the draft doesn't pass the checks (`error.problems`).",
+            "description": "`draft_failing`: the draft doesn't pass the checks (`error.problems`). "
+            "`budget_reached`: this month's budget on the host's Claude key is spent.",
         },
         422: {
             "model": ErrorBody,
@@ -653,7 +654,7 @@ def try_the_draft(request: Request, body: TryBody) -> TryOut:
         result = draft_try.try_draft(
             holder,
             deps.session_factory,
-            deps.drafter,
+            deps.drafter_for(workspace_of(request)),
             deps.clock(),
             lead_id=body.lead_id,
             message=body.message if body.lead_id is None else None,
@@ -661,7 +662,12 @@ def try_the_draft(request: Request, body: TryBody) -> TryOut:
             workspace_id=workspace_of(request),
         )
     except draft_try.TryRefused as refused:
-        status = {"draft_failing": 409, "no_input": 422, "empty_lead": 422}.get(refused.code, 404)
+        status = {
+            "draft_failing": 409,
+            BUDGET_REACHED: 409,
+            "no_input": 422,
+            "empty_lead": 422,
+        }.get(refused.code, 404)
         extra = {"problems": refused.problems} if refused.problems else None
         raise ApiError(status, refused.code, refused.message, extra=extra) from None
     return TryOut(

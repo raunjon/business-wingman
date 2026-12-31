@@ -15,6 +15,7 @@ from typing import Any
 import anthropic
 from pydantic import ValidationError
 
+from wingman_leads.assistant.claude import PaidBy, payer
 from wingman_leads.assistant.models import DraftingChoice
 from wingman_leads.knowledge.loader import OFFERINGS_FILE, FolderFiles
 from wingman_leads.setup_agent.agent import _add_usage, _request, _result, list_price
@@ -99,6 +100,8 @@ class DraftRun:
     cache_write_tokens: int = 0
     # Each Claude response's usage (`core.spend.response_usage`), for the spend ledger.
     calls: list[dict] = field(default_factory=list)
+    # Whose key they were made with (BW-125).
+    paid_by: PaidBy = "host"
 
     @property
     def cost_usd(self) -> float | None:
@@ -119,7 +122,7 @@ def draft_template(
     previous: dict | None = None,
     note: str | None = None,
 ) -> DraftRun:
-    run = DraftRun(purpose=purpose, model=choice.model, effort=choice.effort)
+    run = DraftRun(purpose=purpose, model=choice.model, effort=choice.effort, paid_by=payer(client))
     taken = existing_names(files)
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": _turn(files, purpose, offerings_json, previous, note)}

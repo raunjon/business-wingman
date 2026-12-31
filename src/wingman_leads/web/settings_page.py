@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
-from wingman_leads.core import api_keys, settings_changes, template_sends
+from wingman_leads.core import api_keys, claude_accounts, settings_changes, template_sends
 from wingman_leads.core.automation import category_stats
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.integration import Integration
@@ -289,6 +289,9 @@ def _render(
         events = events_status(session, integration)
         today = deps.clock().date()
         keys = api_keys.all_keys(session, DEFAULT_WORKSPACE_ID)
+        claude = claude_accounts.status(
+            session, deps.workspace_settings, DEFAULT_WORKSPACE_ID, deps.clock()
+        )
         usage = api_keys.usage(
             session,
             DEFAULT_WORKSPACE_ID,
@@ -309,6 +312,7 @@ def _render(
             "efforts": EFFORTS,
             "choice": choice,
             "fake_drafter": deps.resolved.drafter == "fake",
+            "claude": claude,
             "drafting_saved": request.query_params.get("saved") == "drafting",
             "reply_wait": reply_wait,
             "knowledge_wait": knowledge.settings.debounce_seconds,

@@ -21,7 +21,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.core.views import ChatFilter, ChatSummary, all_chats, lead_view
-from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, process_due
+from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, CurrentDrafter, process_due
 from wingman_leads.db.models import Lead
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.web.auth import require_login
@@ -145,7 +145,7 @@ def run_due(request: Request, lead: Annotated[str, Form()] = "") -> Response:
             session,
             now=now,
             knowledge=deps.holder.current,
-            drafter=deps.drafter,
+            drafter=CurrentDrafter(lambda: deps.drafter_for(DEFAULT_WORKSPACE_ID)),
             core=deps.core,
             notifier=deps.notifier,
             base_url=deps.settings.public_base_url,

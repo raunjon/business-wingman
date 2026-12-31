@@ -8,6 +8,7 @@ updates where a page needs them. Every route except ``/healthz``, ``/login``,
 
 import hashlib
 import logging
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -21,10 +22,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
+from wingman_leads.assistant.claude import ClaudeClient
 from wingman_leads.assistant.drafter import ClaudeDrafter, Drafter, FakeDrafter
 from wingman_leads.assistant.models import DraftingChoice
 from wingman_leads.channels.base import Channel
@@ -33,6 +36,7 @@ from wingman_leads.channels.simulator import SimulatorChannel
 from wingman_leads.channels.whatsapp_cloud import WhatsAppCloudChannel
 from wingman_leads.channels.whatsapp_templates import MetaTemplates
 from wingman_leads.core.changes import ChangeFeed
+from wingman_leads.core.claude_accounts import WorkspaceAccount, digest, own_key
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.event_sender import EventSender, EventThread
 from wingman_leads.core.integration import Integration
@@ -96,8 +100,8 @@ class AppDeps:
     built from the workspace's settings are replaced when they change (`_follow_settings`).
 
     `core`, `templates_source` and `notifier` are the default workspace's; for any workspace's,
-    ask `core_for`, `templates_source_for` and `notifier_for` (BW-123). So is `drafter`; another's
-    is `drafter_for` (BW-124)."""
+    ask `core_for`, `templates_source_for` and `notifier_for` (BW-123). So are `claude`, `drafter`
+    and `opener`; for any workspace's, ask `claude_for`, `drafter_for` and `opener_for` (BW-125)."""
 
     # The host's settings. A business's own are `resolved`.
     settings: Settings
@@ -114,8 +118,11 @@ class AppDeps:
     changes: ChangeFeed = field(default_factory=ChangeFeed)
     # Reads the WhatsApp account's templates (BW-65); None without the token and business account.
     templates_source: TemplateSource | None = None
-    # The Claude client the Setup page's runs use (BW-68); None when drafting is faked.
+    # The default workspace's Claude client (BW-68); None when its drafting is faked.
     claude: Any = None
+    # The client on the host's key (`.env`'s), for every workspace without a key of its own
+    # (BW-125). None with DRAFTER=fake there: then the default's is used, when it is on that key.
+    host_claude: Any = None
     # Writes the brief's suggested opening line (BW-80).
     opener: OpeningWriter = field(default_factory=FakeOpener)
     # Where relay replies and events go (BW-129), read by the relay channel, the event sender
@@ -133,6 +140,9 @@ class AppDeps:
             self.workspace_settings = WorkspaceSettings(self.settings)
         if self.integration is None:
             self.integration = Integration(self.workspace_settings)
+        # Clients on other workspaces' own keys, kept while the key stays the same.
+        self._own_clients: dict[int, tuple[str, Any]] = {}
+        self._clients_lock = threading.Lock()
         self.parts = WorkspaceParts(lambda workspace_id: make_parts(self, workspace_id))
         self.workspace_settings.on_change(self.parts.changed)
         if self.holders is None:
@@ -177,19 +187,79 @@ class AppDeps:
         return self.parts.get(workspace_id).notifier
 
     def drafter_for(self, workspace_id: int) -> Drafter:
-        """What writes the workspace's drafts: the host's Claude client until each has its own
-        (BW-125), with the model and effort the workspace chose."""
-        if workspace_id == DEFAULT_WORKSPACE_ID or self.claude is None:
+        """What writes the workspace's drafts: Claude, on the key `claude_for` gives, with the
+        model and effort the workspace chose."""
+        if workspace_id == DEFAULT_WORKSPACE_ID:
             return self.drafter
-        if self.resolved_for(workspace_id).drafter == "fake":
-            return FakeDrafter([])
+        client = self.claude_for(workspace_id)
+        if client is None:
+            # With no Claude in the whole process, what the process drafts with instead.
+            return self.drafter if self.claude is None else FakeDrafter([])
+        return ClaudeDrafter(client, self._choice(workspace_id))
 
+    def opener_for(self, workspace_id: int) -> OpeningWriter:
+        """What writes the workspace's opening lines; see `drafter_for`."""
+        if workspace_id == DEFAULT_WORKSPACE_ID:
+            return self.opener
+        client = self.claude_for(workspace_id)
+        if client is None:
+            return self.opener if self.claude is None else FakeOpener()
+        return ClaudeOpener(client, self._choice(workspace_id))
+
+    def _choice(self, workspace_id: int) -> Callable[[], DraftingChoice]:
         def choice() -> DraftingChoice:
-            ours = self.resolved_for(workspace_id)
+            # Read for every draft, so a choice just saved applies to the next one.
             with self.session_factory() as session:
+                ours = self.workspace_settings.resolve(session, workspace_id)
                 return current_choice(session, ours, workspace_id)
 
-        return ClaudeDrafter(self.claude, choice)
+        return choice
+
+    def claude_for(self, workspace_id: int) -> ClaudeClient | None:
+        """The workspace's Claude client now (BW-125): on its own key when it has one, else on the
+        host's, never on another workspace's. None when its drafting is faked or the host has no
+        Claude. Ask again for each piece of work, and call `check()` first."""
+        if workspace_id == DEFAULT_WORKSPACE_ID:
+            if self.claude is None or isinstance(self.claude, ClaudeClient):
+                return self.claude
+            return ClaudeClient(self.claude, "host", self.account_for(workspace_id))
+        with self.session_factory() as session:
+            if self.workspace_settings.resolve(session, workspace_id).drafter == "fake":
+                return None
+            key, _ = own_key(self.workspace_settings, session, workspace_id)
+        if key is not None:
+            client = self._own_client(workspace_id, key)
+            return ClaudeClient(client, "own", self.account_for(workspace_id, key))
+        host = self._host_client()
+        if host is None:
+            return None
+        return ClaudeClient(host, "host", self.account_for(workspace_id))
+
+    def _host_client(self) -> Any:
+        if self.host_claude is not None:
+            return self.host_claude
+        if isinstance(self.claude, ClaudeClient):
+            return self.claude.inner if self.claude.paid_by == "host" else None
+        return self.claude
+
+    def _own_client(self, workspace_id: int, key: SecretStr) -> Any:
+        with self._clients_lock:
+            kept = self._own_clients.get(workspace_id)
+            if kept is None or kept[0] != digest(key):
+                kept = self._own_clients[workspace_id] = (digest(key), make_claude(key))
+            return kept[1]
+
+    def account_for(self, workspace_id: int, key: SecretStr | None = None) -> WorkspaceAccount:
+        """The cap and key status of the workspace's calls; `key`: its own, when it pays."""
+        return WorkspaceAccount(
+            workspace_id=workspace_id,
+            sessions=self.session_factory,
+            settings=self.workspace_settings,
+            notifier=lambda: self.notifier_for(workspace_id),
+            clock=lambda: self.clock(),
+            base_url=self.settings.public_base_url,
+            key=key,
+        )
 
     def others(self) -> list[int]:
         """The active workspaces but the default, whose refresh and sync have threads of their
@@ -227,7 +297,6 @@ def build_deps(
         make_engine(settings.database_url), events=integration.events_enabled
     )
     holder = holder if holder is not None else make_holder(settings, ours, session_factory)
-    client, drafter, opener = _make_claude(session_factory, workspace_settings)
     core = MessagingCore(
         make_channels(settings, ours, integration, DEFAULT_WORKSPACE_ID),
         # Through `deps`: the holder is replaced when the knowledge's settings change.
@@ -238,34 +307,47 @@ def build_deps(
         holder=holder,
         core=core,
         session_factory=session_factory,
-        drafter=drafter,
+        drafter=FakeDrafter([]),
         notifier=_make_notifier(settings, ours.ntfy_topic),
         templates_source=make_templates_source(settings, ours),
-        claude=client,
-        opener=opener,
+        host_claude=None if settings.drafter == "fake" else _make_host_claude(settings),
         integration=integration,
         workspace_settings=workspace_settings,
     )
+    _use_claude(deps)
     _follow_settings(deps)
     return deps
 
 
-def _make_claude(
-    session_factory: sessionmaker[Session], workspace_settings: WorkspaceSettings
-) -> tuple[Any, Drafter, OpeningWriter]:
-    """The Claude client (None when drafting is faked), and the drafter and opener on it."""
-    ours = workspace_settings.current()
+def make_claude(key: SecretStr | None) -> anthropic.Anthropic:
+    """A client on `key`; with None, the SDK finds its own credentials."""
+    return anthropic.Anthropic(api_key=key.get_secret_value()) if key else anthropic.Anthropic()
+
+
+def _make_host_claude(settings: Settings) -> anthropic.Anthropic:
+    """The client on the host's key. The one place that reads this setting from the host's: the key
+    in `.env` is the host's, where the resolved one can be the default workspace's own."""
+    return make_claude(settings.anthropic_api_key)
+
+
+def _use_claude(deps: AppDeps) -> None:
+    """The default workspace's Claude client (None when its drafting is faked), and the drafter and
+    opener on it, from its settings now: its own key when one is stored, else `.env`'s (the
+    host's)."""
+    ours = deps.resolved
     if ours.drafter == "fake":
-        return None, FakeDrafter([]), FakeOpener()
-    key = ours.anthropic_api_key
-    client = anthropic.Anthropic(api_key=key.get_secret_value()) if key else anthropic.Anthropic()
-
-    def choice() -> DraftingChoice:
-        # Read for every draft, so a choice saved on the Settings page applies to the next one.
-        with session_factory() as session:
-            return current_choice(session, workspace_settings.current())
-
-    return client, ClaudeDrafter(client, choice), ClaudeOpener(client, choice)
+        deps.claude, deps.drafter, deps.opener = None, FakeDrafter([]), FakeOpener()
+        return
+    if "anthropic_api_key" in deps.workspace_settings.stored_names:
+        key = ours.anthropic_api_key
+        account = deps.account_for(DEFAULT_WORKSPACE_ID, key)
+        client = ClaudeClient(make_claude(key), "own", account)
+    else:
+        host = deps.host_claude or _make_host_claude(deps.settings)
+        client = ClaudeClient(host, "host", deps.account_for(DEFAULT_WORKSPACE_ID))
+    choice = deps._choice(DEFAULT_WORKSPACE_ID)
+    deps.claude = client
+    deps.drafter, deps.opener = ClaudeDrafter(client, choice), ClaudeOpener(client, choice)
 
 
 def _make_notifier(settings: Settings, topic: str | None) -> Notifier:
@@ -288,11 +370,6 @@ def _follow_settings(deps: AppDeps) -> None:
 
         deps.workspace_settings.on_change(changed)
 
-    def claude() -> None:
-        deps.claude, deps.drafter, deps.opener = _make_claude(
-            deps.session_factory, deps.workspace_settings
-        )
-
     def notifier() -> None:
         deps.notifier = _make_notifier(deps.settings, deps.resolved.ntfy_topic)
 
@@ -305,7 +382,7 @@ def _follow_settings(deps: AppDeps) -> None:
     def knowledge() -> None:
         replace_default_holder(deps)
 
-    on({"anthropic_api_key", "drafter"}, claude)
+    on({"anthropic_api_key", "drafter"}, lambda: _use_claude(deps))
     on({"ntfy_topic"}, notifier)
     on({n for n in ResolvedSettings.model_fields if n.startswith("whatsapp_")}, whatsapp)
     on(set(KNOWLEDGE_SOURCE), knowledge)

@@ -30,6 +30,7 @@ def isolated_env(monkeypatch, tmp_path):
         "WINGMAN_MODEL",
         "WINGMAN_EFFORT",
         "ANTHROPIC_API_KEY",
+        "HOST_KEY_MONTHLY_CAP_USD",
         "KNOWLEDGE_REPO",
         "KNOWLEDGE_GITHUB_TOKEN",
     ):
@@ -173,3 +174,16 @@ def test_setup_refuses_a_folder_that_doesnt_load(folder, monkeypatch):
 
     assert result.exit_code == 1
     assert "settings.yaml" in result.output
+
+
+def test_setup_stops_when_the_months_budget_is_reached(folder, tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(cli, "run_setup", lambda *a, **k: asked.append(a))
+    monkeypatch.setattr(cli, "_claude_client", lambda settings: SimpleNamespace())
+    monkeypatch.setenv("HOST_KEY_MONTHLY_CAP_USD", "0")
+
+    result = CliRunner().invoke(cli.app, ["setup", str(folder)])
+
+    assert result.exit_code == 1, result.output
+    assert "Claude budget for this month reached" in result.output
+    assert asked == [] and _saved(tmp_path) == []

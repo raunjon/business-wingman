@@ -16,6 +16,7 @@ from github_fake import GitHub
 from sqlalchemy import select
 from world import EVENTCO, World, result
 
+from wingman_leads.assistant.claude import ClaudeClient
 from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome
 from wingman_leads.core import api_keys
@@ -403,16 +404,33 @@ def test_each_drafts_from_its_own_repo_and_cites_only_its_own(repos):
     assert "wingman/draft" in repos.hubs[ZEN].refs
 
 
-def test_trying_a_draft_never_spends_the_default_workspaces_claude_key(repos):
+def test_trying_a_draft_never_uses_the_default_workspaces_drafter(repos):
     calls = []
     repos.deps.drafter = SimpleNamespace(draft=lambda *a, **k: calls.append(a))
+    # The default workspace is on a key of its own, and the host has none to lend.
+    repos.deps.claude = ClaudeClient(SimpleNamespace(), "own")
+    assert edit(repos, ACME).status_code == 200
+
+    r = call(repos, ACME, "post", "/knowledge/draft/try", json={"message": "Hi"})
+
+    # Handed to a person on both sides, as with no Claude.
+    assert r.status_code == 200, r.text
+    assert calls == []
+    assert r.json()["live"]["needs_person"] and r.json()["draft"]["needs_person"]
+
+
+def test_trying_a_draft_past_the_months_budget_is_refused(repos):
+    calls = []
+    repos.deps.host_claude = SimpleNamespace(
+        beta=SimpleNamespace(messages=SimpleNamespace(create=lambda **k: calls.append(k)))
+    )
+    save_settings(repos, ACME, host_key_monthly_cap_usd=0)
     assert edit(repos, ACME).status_code == 200
 
     r = call(repos, ACME, "post", "/knowledge/draft/try", json={"message": "Hi"})
 
     assert r.status_code == 409 and calls == []
-    assert r.json()["error"]["code"] == "not_ready"
-    assert r.json()["error"]["missing"] == ["claude"]
+    assert r.json()["error"]["code"] == "budget_reached"
 
 
 def suspend(world, workspace_id):

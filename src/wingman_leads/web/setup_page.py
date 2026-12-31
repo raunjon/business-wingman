@@ -24,6 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
+from wingman_leads.assistant.claude import BUDGET_REASON, BudgetReached
 from wingman_leads.core import events
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.live import cursor
@@ -113,6 +114,8 @@ class SetupRunner:
             run.state = "done"
         except KnowledgeError as exc:
             self.failure = "The knowledge doesn't load: " + "; ".join(exc.errors)
+        except BudgetReached:
+            self.failure = f"{BUDGET_REASON}."
         except Exception:
             log.exception("setup run failed")
             self.failure = "The run failed; the server log says why."
@@ -166,7 +169,12 @@ def _run_job(deps, api_key_id: int | None, workspace_id: int) -> Callable[[RunSt
             raise KnowledgeError(problems + exc.errors) from None
         with deps.session_factory() as session:
             choice = current_choice(session, ours, workspace_id)
-            run = run_setup(deps.claude, choice, files, body)
+            # Its key and cap now: both can have changed since the run was asked for.
+            claude = deps.claude_for(workspace_id)
+            if claude is None:
+                raise RuntimeError("Claude was switched off")
+            claude.check()
+            run = run_setup(claude, choice, files, body)
             row = save_run(
                 session,
                 run,
@@ -221,8 +229,7 @@ def setup_page(request: Request, proposal: int | None = None) -> Response:
 @router.post("/setup/run")
 def start_run(request: Request) -> Response:
     deps = request.app.state.deps
-    if deps.claude is None:
-        raise HTTPException(status_code=409, detail=NO_CLAUDE)
+    template_drafts.claude_of(deps)
     start(deps, request.app.state.setup_runner)
     return RedirectResponse("/setup", status_code=303)
 
@@ -316,7 +323,7 @@ def _render(
             "older": [(p, _tally(p)) for p in older],
             "running": runner.running,
             "failure": runner.failure,
-            "can_run": deps.claude is not None,
+            "can_run": deps.claude_for(DEFAULT_WORKSPACE_ID) is not None,
             "state": _state(request, session),
             "failed": failed,
             "card_failed": failed.change if failed else None,

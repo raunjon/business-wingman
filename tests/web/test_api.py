@@ -210,6 +210,7 @@ def test_openapi_document(world):
         "/api/metrics/overview",
         "/api/events",
         "/api/events/{event_id}/retry",
+        "/api/admin/usage",
         "/api/admin/workspaces",
         "/api/admin/workspaces/{slug}",
         "/api/admin/workspaces/{slug}/settings",
@@ -734,6 +735,7 @@ def test_openapi_describes_the_event_webhooks(world):
         "setup.proposal_ready",
         "template.status_changed",
         "settings.changed",
+        "workspace.budget_reached",
     }
     headers = {p["name"] for p in document["webhooks"]["message.sent"]["post"]["parameters"]}
     assert "X-Wingman-Signature-256" in headers

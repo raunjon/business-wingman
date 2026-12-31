@@ -328,7 +328,7 @@ Everything the dashboard can do, your system can do through the API, except sign
 | [Your system](#your-system-where-replies-and-events-go) | Where replies to your leads and events go, and the secrets that sign them (`/api/integration`) |
 | [Metrics](#metrics) | The Overview's numbers and the events still waiting or dead (`/api/metrics`, `/api/events`) |
 | [Events](#events-what-happens-in-wingman-posted-to-your-system) | What Wingman posts to your system when something happens |
-| [Admin](#workspaces-and-the-admin-api) | For whoever hosts Wingman, with its own key: making, changing and suspending workspaces (`/api/admin`) |
+| [Admin](#workspaces-and-the-admin-api) | For whoever hosts Wingman, with its own key: making, changing and suspending workspaces, and what each spent on Claude (`/api/admin`) |
 
 The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing, wrong or revoked key, `409` when a message id is already used for another lead, and `422` for an invalid body. The document groups the routes by these areas and has an example of every request and response.
 
@@ -340,7 +340,7 @@ On the Settings page, under *API keys*, give the key the name of the system that
 
 **Usage.** Every call made with a key is recorded against it: the method, the route's pattern (such as `/api/messages/{ref}/status`, never the raw path, so no phone number or id is kept), the status and how long it took, never anything from the body. The Settings page shows calls and errors per key per day for the last 30 days, and `GET /api/usage?from=2026-12-01&to=2026-12-23&key=3` gives the same (UTC days, both included; the last 30 days by default). Usage is kept for 90 days.
 
-**Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself.
+**Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself. `paid_by` splits the same calls by whose Anthropic key they were made with: the workspace's `own`, or the `host`'s (see [Claude keys and caps](#claude-keys-and-caps)).
 
 ### Workspaces and the admin API
 
@@ -348,7 +348,7 @@ A workspace is one business in a Wingman that hosts several: its own leads, sett
 
 **A key opens one workspace.** Nothing in a call says which workspace it is for: the key does. Lists and counts hold only that workspace's rows, and another workspace's id answers `404`, exactly like an id that doesn't exist. Keys made on the Settings page, and `WINGMAN_API_KEY`, open the default workspace.
 
-**What works in another workspace so far.** Its knowledge and its channels (below), its background work (its leads' drafts, stage moves, automatic templates and events) and the setup agent. There is one Claude key so far, the host's: every workspace's drafts and setup runs use it, with the model and effort that workspace chose, and are counted in that workspace's spend. Until each workspace has its own key, trying a knowledge draft, suggesting an opening line and changing the drafting settings answer another workspace's key `409` with the code `not_ready` and `claude` in `missing`.
+**What a workspace has of its own.** Its knowledge, its channels, its Claude key or a budget on the host's, and its background work (its leads' drafts, stage moves, automatic templates and events), all described below. Its system does with its key what the default workspace's does; the dashboard shows the default workspace only.
 
 **How background work is shared.** Each pass goes over every active workspace, with that workspace's own knowledge, channels and settings:
 
@@ -372,6 +372,22 @@ While a workspace's knowledge doesn't load or doesn't pass its checks, the calls
 - **Relay and events:** its replies and events go to the addresses its own system sets with [`PUT /api/integration`](#your-system-where-replies-and-events-go), or its settings', signed with its own secrets. Without a relay address its replies are refused; without an events address its events aren't kept. An events address that is slow or down delays nobody else's events.
 - **Alerts:** they go to its own `ntfy_topic`; without one, to the `NTFY_TOPIC` in `.env`, with the workspace's name in the title.
 
+#### Claude keys and caps
+
+**Whose key.** A workspace with an `anthropic_api_key` in its settings is drafted for with that key: its drafts, opening lines, setup runs and template drafts all use it. One without uses the host's, the `ANTHROPIC_API_KEY` in `.env`. Its `wingman_model`, `wingman_effort` and `drafter` are its own too. Each call is recorded with who paid, `own` or `host`, never with the key. For the default workspace, the key in `.env` is the host's; one stored for it over the admin API is its own.
+
+**A monthly cap on the host's key.** Set `host_key_monthly_cap_usd` in a workspace's settings (`HOST_KEY_MONTHLY_CAP_USD` in `.env` for the default one; blank for no cap). It counts what the workspace spent on the host's key in the calendar month (UTC), at Claude's list prices. Once that is reached:
+
+- its drafts go to a person, with the reason "Claude budget for this month reached";
+- setup runs, template drafts, trying a knowledge draft and new opening lines answer `409` with the code `budget_reached`;
+- it gets one alert and one `workspace.budget_reached` event that month.
+
+A new month, a higher cap or a key of its own applies from the next call. A workspace on its own key is never capped. The cap is a soft stop, checked before each piece of work: a call's cost is known only once Claude has answered, so two drafts written at once just under the cap both go through, a setup run that has started finishes, and a call on a model without a list price counts as nothing. Leave a little room below what you really can't exceed.
+
+**An own key that Anthropic refuses** (`401`) is never replaced by the host's. The workspace gets an alert, its drafts go to a person until the key is changed, and `GET /api/settings` says since when in `claude.key_refused_at`, beside whose key is used, the cap and what is spent.
+
+**What to bill.** `GET /api/admin/usage?month=2026-12` lists every workspace's calls and spend in that month, on the host's key and on its own.
+
 **The admin API** is for whoever hosts Wingman. Set `WINGMAN_ADMIN_KEY` (`openssl rand -hex 32`) and send it as `Authorization: Bearer <key>`; unset, every route below answers `404`. It opens nothing but these routes, and a workspace's key gets `401` on them:
 
 ```bash
@@ -387,6 +403,7 @@ curl -X POST http://localhost:8000/api/admin/workspaces \
 | `PUT .../{slug}/settings` | Changes the [workspace's settings](#configuration) given, by their `.env` names in lower case; `null` clears one. `422` with `problems` if they don't pass, and then nothing changes |
 | `POST .../{slug}/keys`, `DELETE .../{slug}/keys/{id}` | Makes another key (its secret shown once); revokes one at once |
 | `POST .../{slug}/suspend`, `POST .../{slug}/resume` | A suspended workspace's keys get `403` with the code `workspace_suspended`, and WhatsApp messages to its number are answered `200` and dropped, not stored; its background work stops and its events wait; its data is kept |
+| `GET /api/admin/usage?month=YYYY-MM` | What each workspace spent on Claude in the month (UTC; this one by default), on the host's key and on its own, with its cap |
 
 There is no deleting a workspace. Each change is kept in that workspace's settings history (`GET /api/settings/history`) and logged, and never sent to another workspace's events address.
 
@@ -635,6 +652,7 @@ Once your system sets an events address and secret with [`PUT /api/integration`]
 | `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`, or a [workspace's own settings](#configuration) did. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`, `workspace`), `target`, `before`, `after` (for `workspace`, only the settings that changed, a secret as a hint), `by` (the key's name, or `dashboard`), `forced` |
 | `setup.proposal_ready` | A setup run finished (from the Setup page or `POST /api/setup/runs`). `lead` is null | `run_id`, `proposal_id` (null when it failed before proposing), `error`, `cost_usd` |
 | `template.status_changed` | Meta reviewed a submitted template draft, or changed its category; an approved one is in templates.yaml by then. `lead` is null | `draft_id`, `name`, `language`, `meta_id`, `status`, `reason`, `category`, `recategorised` |
+| `workspace.budget_reached` | The workspace has spent its [monthly cap](#claude-keys-and-caps) on the host's Claude key. Sent once a month. `lead` is null | `month` (`YYYY-MM`), `cap_usd`, `spent_usd` |
 
 Each is one JSON POST:
 
@@ -679,7 +697,8 @@ They are of two kinds. **The host's settings** are for the whole Wingman process
 
 | Setting | Default | What it does |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | | Claude API key. Not needed with `DRAFTER=fake`. |
+| `ANTHROPIC_API_KEY` | | Claude API key. Not needed with `DRAFTER=fake`. The one in `.env` is the host's, used for every workspace that stores none of its own; see [Claude keys and caps](#claude-keys-and-caps). |
+| `HOST_KEY_MONTHLY_CAP_USD` | | The most the workspace may spend on the host's Claude key in a calendar month (UTC), in US dollars at list price. Blank: no cap. Doesn't apply to a key of its own. |
 | `KNOWLEDGE_DIR` | `./examples/eventco` | The default workspace's knowledge folder. `docker compose` mounts it into the app, writable, so the dashboard can save edits. |
 | `WINGMAN_MODEL` | cheapest: `claude-haiku-5-5` | Starting Claude model for drafts: `claude-haiku-5-5`, `claude-sonnet-5-5` or `claude-opus-5-5`. A model chosen on the Settings page is stored in the database and takes over. |
 | `WINGMAN_EFFORT` | `medium` | Starting effort: `low`, `medium` or `high`. Also changeable on the Settings page. |
@@ -702,7 +721,7 @@ They are of two kinds. **The host's settings** are for the whole Wingman process
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`; [another workspace's](#workspaces-and-the-admin-api) has a token after it. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | | The WhatsApp Business Account that holds the number and its templates. With `WHATSAPP_ACCESS_TOKEN` alone (no number connected), it lets Wingman read your templates. |
 
-A workspace's settings can also be stored in the database, one set per workspace, through the [admin API](#workspaces-and-the-admin-api). For the default workspace a stored value wins over `.env`, and `.env` applies wherever nothing is stored, so an existing deployment changes nothing. Any other workspace has only what is stored for it: it never gets a value, a token or a folder from `.env`. They are checked by the same rules as `.env` (both or neither for the relay and the events, secrets of at least 32 characters) as a whole, and a change that doesn't pass writes nothing. Each change is kept in the settings history and sent as `settings.changed`. It applies without a restart. If the default workspace's new knowledge settings lead to knowledge that doesn't load or pass its checks, the version that was live stays and the log says why.
+A workspace's settings can also be stored in the database, one set per workspace, through the [admin API](#workspaces-and-the-admin-api). For the default workspace a stored value wins over `.env`, and `.env` applies wherever nothing is stored, so an existing deployment changes nothing. Any other workspace has only what is stored for it: it never gets a value, a token or a folder from `.env` (without a Claude key of its own, its calls are made on the host's, but it is never shown it). They are checked by the same rules as `.env` (both or neither for the relay and the events, secrets of at least 32 characters) as a whole, and a change that doesn't pass writes nothing. Each change is kept in the settings history and sent as `settings.changed`. It applies without a restart. If the default workspace's new knowledge settings lead to knowledge that doesn't load or pass its checks, the version that was live stays and the log says why.
 
 Stored secrets (tokens, secrets, the Claude key and the ntfy topic) are encrypted with `WINGMAN_SECRETS_KEY` and never shown again, only a hint such as their last four characters. Without the key none can be stored, and once one is, Wingman refuses to start without the key it was stored with. Keep a copy of it apart from the database: a lost key can't be recovered, and changing it isn't supported yet (the secrets would have to be set again). `wingman check` without `--workspace`, and `wingman templates refresh` with a folder argument (or without `DASHBOARD_PASSWORD` and `SESSION_SECRET` set), read only `.env`.
 

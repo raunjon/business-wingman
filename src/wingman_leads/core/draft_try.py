@@ -15,6 +15,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from wingman_leads.assistant.claude import BUDGET_REACHED, BUDGET_REASON
 from wingman_leads.assistant.drafter import Drafter
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem, LeadStatus
 from wingman_leads.checks.run import run_checks
@@ -124,6 +125,8 @@ def try_draft(
                 workspace_id=workspace_id,
             )
         session.commit()
+    if BUDGET_REACHED in (live_out.error, draft_out.error):
+        raise TryRefused(BUDGET_REACHED, f"{BUDGET_REASON}.")
     return TryResult(
         live=_side(live_out, live_k, now),
         draft=_side(draft_out, draft_k, now),
