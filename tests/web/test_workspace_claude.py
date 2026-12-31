@@ -579,3 +579,39 @@ def test_the_app_is_built_on_the_hosts_key_and_a_stored_one(tmp_path, claudes):
         again.session_factory.kw["bind"],
     ):
         engine.dispose()
+
+
+@pytest.mark.parametrize("stored", [{"anthropic_api_key": ACME_KEY}, {"drafter": "fake"}])
+def test_a_start_that_doesnt_need_the_hosts_client_doesnt_make_it(tmp_path, claudes, stored):
+    """The host has no working credentials: only a workspace that needs them finds out."""
+
+    def make(key):
+        if key is None:
+            raise RuntimeError("no credentials")
+        return claudes.make(key)
+
+    w = World(
+        tmp_path,
+        settings={
+            "wingman_secrets_key": Fernet.generate_key().decode(),
+            "knowledge_dir": EVENTCO,
+            "database_url": f"sqlite:///{tmp_path / 'wingman.db'}",
+        },
+    )
+    with w.factory() as session:
+        w.settings.save(session, 1, stored, who=Who("host"), now=w.clock())
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(app_module, "make_claude", make)
+        # As `wingman serve` starts: with the stored settings already read.
+        built = app_module.build_deps(deps(w).settings, workspace_settings=w.settings)
+        if "drafter" in stored:
+            assert built.claude is None and built.claude_for(1) is None
+        else:
+            assert built.claude.inner is claudes[ACME_KEY] and built.claude.paid_by == "own"
+        with pytest.raises(RuntimeError):
+            built.claude_for(2)
+        # Nothing broken is kept: it works once the host's credentials do.
+        patched.setattr(app_module, "make_claude", lambda key: claudes[HOST])
+        assert built.claude_for(2).inner is claudes[HOST]
+    built.session_factory.kw["bind"].dispose()
+    w.engine.dispose()
