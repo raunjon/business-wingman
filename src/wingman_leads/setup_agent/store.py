@@ -19,11 +19,13 @@ def save_run(
     now: datetime,
     api_key_id: int | None = None,
     run_id: str | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> SetupProposal:
-    """Keep the run's proposal, and its spend against `api_key_id` (None: Wingman itself), and
-    send `setup.proposal_ready` with it (`run_id`: the run that made it, from the page or API)."""
+    """Keep the run's proposal in the workspace, and its spend against `api_key_id` (None: Wingman
+    itself), and send `setup.proposal_ready` with it (`run_id`: the run that made it, from the
+    page or API)."""
     row = SetupProposal(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=workspace_id,
         created_at=now,
         model=run.model,
         effort=run.effort,
@@ -44,12 +46,21 @@ def save_run(
     )
     session.add(row)
     session.flush()
-    spend.record_run(session, run, kind="setup", at=now, api_key_id=api_key_id, ref_id=row.id)
+    spend.record_run(
+        session,
+        run,
+        kind="setup",
+        at=now,
+        api_key_id=api_key_id,
+        ref_id=row.id,
+        workspace_id=workspace_id,
+    )
     events.emit_global(
         session,
         "setup.proposal_ready",
         {"run_id": run_id, "proposal_id": row.id, "error": row.error, "cost_usd": row.cost_usd},
         now,
+        workspace_id=workspace_id,
     )
     session.commit()
     return row

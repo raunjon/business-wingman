@@ -16,6 +16,7 @@ be typed in before it can be sent.
 """
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -28,6 +29,7 @@ from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.core import lead_facts, lead_offerings
 from wingman_leads.db.models import CategoryMode, Lead, StageSetting, TemplateSend
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
+from wingman_leads.db.workspaces import active
 from wingman_leads.knowledge.models import PLACEHOLDER, Knowledge, Offering, Stage, Template
 
 log = logging.getLogger(__name__)
@@ -441,10 +443,16 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
     it asks for money before the lead has seen the rest, or a value is missing (those
     wait for the owner). A failed send stays waiting with its reason and is not tried again by
     itself. Commits each."""
+    return sum(send_each(session, core, k, now))
+
+
+def send_each(session: Session, core, k: Knowledge, now: datetime) -> Iterator[bool]:
+    """`send_due`, stopping after each send tried (whether it went out), with nothing open in the
+    database: the worker lets other workspaces have a turn in between (BW-124)."""
     modes = _stored_modes(session, core.workspace_id)
     auto = [s for s in (k.path.stages if k.path else []) if modes.get(s.id) == "auto"]
     if not auto:
-        return 0
+        return
     ids = session.scalars(
         for_workspace(select(TemplateSend.id), TemplateSend, core.workspace_id).where(
             TemplateSend.status == "pending",
@@ -454,8 +462,8 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
         )
     ).all()
     session.commit()
-    sent = 0
     for row_id in ids:
+        sent = False
         try:
             lead = _locked_lead_for(session, row_id, core.workspace_id)
             row = get_in_workspace(session, TemplateSend, row_id, core.workspace_id)
@@ -464,6 +472,10 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
             if lead is None or row is None or row.status != "pending" or row.send_error:
                 session.rollback()
                 continue
+            # Suspended since this pass began (BW-124): nothing of its goes out.
+            if not active(session, core.workspace_id):
+                session.rollback()
+                return
             stage = next(s for s in auto if s.id == row.stage)
             if stale(row, k):
                 # path.yaml gave the stage another template since: never send the old one
@@ -492,13 +504,13 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
                     "automatic template send failed (%s)", "unknown" if unknown else "not sent"
                 )
                 session.commit()
-                continue
-            session.commit()
-            sent += 1
+            else:
+                session.commit()
+                sent = True
         except Exception:
             session.rollback()
             log.exception("sending template proposal %d failed", row_id)
-    return sent
+        yield sent
 
 
 @dataclass(frozen=True)

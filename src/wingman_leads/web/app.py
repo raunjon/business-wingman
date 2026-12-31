@@ -43,6 +43,7 @@ from wingman_leads.core.workspace_settings import WorkspaceSettings
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
+from wingman_leads.db.workspaces import active_ids
 from wingman_leads.knowledge.drafts import DraftStore, leave_repo, repo_source
 from wingman_leads.knowledge.github import Author, GitHubClient
 from wingman_leads.knowledge.holder import (
@@ -56,7 +57,7 @@ from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
 from wingman_leads.knowledge.sent_offerings import SentOfferingsStore
 from wingman_leads.knowledge.templates_refresh import TemplateSource
 from wingman_leads.knowledge.versions import VersionLog
-from wingman_leads.knowledge.workspaces import Holders, KnowledgeNotReady
+from wingman_leads.knowledge.workspaces import EachWorkspace, Holders, KnowledgeNotReady
 from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import KnowledgeFields, ResolvedSettings, Settings
@@ -95,7 +96,8 @@ class AppDeps:
     built from the workspace's settings are replaced when they change (`_follow_settings`).
 
     `core`, `templates_source` and `notifier` are the default workspace's; for any workspace's,
-    ask `core_for`, `templates_source_for` and `notifier_for` (BW-123)."""
+    ask `core_for`, `templates_source_for` and `notifier_for` (BW-123). So is `drafter`; another's
+    is `drafter_for` (BW-124)."""
 
     # The host's settings. A business's own are `resolved`.
     settings: Settings
@@ -173,6 +175,27 @@ class AppDeps:
         if workspace_id == DEFAULT_WORKSPACE_ID:
             return self.notifier
         return self.parts.get(workspace_id).notifier
+
+    def drafter_for(self, workspace_id: int) -> Drafter:
+        """What writes the workspace's drafts: the host's Claude client until each has its own
+        (BW-125), with the model and effort the workspace chose."""
+        if workspace_id == DEFAULT_WORKSPACE_ID or self.claude is None:
+            return self.drafter
+        if self.resolved_for(workspace_id).drafter == "fake":
+            return FakeDrafter([])
+
+        def choice() -> DraftingChoice:
+            ours = self.resolved_for(workspace_id)
+            with self.session_factory() as session:
+                return current_choice(session, ours, workspace_id)
+
+        return ClaudeDrafter(self.claude, choice)
+
+    def others(self) -> list[int]:
+        """The active workspaces but the default, whose refresh and sync have threads of their
+        own."""
+        with self.session_factory() as session:
+            return [id for id in active_ids(session) if id != DEFAULT_WORKSPACE_ID]
 
     def holder_for(self, workspace_id: int) -> KnowledgeHolder | None:
         """The workspace's knowledge (BW-122), or None while it isn't ready: what needs it waits
@@ -401,6 +424,12 @@ def make_workspace_holder(
     return holder
 
 
+def sync_repo(deps: AppDeps, workspace_id: int) -> None:
+    """Check the workspace's repo for a new commit, if its knowledge comes from one."""
+    if deps.resolved_for(workspace_id).knowledge_repo_configured:
+        deps.holders.sync_soon(workspace_id)
+
+
 def workspace_folder(settings: Settings, slug: str) -> Path:
     """The knowledge folder of a workspace other than the default, whose own is KNOWLEDGE_DIR."""
     return settings.knowledge_root / slug
@@ -519,8 +548,9 @@ def knowledge_repo(ours: ResolvedSettings) -> KnowledgeRepo | None:
 
 def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     """Build the app. With ``start_worker``, a background worker drafts due leads from startup
-    until shutdown, a pass every ``WORKER_INTERVAL_SECONDS``, and offerings served from an API
-    are fetched again every ``OFFERINGS_REFRESH_SECONDS``."""
+    until shutdown, a pass every ``WORKER_INTERVAL_SECONDS``, offerings served from an API are
+    fetched again every ``OFFERINGS_REFRESH_SECONDS`` and repos are checked every
+    ``KNOWLEDGE_SYNC_SECONDS``, for every active workspace (BW-124)."""
     session_secret = deps.settings.session_secret.get_secret_value()
     # A blank key is public knowledge: anyone could sign {"logged_in": true} and skip login.
     if not session_secret.strip():
@@ -529,6 +559,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         worker = refresher = sender = syncer = None
+        others: list[EachWorkspace] = []
         if start_worker:
             # Always running: with no events URL a pass sends nothing, and one set over the API
             # is used from the next pass.
@@ -549,6 +580,22 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
             # GitHub's webhook wakes it (BW-112). With no repo, each pass is a no-op.
             syncer = app.state.knowledge_syncer
             syncer.start()
+            others = [
+                EachWorkspace(
+                    "wingman-offerings",
+                    deps.settings.offerings_refresh_seconds,
+                    deps.others,
+                    deps.holders.refresh,
+                ),
+                EachWorkspace(
+                    "wingman-knowledge-sync",
+                    deps.settings.knowledge_sync_seconds,
+                    deps.others,
+                    lambda workspace_id: sync_repo(deps, workspace_id),
+                ),
+            ]
+            for thread in others:
+                thread.start()
         app.state.worker = worker
         try:
             yield
@@ -559,6 +606,8 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
                 refresher.stop()
             if syncer is not None:
                 syncer.stop()
+            for thread in others:
+                thread.stop()
             deps.holders.stop()
             if worker is not None:
                 worker.stop()
@@ -573,13 +622,15 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     )
     app.state.deps = deps
     app.state.integration = integration
-    # The default workspace's; another's is synced when its webhook says so (`Holders.sync_soon`).
+    # The default workspace's; another's is `Holders.sync_soon`.
     app.state.knowledge_syncer = SyncThread(
         lambda: deps.holder, deps.settings.knowledge_sync_seconds
     )
     # The last signed delivery from GitHub's webhook, for the Knowledge page.
     app.state.github_delivery = None
-    app.state.setup_runner = setup_page.SetupRunner()
+    app.state.setup_runners = setup_page.SetupRunners()
+    # The default workspace's, for the Setup page.
+    app.state.setup_runner = app.state.setup_runners.of(DEFAULT_WORKSPACE_ID)
     deps.changes.watch(deps.session_factory)
     app.state.stream_timing = events.StreamTiming()
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")

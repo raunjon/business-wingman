@@ -35,8 +35,9 @@ workspace's keys get `403 workspace_suspended`. Each workspace has its own knowl
 while its knowledge doesn't load or doesn't pass its checks, the routes that need it answer
 `409 knowledge_not_ready`, with what is wrong in `problems`, and only that workspace's do; its
 replies go to its own system or WhatsApp number, and its events to its own address, signed with
-its own secrets. Only the default workspace has Claude so far: a route that needs it answers
-another workspace's key `409 not_ready`, with what is missing in `missing`. The host makes,
+its own secrets. Its leads are drafted for in the background, and its setup runs made, with the
+host's Claude key (BW-124); the other routes that call Claude answer another workspace's key
+`409 not_ready`, with `claude` in `missing`, until each has its own key (BW-125). The host makes,
 changes and suspends workspaces under `/api/admin` (web/admin_api.py), with its own key
 (`WINGMAN_ADMIN_KEY`), which opens nothing else.
 
@@ -159,11 +160,12 @@ def needs(*parts: Literal["knowledge", "claude"]) -> Any:
 
     Knowledge is each workspace's own (BW-122): when it doesn't load or pass its checks, the
     route answers `409 knowledge_not_ready` with the problems; when it does, the route takes it
-    from `holder_of(request)`. The Claude client is the default workspace's until BW-125 gives
-    each workspace its own, so another workspace's key is answered `409 not_ready`, before
-    anything is looked up. The functions of `core` that only such routes call still work on the
-    default workspace; whoever opens a route to the others passes them `workspace_of(request)`
-    too.
+    from `holder_of(request)`. The Claude client is the host's until BW-125 gives each workspace
+    its own, so another workspace's key is answered `409 not_ready`, before anything is looked
+    up. The worker and the setup agent (`/api/setup`) use it for every workspace (BW-124), and
+    record the spend in the workspace's. The functions of `core` that only such routes call still
+    work on the default workspace; whoever opens a route to the others passes them
+    `workspace_of(request)` too.
 
     Channels need no such line (BW-123): a route takes its workspace's from
     `deps.core_for(workspace_of(request))`, never from `deps.core`."""

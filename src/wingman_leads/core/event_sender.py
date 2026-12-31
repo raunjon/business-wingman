@@ -7,7 +7,8 @@ events wait.
 
 A pass is one workspace's (BW-123): it reads only that workspace's events and posts them only to
 its address. `EventThread` gives each workspace with events waiting a pass of its own, on its own
-thread, so an endpoint that is down or slow holds up nobody else's events.
+thread, so an endpoint that is down or slow holds up nobody else's events. A suspended
+workspace's events stay pending until it is resumed (BW-124), and go out in order then.
 
 Each event is one JSON `POST` of its payload, signed like the relay
 (`X-Wingman-Timestamp`, `X-Wingman-Signature-256` over `<timestamp>.<body>` with EVENTS_SECRET),
@@ -41,6 +42,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from wingman_leads.channels.relay import sign
 from wingman_leads.db.models import Event
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
+from wingman_leads.db.workspaces import WorkspaceLocks, active, suspended_ids
 
 log = logging.getLogger(__name__)
 
@@ -48,14 +50,14 @@ TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 GIVE_UP_AFTER = timedelta(hours=24)
 _DELAYS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15))
 _BATCH = 100
-_SENDING: dict[int, threading.Lock] = {}
+_SENDING = WorkspaceLocks()
 
 
 def sending(workspace_id: int) -> threading.Lock:
     """The workspace's lock, held while one of its events is checked, posted and recorded, and by
     `retry`: the sender runs in the app's process, like the API, so a retry never lands between
     the check and the post. One a workspace, as a post can take as long as `TIMEOUT`."""
-    return _SENDING.setdefault(workspace_id, threading.Lock())
+    return _SENDING(workspace_id)
 
 
 def retry_delay(attempts: int) -> timedelta:
@@ -110,7 +112,8 @@ class EventSender:
         lead's event is delivered, its next event follows in the same pass if it is due.
 
         The target is read again before each event: when it is cleared mid-pass (BW-129), the
-        pass stops and leaves the rest untouched, with no attempt counted."""
+        pass stops and leaves the rest untouched, with no attempt counted. So it does once the
+        workspace is suspended."""
         delivered = attempts = 0
         if self._current(workspace_id) is None:
             return 0
@@ -122,6 +125,8 @@ class EventSender:
                         # End the read so the check sees a retry committed since the heads
                         # were picked.
                         session.commit()
+                        if not active(session, workspace_id):
+                            return delivered
                         if not _still_first(session, event):
                             break
                         # Nothing is held in the database while the endpoint answers: it may
@@ -254,12 +259,17 @@ class EventThread(threading.Thread):
 
 
 def waiting_workspaces(session: Session, now: datetime) -> list[int]:
-    """The workspaces with an event due: the one query here that is about no single workspace."""
+    """The active workspaces with an event due: the one query here that is about no single
+    workspace."""
     table = Event.__table__
     return list(
         session.scalars(
             select(table.c.workspace_id)
-            .where(table.c.status == "pending", _is_due(now))
+            .where(
+                table.c.status == "pending",
+                _is_due(now),
+                table.c.workspace_id.not_in(suspended_ids()),
+            )
             .distinct()
             .order_by(table.c.workspace_id)
         )

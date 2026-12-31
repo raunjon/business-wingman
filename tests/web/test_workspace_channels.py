@@ -843,7 +843,7 @@ def test_a_workspace_without_knowledge_cant_refresh_into_the_default_ones(world,
     )
 
     assert refused.status_code == 409
-    assert refused.json()["error"]["missing"] == ["knowledge"]
+    assert refused.json()["error"]["code"] == "knowledge_not_ready"
     assert net.requests == [] and world.holder.current.version == before
 
 
