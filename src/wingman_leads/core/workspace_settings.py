@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from wingman_leads.core import settings_changes
 from wingman_leads.core.secrets import SecretBox, SecretsKeyError, hint
 from wingman_leads.core.settings_changes import Who
-from wingman_leads.db.models import WorkspaceSetting
+from wingman_leads.db.models import IntegrationSetting, WorkspaceSetting
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.drafts import leave_repo, repo_source
 from wingman_leads.settings import ResolvedSettings, Settings, WorkspaceFields
@@ -216,8 +216,9 @@ class WorkspaceSettings:
             row.changed_by = who.by
 
         names = sorted(changed)
-        # Another workspace's change is for its own system only, never the host's.
-        on = None if workspace_id == DEFAULT_WORKSPACE_ID else resolved.events_configured
+        # By the settings as changed, not those in memory: the change that turns events on
+        # is itself one. Another workspace's goes to its own system only, never the host's.
+        on = resolved.events_configured or _events_set_over_api(session, workspace_id)
         settings_changes.record(
             session,
             "workspace",
@@ -233,7 +234,7 @@ class WorkspaceSettings:
         env = self._env if workspace_id == DEFAULT_WORKSPACE_ID else _DEFAULTS
         was = [before.get(name, env[name]) for name in _SOURCE]
         if repo_source(*was) != repo_source(*(getattr(resolved, name) for name in _SOURCE)):
-            leave_repo(session, workspace_id, now, None if on is None else lambda _: on)
+            leave_repo(session, workspace_id, now, lambda _: on)
         return resolved, changed
 
     def _check_repo_is_free(self, session: Session, workspace_id: int, repo: str) -> None:
@@ -286,6 +287,14 @@ def _rows(session: Session, workspace_id: int) -> list[WorkspaceSetting]:
 def _repo_key(repo: str | None) -> str:
     """GitHub's names ignore case."""
     return (repo or "").lower()
+
+
+def _events_set_over_api(session: Session, workspace_id: int) -> bool:
+    """`PUT /api/integration` gave an address for events, which wins over these settings."""
+    row = session.scalar(
+        for_workspace(select(IntegrationSetting), IntegrationSetting, workspace_id)
+    )
+    return row is not None and bool(row.events_url and row.events_secret)
 
 
 def _workspaces_with_settings(session: Session) -> list[int]:

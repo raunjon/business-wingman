@@ -49,6 +49,10 @@ new kind of bug.
     GitHub checks, inside the lock, that it wasn't retired: the rows are the new one's now.
   - **What a record was made on:** when settings change, compare everything that says where a record
     belongs (the knowledge's repo, base branch and folder: `drafts.repo_source`), not only the repo.
+  - **Workspace settings:** a business's own settings are read from the resolved settings (stored
+    over `.env`), before any branch on them, in CLI commands too. While a change is being saved,
+    what depends on it (whether events are on) is judged by the settings as changed, not by those
+    in memory, which are replaced only after the commit.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade
