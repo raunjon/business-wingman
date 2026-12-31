@@ -7,6 +7,7 @@ import json
 import shutil
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -18,6 +19,7 @@ from world import EVENTCO, World, result
 from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome
 from wingman_leads.core import api_keys
+from wingman_leads.core.draft_try import try_draft
 from wingman_leads.core.settings_changes import Who
 from wingman_leads.core.workspace_settings import InvalidSettings
 from wingman_leads.db.base import Base, make_engine, utcnow
@@ -379,12 +381,12 @@ def live_commit(world, workspace_id):
 
 
 def test_each_drafts_from_its_own_repo_and_cites_only_its_own(repos):
-    repos.deps.drafter = Echo()
     for id, slug in SLUGS.items():
         assert edit(repos, id).status_code == 200
-        r = call(repos, id, "post", "/knowledge/draft/try", json={"message": "Hi"})
-        assert r.status_code == 200, r.text
-        assert [s["citations"] for s in r.json().values()] == [[f"offering:{slug}1"]] * 2
+        # Not through the API, which refuses it until a workspace has a drafter of its own.
+        holder = repos.deps.holders.get(id)
+        tried = try_draft(holder, repos.factory, Echo(), utcnow(), message="Hi", workspace_id=id)
+        assert tried.live.citations == tried.draft.citations == [f"offering:{slug}1"]
     with repos.factory() as session:
         assert sorted(session.scalars(select(KnowledgeDraft.workspace_id))) == [ACME, ZEN]
 
@@ -392,6 +394,18 @@ def test_each_drafts_from_its_own_repo_and_cites_only_its_own(repos):
     with repos.factory() as session:
         assert session.scalars(select(KnowledgeDraft.workspace_id)).all() == [ZEN]
     assert "wingman/draft" in repos.hubs[ZEN].refs
+
+
+def test_trying_a_draft_never_spends_the_default_workspaces_claude_key(repos):
+    calls = []
+    repos.deps.drafter = SimpleNamespace(draft=lambda *a, **k: calls.append(a))
+    assert edit(repos, ACME).status_code == 200
+
+    r = call(repos, ACME, "post", "/knowledge/draft/try", json={"message": "Hi"})
+
+    assert r.status_code == 409 and calls == []
+    assert r.json()["error"]["code"] == "not_ready"
+    assert r.json()["error"]["missing"] == ["claude"]
 
 
 def test_a_merged_pull_request_syncs_only_its_own_workspace(repos):

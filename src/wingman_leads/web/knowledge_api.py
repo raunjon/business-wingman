@@ -621,6 +621,8 @@ def discard_draft(request: Request) -> Response:
 
 @router.post(
     "/draft/try",
+    # It makes paid calls, and the only drafter yet is on the default workspace's Claude key.
+    dependencies=[needs("claude")],
     response_model=TryOut,
     responses={
         **_AUTH,

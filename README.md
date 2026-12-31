@@ -356,7 +356,7 @@ A workspace is one business in a Wingman that hosts several: its own leads, sett
 
 While a workspace's knowledge doesn't load or doesn't pass its checks, the calls that need it answer `409` with the code `knowledge_not_ready` and what is wrong in `problems`; Wingman and the other workspaces keep running. Fix the files or the settings: Reload tries again at once, any other call after a few seconds. A change of a workspace's knowledge settings applies to its next call, without a restart.
 
-**What doesn't work in another workspace yet.** Channels and the Claude client are still the default workspace's alone, and only its leads are drafted for. Until each workspace has its own, a call that needs one, such as passing in a message, answers another workspace's key `409` with the code `not_ready` and what is missing in `missing` (`channels`, `claude`).
+**What doesn't work in another workspace yet.** Channels and the Claude client are still the default workspace's alone, and only its leads are drafted for. Until each workspace has its own, a call that needs one, such as passing in a message or trying a knowledge draft, answers another workspace's key `409` with the code `not_ready` and what is missing in `missing` (`channels`, `claude`).
 
 **The admin API** is for whoever hosts Wingman. Set `WINGMAN_ADMIN_KEY` (`openssl rand -hex 32`) and send it as `Authorization: Bearer <key>`; unset, every route below answers `404`. It opens nothing but these routes, and a workspace's key gets `401` on them:
 
