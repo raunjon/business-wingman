@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from wingman_leads.core import settings_changes
 from wingman_leads.core.secrets import SecretBox, hint
 from wingman_leads.core.settings_changes import Who
-from wingman_leads.db.models import WorkspaceSetting
+from wingman_leads.db.models import IntegrationSetting, WorkspaceSetting
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.settings import ResolvedSettings, Settings, WorkspaceFields
 
@@ -191,8 +191,9 @@ class WorkspaceSettings:
             who,
             now,
             workspace_id=workspace_id,
-            # Another workspace's change is for its own system only, never the host's.
-            events_on=None if workspace_id == DEFAULT_WORKSPACE_ID else resolved.events_configured,
+            # By the settings as changed, not those in memory: the change that turns events on
+            # is itself one. Another workspace's goes to its own system only, never the host's.
+            events_on=resolved.events_configured or _events_set_over_api(session, workspace_id),
         )
         return resolved, changed
 
@@ -225,6 +226,14 @@ class WorkspaceSettings:
 def _rows(session: Session, workspace_id: int) -> list[WorkspaceSetting]:
     query = for_workspace(select(WorkspaceSetting), WorkspaceSetting, workspace_id)
     return list(session.scalars(query.execution_options(populate_existing=True)))
+
+
+def _events_set_over_api(session: Session, workspace_id: int) -> bool:
+    """`PUT /api/integration` gave an address for events, which wins over these settings."""
+    row = session.scalar(
+        for_workspace(select(IntegrationSetting), IntegrationSetting, workspace_id)
+    )
+    return row is not None and bool(row.events_url and row.events_secret)
 
 
 def _workspaces_with_settings(session: Session) -> list[int]:

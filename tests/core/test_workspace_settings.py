@@ -13,6 +13,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import select, text
 
 import wingman_leads
+from wingman_leads.core.integration import Integration
 from wingman_leads.core.secrets import SecretsKeyError
 from wingman_leads.core.settings_changes import Who
 from wingman_leads.core.workspace_settings import (
@@ -274,6 +275,42 @@ def test_another_workspaces_change_is_never_an_event_for_the_host(factory):
 
     assert len(rows(factory, SettingsChange)) == 1
     assert rows(factory, Event) == []
+
+
+def following(engine, ours: WorkspaceSettings):
+    """The app's own wiring: sessions write events when the integration has somewhere to send."""
+    integration = Integration(ours)
+    factory = make_session_factory(engine, events=integration.events_enabled)
+    ours.load(factory)
+    integration.load(factory)
+    return integration, factory
+
+
+def test_the_change_that_turns_events_on_is_itself_an_event(engine):
+    ours = WorkspaceSettings(env())
+    _, factory = following(engine, ours)
+
+    save(ours, factory, EVENTS)
+    [sent] = rows(factory, Event)
+    assert sent.payload["data"]["after"]["events_url"] == EVENTS["events_url"]
+
+    # Turning them off leaves nowhere to send that change.
+    save(ours, factory, dict.fromkeys(EVENTS))
+    assert len(rows(factory, Event)) == 1
+    assert len(rows(factory, SettingsChange)) == 2
+
+
+def test_events_set_over_the_api_are_told_of_a_change(engine):
+    ours = WorkspaceSettings(env())
+    integration, factory = following(engine, ours)
+    with factory() as session:
+        integration.save(
+            session, relay=None, events=tuple(EVENTS.values()), by="operator", now=utcnow()
+        )
+
+    save(ours, factory, {"wingman_effort": "low"})
+
+    assert [e.type for e in rows(factory, Event)] == ["settings.changed"]
 
 
 def test_a_new_secret_with_the_same_hint_is_still_a_change(factory):
