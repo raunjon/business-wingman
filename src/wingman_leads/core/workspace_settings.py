@@ -36,7 +36,7 @@ from wingman_leads.core.secrets import SecretBox, SecretsKeyError, hint
 from wingman_leads.core.settings_changes import Who
 from wingman_leads.db.models import WorkspaceSetting
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
-from wingman_leads.knowledge.drafts import leave_repo
+from wingman_leads.knowledge.drafts import leave_repo, repo_source
 from wingman_leads.settings import ResolvedSettings, Settings, WorkspaceFields
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,9 @@ SECRETS = frozenset(
 ) | {"ntfy_topic"}
 # Blank is a value for these (the repo's root, no labels); for any other it clears the setting.
 _MAY_BE_BLANK = frozenset({"knowledge_path", "knowledge_pr_labels"})
+
+_SOURCE = ("knowledge_repo", "knowledge_branch", "knowledge_path")
+_DEFAULTS = dict((name, WorkspaceFields.model_fields[name].default) for name in _SOURCE)
 
 NOT_ITS_FOLDER = (
     "KNOWLEDGE_DIR is only the default workspace's: this workspace's folder is the one named after "
@@ -226,9 +229,10 @@ class WorkspaceSettings:
             workspace_id=workspace_id,
             events_on=on,
         )
-        env = self._env["knowledge_repo"] if workspace_id == DEFAULT_WORKSPACE_ID else None
-        old_repo = _repo_key(before.get("knowledge_repo", env))
-        if "knowledge_repo" in changed and old_repo != _repo_key(resolved.knowledge_repo):
+        # From the values as stored: settings saved under older rules may not resolve any more.
+        env = self._env if workspace_id == DEFAULT_WORKSPACE_ID else _DEFAULTS
+        was = [before.get(name, env[name]) for name in _SOURCE]
+        if repo_source(*was) != repo_source(*(getattr(resolved, name) for name in _SOURCE)):
             leave_repo(session, workspace_id, now, None if on is None else lambda _: on)
         return resolved, changed
 

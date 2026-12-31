@@ -43,7 +43,7 @@ from wingman_leads.core.workspace_settings import WorkspaceSettings
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
-from wingman_leads.knowledge.drafts import DraftStore, leave_repo
+from wingman_leads.knowledge.drafts import DraftStore, leave_repo, repo_source
 from wingman_leads.knowledge.github import Author, GitHubClient
 from wingman_leads.knowledge.holder import (
     KnowledgeHolder,
@@ -317,7 +317,7 @@ def make_workspace_holder(
     if ours.knowledge_repo_configured:
         folder.mkdir(parents=True, exist_ok=True)
     on = _events_on(deps, workspace_id)
-    if old is not None and _repo_name(old) != (ours.knowledge_repo or "").lower():
+    if old is not None and _source_of(old) != _source(ours):
         _leave_repo(deps, workspace_id, on)
     copy = deps.settings.offerings_saved_copy
     holder = KnowledgeHolder(
@@ -351,7 +351,7 @@ def replace_default_holder(deps: AppDeps) -> None:
             holder = make_holder(deps.settings, ours, deps.session_factory)
             old.retire()
             try:
-                if _repo_name(old) != (ours.knowledge_repo or "").lower():
+                if _source_of(old) != _source(ours):
                     _leave_repo(deps, DEFAULT_WORKSPACE_ID, None)
                 _keep_records(deps, holder, DEFAULT_WORKSPACE_ID, ours, old)
             finally:
@@ -366,8 +366,13 @@ def replace_default_holder(deps: AppDeps) -> None:
     log.info("knowledge loaded with its new settings: version %s is live", holder.current.version)
 
 
-def _repo_name(holder: KnowledgeHolder) -> str:
-    return holder.repo.name.lower() if holder.repo is not None else ""
+def _source_of(holder: KnowledgeHolder) -> tuple[str, str, str] | None:
+    repo = holder.repo
+    return repo_source(repo.name, repo.branch, repo.path) if repo is not None else None
+
+
+def _source(ours: ResolvedSettings) -> tuple[str, str, str] | None:
+    return repo_source(ours.knowledge_repo, ours.knowledge_branch, ours.knowledge_path)
 
 
 def _leave_repo(deps: AppDeps, workspace_id: int, on: Callable[[Session], bool] | None) -> None:

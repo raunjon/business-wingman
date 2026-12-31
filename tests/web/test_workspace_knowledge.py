@@ -479,6 +479,56 @@ def test_leaving_a_repo_leaves_its_draft_and_pull_request(repos):
     assert states[ACME] != "open" and states[ZEN] == "open"
 
 
+@pytest.mark.parametrize("change", [("knowledge_path", "other"), ("knowledge_branch", "main")])
+def test_another_folder_or_base_branch_of_the_repo_leaves_the_draft_too(repos, change):
+    """The base commit can be the same, so nothing else would tell the draft is the old one's."""
+    hub = repos.hubs[ACME]
+    hub.refs["main"] = hub.head
+    for id in SLUGS:
+        assert edit(repos, id).status_code == 200
+        assert call(repos, id, "post", "/knowledge/draft/publish").status_code == 201
+
+    save_settings(repos, ACME, **dict([change]))
+
+    with repos.factory() as session:
+        assert session.scalars(select(KnowledgeDraft.workspace_id)).all() == [ZEN]
+        states = {p.workspace_id: p.state for p in session.scalars(select(KnowledgePull))}
+    assert states == {ACME: "closed", ZEN: "open"}
+
+
+def test_a_new_draft_waits_for_the_pull_request_left_open_on_its_branch(repos):
+    hub = repos.hubs[ACME]
+    hub.refs["main"] = hub.head
+    assert edit(repos, ACME).status_code == 200
+    assert call(repos, ACME, "post", "/knowledge/draft/publish").status_code == 201
+    left = hub.refs["wingman/draft"]
+    save_settings(repos, ACME, knowledge_branch="main")
+
+    refused = edit(repos, ACME)
+    assert refused.status_code >= 400 and "#101" in refused.text
+    assert hub.refs["wingman/draft"] == left
+
+    hub.close(101)
+    assert edit(repos, ACME).status_code == 200
+    assert hub.parents[hub.refs["wingman/draft"]] == hub.refs["main"]
+
+
+def test_settings_that_keep_the_source_keep_the_draft(repos):
+    assert edit(repos, ACME).status_code == 200
+    save_settings(
+        repos,
+        ACME,
+        knowledge_path="knowledge",
+        knowledge_branch="master",
+        knowledge_pr_labels="wording",
+    )
+    repos.deps.holders.get(ACME)
+    # GitHub ignores the case of a repo's name.
+    save_settings(repos, ACME, knowledge_repo=repos.hubs[ACME].repo.upper())
+    with repos.factory() as session:
+        assert session.scalars(select(KnowledgeDraft.workspace_id)).all() == [ACME]
+
+
 def test_a_store_kept_past_a_change_of_repo_leaves_the_new_repos_draft_alone(repos):
     """A request that got its holder before the change and runs after it."""
     assert edit(repos, ACME).status_code == 200

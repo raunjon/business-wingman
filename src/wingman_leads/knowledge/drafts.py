@@ -47,6 +47,10 @@ NOT_SYNCED = (
     "Press Reload on the Settings page once GitHub can be reached."
 )
 NO_DRAFT = "There is no knowledge draft to publish."
+BRANCH_IN_USE = (
+    "Pull request #{number} on GitHub is still open from the branch a new draft would use, so "
+    "nothing was saved: merge or close it there first."
+)
 NOT_REBASED = (
     "The draft couldn't be rebased onto the newest base, so it wasn't published. Try again "
     "once GitHub can be reached."
@@ -935,6 +939,12 @@ class DraftStore:
             commit_changes = changes
             base = row.base_commit
         try:
+            if row is None:
+                # A new draft resets its branch, so not one with a pull request still open: one
+                # left behind when the knowledge's source changed, or opened by hand.
+                pr = self._writer.find_pull(self.branch, state="open")
+                if pr is not None:
+                    return self._refused([BRANCH_IN_USE.format(number=pr.number)], code="github")
             head = self._writer.commit_files(
                 parent, self._folder, commit_changes, message, self._author
             )
@@ -1130,16 +1140,23 @@ class DraftStore:
         )
 
 
+def repo_source(repo: str | None, branch: str, path: str) -> tuple[str, str, str] | None:
+    """What a draft and its pull requests are made on: the repo (GitHub ignores case), its base
+    branch and the folder in it. None without a repo."""
+    return (repo.lower(), branch, path) if repo else None
+
+
 def leave_repo(
     session: Session,
     workspace_id: int,
     now: datetime,
     events_on: Callable[[Session], bool] | None = None,
 ) -> None:
-    """The workspace's knowledge comes from another repo now, or from none (BW-122). Its draft and
-    pull requests are the old repo's: the draft's record goes (its branch stays on GitHub), and the
-    pull requests are followed no more, or their numbers would be looked up in the new repo. Not
-    committed."""
+    """The workspace's knowledge has another `repo_source` now, or none (BW-122): another repo, or
+    another base branch or folder of the same one. Its draft and pull requests are the old one's:
+    the draft's record goes (its branch stays on GitHub), or the next save would build on it and
+    carry the old folder's changes along; and the pull requests are followed no more, as their
+    numbers are the old repo's and their merges go to the old base. Not committed."""
     from wingman_leads.core import events  # core imports knowledge
 
     for pull in session.scalars(

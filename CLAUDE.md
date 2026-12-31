@@ -47,6 +47,8 @@ new kind of bug.
   - **Replaced objects:** a holder (or store) rebuilt when settings change can still be in the hands
     of a request that got it before. Every method of the old one that writes a row or calls
     GitHub checks, inside the lock, that it wasn't retired: the rows are the new one's now.
+  - **What a record was made on:** when settings change, compare everything that says where a record
+    belongs (the knowledge's repo, base branch and folder: `drafts.repo_source`), not only the repo.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade
