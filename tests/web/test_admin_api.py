@@ -68,7 +68,7 @@ def changes(world: World) -> list[tuple]:
 
 
 def test_the_routes_are_these():
-    assert len(ROUTES) == 8
+    assert len(ROUTES) == 9
 
 
 @pytest.mark.parametrize(("method", "path"), ROUTES)

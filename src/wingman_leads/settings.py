@@ -195,7 +195,12 @@ class WorkspaceFields(TemplatesFields, KnowledgeFields):
     drafter: Literal["claude", "fake"] = "claude"
     # Read here so a key kept only in `.env` reaches the client; unset, the SDK finds its own
     # credentials (an exported ANTHROPIC_API_KEY or other SDK authentication).
+    # For the default workspace `.env`'s key is the host's, used by every workspace without one of
+    # its own; only a stored one is its own (core/claude_accounts.py).
     anthropic_api_key: SecretStr | None = None
+    # The most a workspace may spend in a UTC month on the host's key, in US dollars at list price
+    # (BW-125). Unset, no cap; 0, nothing. Never applies to its own key.
+    host_key_monthly_cap_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     # The ntfy topic alerts go to (the server, NTFY_URL, is the host's). Anyone who knows it can
     # read them, so it is kept like a secret.
@@ -275,6 +280,8 @@ class WorkspaceFields(TemplatesFields, KnowledgeFields):
         return self.relay_send_url is not None and self.relay_secret is not None
 
     @field_validator(
+        "anthropic_api_key",
+        "host_key_monthly_cap_usd",
         "whatsapp_phone_number_id",
         "whatsapp_app_secret",
         "whatsapp_verify_token",

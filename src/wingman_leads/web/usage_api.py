@@ -3,6 +3,7 @@ them failed, as the Settings page shows them. Auth and error shape are the messa
 (`web/api.py`)."""
 
 import datetime as dt
+from collections.abc import Iterable
 from datetime import date, timedelta
 from typing import Annotated
 
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
 from wingman_leads.core import api_keys
+from wingman_leads.core.claude_accounts import Paid
 from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, workspace_of
 
 # The longest span one call may ask for.
@@ -21,6 +23,29 @@ router = APIRouter(prefix=PREFIX)
 class UsageKey(BaseModel):
     id: int | None = Field(description="The key's id; null for Wingman itself.")
     name: str = Field(description="The key's name, or `Wingman itself`.")
+
+
+class PaidOut(BaseModel):
+    claude_calls: int
+    cost_usd: float = Field(description="At list price, in US dollars.")
+    unpriced_claude_calls: int = Field(
+        description="Calls on a model Wingman doesn't list a price for (not in cost_usd)."
+    )
+
+    @classmethod
+    def of(cls, paid: Paid) -> "PaidOut":
+        return cls(
+            claude_calls=paid.claude_calls,
+            cost_usd=round(paid.cost_usd, 6),
+            unpriced_claude_calls=paid.unpriced,
+        )
+
+
+class PaidBy(BaseModel):
+    """The same Claude calls by whose Anthropic key they were made with (BW-125)."""
+
+    own: PaidOut = Field(description="The workspace's own key.")
+    host: PaidOut = Field(description="The key of whoever hosts Wingman.")
 
 
 class UsageRow(BaseModel):
@@ -38,6 +63,7 @@ class UsageRow(BaseModel):
     )
     input_tokens: int
     output_tokens: int
+    paid_by: PaidBy
 
 
 class Usage(BaseModel):
@@ -48,6 +74,7 @@ class Usage(BaseModel):
     errors: int = Field(description="All API errors in the span.")
     claude_calls: int = Field(description="All Claude calls in the span.")
     cost_usd: float = Field(description="All Claude spend in the span, in US dollars.")
+    paid_by: PaidBy = Field(description="All Claude calls in the span, by whose key paid.")
 
     model_config = {"populate_by_name": True}
 
@@ -65,7 +92,7 @@ class Usage(BaseModel):
     "Claude spend it caused (calls, list-price cost, tokens), from `from` to `to` (UTC days, both "
     "included; the last 30 days by default). A draft counts against the key that passed in the "
     "message it answers; a call the API asked for, against the calling key; the rest is `Wingman "
-    "itself`. "
+    "itself`. `paid_by` splits it by whose Anthropic key paid: the workspace's own, or the host's. "
     "`key` narrows it to one key. API calls are kept for 90 days.",
 )
 def usage(
@@ -97,6 +124,7 @@ def usage(
                 unpriced_claude_calls=r.unpriced,
                 input_tokens=r.input_tokens,
                 output_tokens=r.output_tokens,
+                paid_by=PaidBy(own=PaidOut.of(r.own), host=PaidOut.of(r.host)),
             )
             for r in rows
         ],
@@ -104,4 +132,14 @@ def usage(
         errors=sum(r.errors for r in rows),
         claude_calls=sum(r.claude_calls for r in rows),
         cost_usd=round(sum(r.cost_usd for r in rows), 6),
+        paid_by=PaidBy(own=_total(r.own for r in rows), host=_total(r.host for r in rows)),
     )
+
+
+def _total(parts: Iterable[Paid]) -> PaidOut:
+    total = Paid()
+    for paid in parts:
+        total.claude_calls += paid.claude_calls
+        total.cost_usd += paid.cost_usd
+        total.unpriced += paid.unpriced
+    return PaidOut.of(total)

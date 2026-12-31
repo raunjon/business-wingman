@@ -122,9 +122,7 @@ def test_a_second_workspaces_key_neither_reads_nor_changes_the_first(two, method
         unknown = call(world, method, path, None, secret)
         assert (response.status_code, response.json()) == (unknown.status_code, unknown.json())
     error = response.json()["error"] if response.status_code == 409 else dict(code=None)
-    if error["code"] == "not_ready":
-        assert error["missing"] == ["claude"]
-    elif error["code"] in ("not_connected", "message_id_conflict"):
+    if error["code"] in ("not_connected", "message_id_conflict"):
         # Its channels are its own (BW-123): none is connected to check, and the documented
         # message in and message out have the same id.
         pass
@@ -319,7 +317,7 @@ def test_the_document_says_what_each_route_needs():
 
     assert all("workspace_suspended" in r["403"]["description"] for r in operations.values())
     # A message is taken in with or without the workspace's knowledge, as from WhatsApp.
-    assert "not_ready" not in json.dumps(operations["post", "/api/messages/inbound"])
+    assert "knowledge_not_ready" not in json.dumps(operations["post", "/api/messages/inbound"])
     leads = json.dumps(operations["get", "/api/leads"]["409"])
-    assert "`knowledge_not_ready`" in leads and "`not_ready`" not in leads
-    assert "not_ready" not in json.dumps(operations["get", "/api/usage"])
+    assert "`knowledge_not_ready`" in leads
+    assert "knowledge_not_ready" not in json.dumps(operations["get", "/api/usage"])

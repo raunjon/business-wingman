@@ -62,6 +62,7 @@ TemplateSendSource = Literal["stage", "desk", "api"]
 # Where an API key came from (BW-84): created on the Settings page, or WINGMAN_API_KEY in .env.
 ApiKeySource = Literal["dashboard", "env"]
 # What a Claude call was for (BW-85). Signals and offering suggestions ride on the draft's call.
+ClaudePaidBy = Literal["own", "host"]
 ClaudeCallKind = Literal["draft", "opening", "setup", "template_draft", "draft_try"]
 WorkspaceStatus = Literal["active", "suspended"]
 
@@ -876,6 +877,23 @@ class ApiCall(InWorkspace, Base):
     day: Mapped[date] = mapped_column(Date, index=True)
 
 
+class ClaudeAccount(InWorkspace, Base):
+    """What a workspace was told about its Claude account (BW-125, core/claude_accounts.py), so it
+    is told once. At most one row a workspace."""
+
+    __tablename__ = "claude_accounts"
+    __table_args__ = (_unique("claude_accounts"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # The first day of the last month its budget was reached in.
+    budget_month: Mapped[date | None] = mapped_column(Date)
+    # A digest of its own key that Anthropic last refused, and when.
+    refused_key: Mapped[str | None] = mapped_column(String(64))
+    refused_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Grows with each change, for the live cursor.
+    revision: Mapped[int] = mapped_column(default=0)
+
+
 class ClaudeCall(InWorkspace, Base):
     """One call Wingman made to Claude, and what it cost (BW-85), against the API key that caused
     it: the key that passed in the message a draft answers, or the key that asked for it. None:
@@ -887,6 +905,10 @@ class ClaudeCall(InWorkspace, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id"), index=True)
     kind: Mapped[str] = mapped_column(_choice(ClaudeCallKind, "claude_call_kind"))
+    # The workspace's own key, or the host's (BW-125). Never the key itself.
+    paid_by: Mapped[str] = mapped_column(
+        _choice(ClaudePaidBy, "claude_call_paid_by"), default="host", server_default="host"
+    )
     # The draft, lead (opening line), setup proposal or template draft it was for.
     ref_id: Mapped[int | None]
     model: Mapped[str] = mapped_column(String(100))

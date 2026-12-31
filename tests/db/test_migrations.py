@@ -8,6 +8,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from wingman_leads.db.base import Base
 
@@ -465,4 +466,39 @@ def test_template_drafts_gain_added_pull_id_with_0033(tmp_path):
     command.downgrade(config, "0032")
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM template_drafts")).scalar() == 1
+    engine.dispose()
+
+
+def test_claude_calls_so_far_are_the_hosts_with_0039(tmp_path):
+    """0039 (BW-125) says who paid for each call, the host for every one so far, and adds
+    claude_accounts; downgrade keeps the calls."""
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    config = alembic_config(url)
+    command.upgrade(config, "0038")
+    engine = create_engine(url)
+    insert = (
+        "INSERT INTO claude_calls (workspace_id, kind, model, input_tokens, output_tokens,"
+        " cache_read_tokens, cache_write_tokens, at, day{0}) VALUES"
+        " (1, 'draft', 'm', 1, 1, 0, 0, '2026-12-30', '2026-12-30'{1})"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(insert.format("", "")))
+    command.upgrade(config, "head")
+    with engine.begin() as conn:
+        assert conn.execute(text("SELECT paid_by FROM claude_calls")).scalars().all() == ["host"]
+        conn.execute(text(insert.format(", paid_by", ", 'own'")))
+        with pytest.raises(IntegrityError):
+            with conn.begin_nested():
+                conn.execute(text(insert.format(", paid_by", ", 'nobody'")))
+        account = "INSERT INTO claude_accounts (workspace_id, revision) VALUES (2, 0)"
+        conn.execute(text(account))
+        with pytest.raises(IntegrityError):  # one row a workspace
+            with conn.begin_nested():
+                conn.execute(text(account))
+    command.downgrade(config, "0038")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM claude_calls")).scalar() == 2
+        tables = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).scalars()
+        assert "claude_accounts" not in set(tables)
+    command.upgrade(config, "head")
     engine.dispose()

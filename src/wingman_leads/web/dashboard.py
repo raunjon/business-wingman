@@ -20,6 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wingman_leads.assistant.claude import BUDGET_REACHED
 from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
@@ -1008,7 +1009,8 @@ def _notes_and_alerts(
     `failures` replaces the stored check failures (the card re-checks against knowledge now)."""
     alerts: list[str] = []
     notes: list[str] = [draft.needs_human_reason] if draft.needs_human_reason else []
-    if draft.error:
+    # The budget is a reason, already in the notes, and not a fault.
+    if draft.error and draft.error != BUDGET_REACHED:
         alerts.append(f"The assistant couldn't write a reply ({draft.error}).")
     for f in draft.check_failures if failures is None else failures:
         text = f.get("detail") or f.get("code", "")

@@ -27,6 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
+from wingman_leads.assistant.claude import BUDGET_REACHED
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.core import draft_try
 from wingman_leads.db.models import Lead
@@ -334,14 +335,14 @@ def try_the_draft(
         result = draft_try.try_draft(
             deps.holder,
             deps.session_factory,
-            deps.drafter,
+            deps.drafter_for(DEFAULT_WORKSPACE_ID),
             deps.clock(),
             lead_id=chosen,
             message=None if chosen is not None else message,
         )
     except draft_try.TryRefused as refused:
         status = 404 if refused.code in ("no_draft", "unknown_lead") else 422
-        if refused.code == "draft_failing":
+        if refused.code in ("draft_failing", BUDGET_REACHED):
             status = 409
         return _render_try(
             request, refused=refused, lead_id=chosen, message=message, status_code=status

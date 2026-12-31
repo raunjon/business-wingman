@@ -39,9 +39,10 @@ new kind of bug.
     `db/scope.py` (`for_workspace`, `get_in_workspace`) and every insert sets it
     (`tests/db/test_scope.py` checks both). Uniqueness is within a workspace. Scope the select that
     reads the table, never an outer select of subqueries or an outer-joined model. An API route's
-    workspace is its key's (`web.api.workspace_of`); one that uses the process's Claude client
-    declares it with `needs("claude")`, or another workspace's key would act on the default
-    workspace's. Knowledge and settings are each workspace's own: a route declares
+    workspace is its key's (`web.api.workspace_of`). Claude is called with the workspace's own key or
+    the host's: take the client from `deps.claude_for`, `drafter_for` or `opener_for` for each piece
+    of work, never `deps.claude`, and `check()` it first (the monthly cap); record the spend with
+    the client's `paid_by`, never one worked out again afterwards. Knowledge and settings are each workspace's own: a route declares
     `needs("knowledge")` and reads `holder_of(request)` and `resolved_of(request)`, never
     `deps.holder` or `deps.resolved`, which are the default workspace's. Channels, templates and alerts are per workspace: take them from
     `deps.core_for`, `templates_source_for` and `notifier_for`, never `deps.core`; a core knows

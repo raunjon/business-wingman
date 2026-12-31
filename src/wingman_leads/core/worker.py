@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from wingman_leads.assistant.claude import BUDGET_REACHED, BUDGET_REASON
 from wingman_leads.assistant.drafter import Drafter
 from wingman_leads.assistant.prompt import PROMPT_VERSION
 from wingman_leads.assistant.schema import DraftOutcome, HistoryItem, LeadStatus
@@ -102,6 +103,17 @@ class _Work:
     # and outcome: one arriving while the draft is written supersedes it.
     status: LeadStatus | None = None
     status_mark: tuple[int, int] = (0, 0)
+
+
+class CurrentDrafter:
+    """A workspace's drafter as it is at each draft, so a key, cap or model changed during a long
+    pass applies to its next lead (BW-125)."""
+
+    def __init__(self, ask: Callable[[], Drafter]):
+        self._ask = ask
+
+    def draft(self, *args, **kwargs) -> DraftOutcome:
+        return self._ask().draft(*args, **kwargs)
 
 
 class WorkerThread(threading.Thread):
@@ -197,7 +209,7 @@ class WorkerThread(threading.Thread):
                 session,
                 now=now,
                 knowledge=k,
-                drafter=deps.drafter_for(workspace_id),
+                drafter=CurrentDrafter(lambda: deps.drafter_for(workspace_id)),
                 core=core,
                 notifier=notifier,
                 base_url=base_url,
@@ -715,7 +727,9 @@ def _new_draft(
     result = outcome.result
     if result is None:
         draft.needs_human = True
-        draft.needs_human_reason = DRAFTING_FAILED
+        draft.needs_human_reason = (
+            BUDGET_REASON if outcome.error == BUDGET_REACHED else DRAFTING_FAILED
+        )
         draft.error = outcome.error or "no result"
         return draft
 
