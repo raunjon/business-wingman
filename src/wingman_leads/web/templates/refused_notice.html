@@ -1,0 +1,7 @@
+{# Why an htmx action was refused (BW-126), added at the end of the page by desk.js: nothing else on
+   it is replaced, so what is typed stays. The link opens beside it for the same reason. #}
+<div id="refused-notice" class="workspace-moved" role="alert">
+  <p><strong>{{ title }}.</strong> {{ text }}</p>
+  {% if problems %}<ul>{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul>{% endif %}
+  {% if instead %}<a href="{{ instead[0] }}" target="_blank" rel="noopener" class="button button-quiet">{{ instead[1] }}</a>{% endif %}
+</div>

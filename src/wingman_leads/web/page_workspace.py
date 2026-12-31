@@ -39,6 +39,8 @@ from wingman_leads.web.auth import require_login
 SESSION_KEY = "workspace"
 FIELD = "page_workspace"
 HEADER = "X-Wingman-Workspace"
+# On a refusal that desk.js shows as a notice: htmx leaves an error's answer out of the page.
+REFUSED = "X-Wingman-Refused"
 
 # Its poller names its workspace itself, and is told about a switch in its answer.
 _ANSWERS_ITSELF = frozenset({"/live"})
@@ -301,6 +303,9 @@ def _row_elsewhere(request: Request, where: Shown) -> Response:
 
 
 def _other_workspace(request: Request, exc: OtherWorkspace) -> Response:
+    if _is_fragment(request):
+        # The page's poller asks now, and `/live` answers with the notice and the way back.
+        return Response(status_code=409, headers={"HX-Trigger": "wingman:changed"})
     now = chosen(request)
     whose = exc.page.name if exc.page is not None else "another workspace"
     return _page(
@@ -347,6 +352,15 @@ def _page(request: Request, status: int, **context: Any) -> Response:
         return Response(status_code=status, headers={"HX-Redirect": here})
     # Not "link": base.html has a macro of that name, which would win.
     empty = {"problems": [], "switch_to": None, "next": "/", "reload": False, "instead": None}
-    return request.app.state.templates.TemplateResponse(
-        request, "refused.html", {**empty, **context}, status_code=status
+    # An action on a part of a page says so beside what is typed there. A poll that is refused
+    # stays quiet: it would say it again every few seconds.
+    notice = _is_fragment(request) and request.method != "GET"
+    response = request.app.state.templates.TemplateResponse(
+        request,
+        "refused_notice.html" if notice else "refused.html",
+        {**empty, **context},
+        status_code=status,
     )
+    if notice:
+        response.headers.update({REFUSED: "1", "HX-Retarget": "body", "HX-Reswap": "beforeend"})
+    return response

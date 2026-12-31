@@ -612,3 +612,19 @@
     if (title && title.value !== title.defaultValue) event.preventDefault();
   });
 })();
+
+// An htmx action the server refused in a suspended workspace, or one whose knowledge isn't ready
+// (BW-126): htmx leaves an error's answer out of the page, so let this one in. The answer says where
+// (the end of the body); a new action takes the last notice away.
+(function () {
+  function clear() {
+    var old = document.getElementById("refused-notice");
+    if (old) old.remove();
+  }
+  document.addEventListener("htmx:beforeRequest", function (event) {
+    if (event.detail.requestConfig.verb !== "get") clear();
+  });
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    if (event.detail.xhr.getResponseHeader("X-Wingman-Refused")) event.detail.shouldSwap = true;
+  });
+})();

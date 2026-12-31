@@ -315,6 +315,47 @@ def test_a_suspended_workspace_can_be_read_and_not_changed(world, net, two):
     assert net.to("/send") == []
 
 
+def test_a_refused_htmx_action_says_so_on_the_page(world, two):
+    """htmx leaves an error's answer out of the page unless desk.js lets it in."""
+    _, bolt = two
+    switch(world, "bolt")
+    admin(world, "post", "/bolt/suspend")
+    htmx = {"HX-Request": "true", page_workspace.HEADER: str(bolt.id)}
+
+    for path in ("/simulator/send", "/simulator/run-due"):
+        refused = world.client.post(path, data={"text": "Hi", "lead_name": "Asha"}, headers=htmx)
+        assert refused.status_code == 409
+        assert refused.headers[page_workspace.REFUSED] == "1"
+        assert refused.headers["HX-Retarget"] == "body"
+        assert refused.headers["HX-Reswap"] == "beforeend"
+        # Only the notice, not a page inside the page.
+        assert "<html" not in refused.text and 'id="refused-notice"' in refused.text
+        assert "is suspended" in refused.text and "/workspaces/bolt" in refused.text
+    script = (SRC / "web" / "static" / "desk.js").read_text()
+    assert f'getResponseHeader("{page_workspace.REFUSED}")' in script
+
+
+def test_a_refused_htmx_action_of_another_workspace_has_the_poller_say_so(world, two):
+    acme, _ = two
+    switch(world, "bolt")
+    refused = world.client.post(
+        "/simulator/run-due", headers={"HX-Request": "true", page_workspace.HEADER: str(acme.id)}
+    )
+    assert refused.status_code == 409 and refused.headers["HX-Trigger"] == "wingman:changed"
+    assert page_workspace.REFUSED not in refused.headers
+
+
+def test_a_refused_htmx_action_shows_knowledge_that_isnt_ready_and_a_poll_stays_quiet(world):
+    bolt = make(world, "bolt")  # no folder
+    switch(world, "bolt")
+    htmx = {"HX-Request": "true", page_workspace.HEADER: str(bolt.id)}
+    refused = world.client.post("/simulator/run-due", headers=htmx)
+    assert refused.status_code == 409 and refused.headers[page_workspace.REFUSED] == "1"
+    assert "file is missing" in refused.text
+    poll = world.client.get("/knowledge/live?s=x", headers=htmx)
+    assert poll.status_code == 409 and page_workspace.REFUSED not in poll.headers
+
+
 def test_knowledge_that_isnt_ready_says_why_and_the_other_pages_go_on(world):
     write_folder(world.root / "acme", "acme")
     make(world, "bolt")  # no folder
