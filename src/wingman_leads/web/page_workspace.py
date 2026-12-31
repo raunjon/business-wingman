@@ -304,8 +304,11 @@ def _row_elsewhere(request: Request, where: Shown) -> Response:
 
 def _other_workspace(request: Request, exc: OtherWorkspace) -> Response:
     if _is_fragment(request):
-        # The page's poller asks now, and `/live` answers with the notice and the way back.
-        return Response(status_code=409, headers={"HX-Trigger": "wingman:changed"})
+        # An action has the page's poller ask now, and `/live` answers with the notice and the way
+        # back. Not a poll: Knowledge's and Setup's ask on that same event, so each refusal would
+        # start the next.
+        asks = {} if request.method == "GET" else {"HX-Trigger": "wingman:changed"}
+        return Response(status_code=409, headers=asks)
     now = chosen(request)
     whose = exc.page.name if exc.page is not None else "another workspace"
     return _page(

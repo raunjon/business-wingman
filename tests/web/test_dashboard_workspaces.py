@@ -369,6 +369,21 @@ def test_a_refused_htmx_action_of_another_workspace_has_the_poller_say_so(world,
     assert page_workspace.REFUSED not in refused.headers
 
 
+def test_a_refused_poll_of_another_workspace_doesnt_start_itself_again(world, two):
+    """Knowledge's and Setup's pollers ask on `wingman:changed`: a refusal that sent it would have
+    a page left open ask without end."""
+    acme, _ = two
+    switch(world, "bolt")
+    for path, template in (("/knowledge/live", "knowledge.html"), ("/setup/live", "setup.html")):
+        [poller] = re.findall(rf'<div hidden hx-get="{path}.*', (TEMPLATES / template).read_text())
+        assert "wingman:changed from:document" in poller
+        refused = world.client.get(
+            f"{path}?s=x", headers={"HX-Request": "true", page_workspace.HEADER: str(acme.id)}
+        )
+        assert refused.status_code == 409, path
+        assert not [h for h in refused.headers if h.lower().startswith("hx-")]
+
+
 def test_a_refused_htmx_action_shows_knowledge_that_isnt_ready_and_a_poll_stays_quiet(world):
     bolt = make(world, "bolt")  # no folder
     switch(world, "bolt")
