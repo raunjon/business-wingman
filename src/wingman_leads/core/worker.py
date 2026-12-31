@@ -43,7 +43,12 @@ from wingman_leads.core import (
     stages,
     template_sends,
 )
-from wingman_leads.core.delivery import NOT_DELIVERED, alert, apply_waiting_reports
+from wingman_leads.core.delivery import (
+    NOT_DELIVERED,
+    alert,
+    apply_waiting_reports,
+    workspaces_with_reports,
+)
 from wingman_leads.core.messaging import MessagingCore
 from wingman_leads.core.routing import Route, decide
 from wingman_leads.db.base import utcnow
@@ -130,6 +135,8 @@ class WorkerThread(threading.Thread):
                 api_keys.prune(session, now)
         except Exception as error:
             log.error("pruning API usage failed: %s", type(error).__name__)
+        # Before the drafting, which can take minutes.
+        self._apply_other_reports(now)
         try:
             with deps.session_factory() as session:
                 return process_due(
@@ -147,6 +154,38 @@ class WorkerThread(threading.Thread):
             log.error("worker pass failed: %s\n%s", type(error).__name__, stack)
             return []
 
+    def _apply_other_reports(self, now: datetime) -> None:
+        """The other workspaces' waiting delivery reports (BW-123), which need no knowledge: their
+        messages go out through the API whether or not their leads are drafted for. The default
+        workspace's are applied by `process_due`. One workspace's failure stops no other's."""
+        deps = self._deps
+        try:
+            with deps.session_factory() as session:
+                waiting = workspaces_with_reports(session)
+        except Exception as error:
+            log.error("finding waiting delivery reports failed: %s", type(error).__name__)
+            return
+        for workspace_id in waiting:
+            if workspace_id == DEFAULT_WORKSPACE_ID:
+                continue
+            try:
+                k = deps.knowledge_for(workspace_id)
+                with deps.session_factory() as session:
+                    _apply_waiting_reports(
+                        session,
+                        now,
+                        k.version if k else "",
+                        deps.notifier_for(workspace_id),
+                        deps.settings.public_base_url,
+                        workspace_id,
+                    )
+            except Exception as error:
+                log.error(
+                    "workspace %d: applying waiting delivery reports failed: %s",
+                    workspace_id,
+                    type(error).__name__,
+                )
+
 
 def process_due(
     session: Session,
@@ -159,18 +198,20 @@ def process_due(
     base_url: str,
     clock: Callable[[], datetime] = utcnow,
 ) -> list[int]:
-    """Draft every lead due at `now`, oldest first. Returns the ids of drafts that were sent
-    automatically or queued for the owner (not those discarded as superseded).
+    """Draft every lead of the core's workspace due at `now`, oldest first. Returns the ids
+    of drafts that were sent automatically or queued for the owner (not those discarded as
+    superseded).
 
     `now` picks the due leads. Each lead is then claimed, drafted and published at its own
     claim time (`clock()`, never earlier than `now`), so a long pass can't leave a lead with a
     claim that has already expired.
     """
-    _apply_waiting_reports(session, now, knowledge, notifier, base_url)
-    _rescore_interest(session, now, knowledge)
+    workspace_id = core.workspace_id
+    _apply_waiting_reports(session, now, knowledge.version, notifier, base_url, workspace_id)
+    _rescore_interest(session, now, knowledge, workspace_id)
 
     due_ids = session.scalars(
-        for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Lead.id), Lead, workspace_id)
         .where(Lead.draft_due_at <= now)
         .order_by(Lead.draft_due_at, Lead.id)
     ).all()
@@ -189,15 +230,15 @@ def process_due(
         if draft_id is not None:
             created.append(draft_id)
     # After drafting, so signals just recorded move their leads in this same pass.
-    _advance_stages(session, now, knowledge)
+    _advance_stages(session, now, knowledge, workspace_id)
     _send_templates(session, core, now, knowledge)
     return created
 
 
-def _advance_stages(session: Session, now: datetime, k: Knowledge) -> None:
+def _advance_stages(session: Session, now: datetime, k: Knowledge, workspace_id: int) -> None:
     """Leads something happened to, moved along the path (BW-78)."""
     try:
-        stages.update_due(session, k, now)
+        stages.update_due(session, k, now, workspace_id)
         session.commit()
     except Exception:
         session.rollback()
@@ -213,10 +254,10 @@ def _send_templates(session: Session, core: MessagingCore, now: datetime, k: Kno
         log.exception("sending automatic templates failed; retried next pass")
 
 
-def _rescore_interest(session: Session, now: datetime, k: Knowledge) -> None:
+def _rescore_interest(session: Session, now: datetime, k: Knowledge, workspace_id: int) -> None:
     """Leads whose interest is missing, from rules since edited, or an hour old (BW-76)."""
     try:
-        interest.rescore_due(session, k.interest_rules, now)
+        interest.rescore_due(session, k.interest_rules, now, workspace_id)
         session.commit()
     except Exception:
         session.rollback()
@@ -224,11 +265,18 @@ def _rescore_interest(session: Session, now: datetime, k: Knowledge) -> None:
 
 
 def _apply_waiting_reports(
-    session: Session, now: datetime, k: Knowledge, notifier: Notifier, base_url: str
+    session: Session,
+    now: datetime,
+    knowledge_version: str,
+    notifier: Notifier,
+    base_url: str,
+    workspace_id: int,
 ) -> None:
     """Delivery reports that arrived before their message was stored; see `core.delivery`."""
     try:
-        failures = apply_waiting_reports(session, now=now, knowledge_version=k.version)
+        failures = apply_waiting_reports(
+            session, now=now, knowledge_version=knowledge_version, workspace_id=workspace_id
+        )
         session.commit()
     except Exception:
         session.rollback()
@@ -249,13 +297,13 @@ def _process_lead(
     base_url: str,
 ) -> int | None:
     now = max(pass_now, clock())
-    due_at = _claim(session, lead_id, pass_now, now)
+    due_at = _claim(session, lead_id, pass_now, now, core.workspace_id)
     if due_at is None:
         return None
 
-    work = _read(session, lead_id, due_at, now, k)
+    work = _read(session, lead_id, due_at, now, k, core.workspace_id)
     if work is None:
-        _finish(_fresh_lead(session, lead_id, lock=True), due_at, now)
+        _finish(_fresh_lead(session, lead_id, core.workspace_id, lock=True), due_at, now)
         session.commit()
         return None
 
@@ -272,11 +320,13 @@ def _process_lead(
     return None if draft.status == "superseded" else draft.id
 
 
-def _claim(session: Session, lead_id: int, pass_now: datetime, now: datetime) -> datetime | None:
+def _claim(
+    session: Session, lead_id: int, pass_now: datetime, now: datetime, workspace_id: int
+) -> datetime | None:
     """Claim the lead at `now` and return its due time, or None if someone else holds it."""
     lease_start = now - timedelta(seconds=CLAIM_LEASE_SECONDS)
     claimed = session.execute(
-        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(update(Lead), Lead, workspace_id)
         .where(
             Lead.id == lead_id,
             Lead.draft_due_at <= pass_now,
@@ -289,22 +339,25 @@ def _claim(session: Session, lead_id: int, pass_now: datetime, now: datetime) ->
         session.rollback()
         return None
     due_at = session.scalar(
-        for_workspace(select(Lead.draft_due_at), Lead, DEFAULT_WORKSPACE_ID).where(
-            Lead.id == lead_id
-        )
+        for_workspace(select(Lead.draft_due_at), Lead, workspace_id).where(Lead.id == lead_id)
     )
     session.commit()
     return due_at
 
 
 def _read(
-    session: Session, lead_id: int, due_at: datetime, claimed_at: datetime, k: Knowledge
+    session: Session,
+    lead_id: int,
+    due_at: datetime,
+    claimed_at: datetime,
+    k: Knowledge,
+    workspace_id: int,
 ) -> _Work | None:
     """The unanswered inbound messages and recent history, or None if there is nothing to draft
     now: nothing unanswered, or a message since the claim has postponed the due time."""
-    lead = _fresh_lead(session, lead_id)
+    lead = _fresh_lead(session, lead_id, workspace_id)
     # Only inbound ids count: an outbound reply sent late must never hide a newer inbound.
-    unanswered = for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID).where(
+    unanswered = for_workspace(select(Message), Message, workspace_id).where(
         Message.lead_id == lead_id, Message.direction == "in"
     )
     if lead.resolved_up_to_message_id is not None:
@@ -314,7 +367,7 @@ def _read(
         return None
 
     recent = session.scalars(
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message), Message, workspace_id)
         .where(Message.lead_id == lead_id)
         .order_by(Message.id.desc())
         .limit(HISTORY_MESSAGES)
@@ -325,15 +378,15 @@ def _read(
     ]
     # Read last, after the messages: a message committed since the claim moved draft_due_at
     # with it, so its debounce isn't skipped. The caller releases the lead, keeping that time.
-    if _fresh_lead(session, lead_id).draft_due_at != due_at:
+    if _fresh_lead(session, lead_id, workspace_id).draft_due_at != due_at:
         session.commit()
         return None
     # The mark before the status, and the lead (its stage, stage_due) read again after it: a
     # payment or outcome committed in between then shows as a changed mark when the draft is
     # published, never as a status that lacks it.
-    status_mark = lead_status.mark(session, lead_id)
-    lead = _fresh_lead(session, lead_id)
-    link = lead_offerings.current(session, lead_id, k)
+    status_mark = lead_status.mark(session, lead_id, workspace_id)
+    lead = _fresh_lead(session, lead_id, workspace_id)
+    link = lead_offerings.current(session, lead_id, k, workspace_id)
     facts = lead_facts.for_lead(session, lead, link.offering if link else None, k)
     status = lead_status.for_lead(session, lead, k)
     work = _Work(
@@ -394,14 +447,14 @@ def _publish(
         failures = run_checks(outcome.result, k, now)
 
     # Locked before anything is read, so the checks below see what is committed now.
-    lead = _fresh_lead(session, work.lead_id, lock=True)
-    draft = _new_draft(work, outcome, failures, k, now)
+    lead = _fresh_lead(session, work.lead_id, core.workspace_id, lock=True)
+    draft = _new_draft(work, outcome, failures, k, now, core.workspace_id)
     session.add(draft)
     # Spent whatever happens to the draft next (BW-85).
     spend.for_draft(session, draft, outcome, now)
 
     latest_inbound = session.scalar(
-        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(Message.id)), Message, lead.workspace_id).where(
             Message.lead_id == lead.id, Message.direction == "in"
         )
     )
@@ -411,15 +464,26 @@ def _publish(
     new_inbound = latest_inbound > covers
     owner_dealt = resolved is not None and resolved >= covers
     # The owner moved the lead to another offering while this was being written (BW-74).
-    link = lead_offerings.current(session, lead.id, k)
+    link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
     moved = (link.offering_id if link else None) != work.offering_id
     # A payment, cancellation or call outcome arrived meanwhile (BW-93): the draft may be wrong.
-    moved = moved or lead_status.mark(session, lead.id) != work.status_mark
+    moved = moved or lead_status.mark(session, lead.id, lead.workspace_id) != work.status_mark
     if not lost_claim and outcome is not None and outcome.result is not None:
         # What the lead said stays true even if this draft is never sent.
         session.flush()
-        signals.record(session, lead.id, covers, outcome.result.signals, draft.id, now, k.signals)
-        lead_offerings.from_model(session, lead.id, outcome.result.offering, k, now)
+        signals.record(
+            session,
+            lead.id,
+            covers,
+            outcome.result.signals,
+            draft.id,
+            now,
+            k.signals,
+            lead.workspace_id,
+        )
+        lead_offerings.from_model(
+            session, lead.id, outcome.result.offering, k, now, lead.workspace_id
+        )
     if not lost_claim:
         # The lead wrote, so its interest may have changed even when drafting failed (BW-76).
         interest.rescore(session, lead, k.interest_rules, now)
@@ -443,7 +507,7 @@ def _publish(
         log.info("draft %d for lead %d superseded during drafting", draft.id, lead.id)
         return draft, None
 
-    held = _held_failures(session, lead.id, covers)
+    held = _held_failures(session, lead, covers)
 
     route = None
     if outcome is not None and outcome.result is not None:
@@ -453,7 +517,7 @@ def _publish(
                 for_workspace(
                     select(CategorySetting.category_id, CategorySetting.mode),
                     CategorySetting,
-                    DEFAULT_WORKSPACE_ID,
+                    lead.workspace_id,
                 )
             )
         }
@@ -500,13 +564,13 @@ def _publish(
     return draft, route
 
 
-def _held_failures(session: Session, lead_id: int, covers: int) -> list[Draft]:
+def _held_failures(session: Session, lead: Lead, covers: int) -> list[Draft]:
     """Pending drafts held only because a reply wasn't delivered, for messages up to `covers`.
     Read under the lead's lock, which `needs_answer_again` takes too."""
     return list(
         session.scalars(
-            for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID).where(
-                Draft.lead_id == lead_id,
+            for_workspace(select(Draft), Draft, lead.workspace_id).where(
+                Draft.lead_id == lead.id,
                 Draft.status == "pending",
                 Draft.needs_human_reason == NOT_DELIVERED,
                 Draft.covers_up_to_message_id <= covers,
@@ -521,9 +585,10 @@ def _new_draft(
     failures: list[CheckFailure],
     k: Knowledge,
     now: datetime,
+    workspace_id: int,
 ) -> Draft:
     draft = Draft(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=workspace_id,
         lead_id=work.lead_id,
         reply="",
         knowledge_version=k.version,
@@ -600,20 +665,20 @@ def _notify(notifier: Notifier, draft: Draft, route: Route | None, base_url: str
         log.exception("notifying the owner about draft %d failed", draft.id)
 
 
-def _fresh_lead(session: Session, lead_id: int, lock: bool = False) -> Lead:
+def _fresh_lead(session: Session, lead_id: int, workspace_id: int, lock: bool = False) -> Lead:
     """The lead as stored now. With `lock`, the write lock is taken *before* it is read and held
     until commit, so nobody can change it between this read and what is written after it."""
     if lock:
         # A no-op write: a row lock on Postgres, and the database write lock on SQLite, which
         # ignores FOR UPDATE and would otherwise only lock at the first flush, after the read.
         session.execute(
-            for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
+            for_workspace(update(Lead), Lead, workspace_id)
             .where(Lead.id == lead_id)
             .values(draft_claimed_at=Lead.draft_claimed_at)
             .execution_options(synchronize_session=False)
         )
     query = (
-        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Lead), Lead, workspace_id)
         .where(Lead.id == lead_id)
         .execution_options(populate_existing=True)
     )

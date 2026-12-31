@@ -40,6 +40,13 @@ IDS = {
 # Names of things that are no row of a workspace.
 NAMES = {"{name}": "faqs.yaml", "{run_id}": "1", "{item}": "1"}
 NAMES |= {"{category_id}": "price", "{stage_id}": "welcome"}
+# Bodies for routes whose documented example has its secrets left out.
+BODIES = {
+    ("put", "/api/integration"): {
+        "relay": {"send_url": "https://second.example/send", "secret": "r" * 40},
+        "events": {"url": "https://second.example/events", "secret": "e" * 40},
+    }
+}
 
 
 def bearer(secret: str) -> dict:
@@ -83,7 +90,7 @@ def fill(path: str, ids: dict[str, int] | None) -> str:
 
 def call(world: World, method: str, path: str, ids, secret: str, **params):
     content = DOCUMENT["paths"][path][method].get("requestBody", {}).get("content", {})
-    body = content.get("application/json", {}).get("example")
+    body = BODIES.get((method, path)) or content.get("application/json", {}).get("example")
     return world.client.request(
         method, fill(path, ids), headers=bearer(secret), json=body, params=params
     )
@@ -116,7 +123,11 @@ def test_a_second_workspaces_key_neither_reads_nor_changes_the_first(two, method
         assert (response.status_code, response.json()) == (unknown.status_code, unknown.json())
     error = response.json()["error"] if response.status_code == 409 else dict(code=None)
     if error["code"] == "not_ready":
-        assert error["missing"] and set(error["missing"]) <= {"channels", "claude"}
+        assert error["missing"] == ["claude"]
+    elif error["code"] in ("not_connected", "message_id_conflict"):
+        # Its channels are its own (BW-123): none is connected to check, and the documented
+        # message in and message out have the same id.
+        pass
     elif world.second_has_knowledge:
         # Its own knowledge answers, or refuses the example body.
         assert error["code"] != "knowledge_not_ready"
@@ -212,9 +223,9 @@ def test_a_second_workspaces_own_rows_are_its_to_read_and_change(world):
         draft, lead = session.get(Draft, ids["draft"]), session.get(Lead, ids["lead"])
         assert (draft.status, draft.decided_by) == ("handled_outside", "Mira")
         assert lead.handled_at is not None and lead.draft_due_at is None
-        # The only events address is the default workspace's: it hears nothing of this.
+        # It has an events address of its own (BW-123): the event is its, not the default's.
         closed = [e for e in session.scalars(select(Event)) if e.type == "draft.decided"]
-        assert closed == []
+        assert [e.workspace_id for e in closed] == [SECOND]
 
 
 def test_a_suspended_workspaces_key_is_refused_until_it_is_resumed(world):
@@ -307,8 +318,8 @@ def test_the_document_says_what_each_route_needs():
     operations = {(m, p): DOCUMENT["paths"][p][m]["responses"] for m, p in ROUTES}
 
     assert all("workspace_suspended" in r["403"]["description"] for r in operations.values())
-    inbound = json.dumps(operations["post", "/api/messages/inbound"]["409"])
-    assert "`not_ready`" in inbound and "`knowledge_not_ready`" in inbound
+    # A message is taken in with or without the workspace's knowledge, as from WhatsApp.
+    assert "not_ready" not in json.dumps(operations["post", "/api/messages/inbound"])
     leads = json.dumps(operations["get", "/api/leads"]["409"])
     assert "`knowledge_not_ready`" in leads and "`not_ready`" not in leads
     assert "not_ready" not in json.dumps(operations["get", "/api/usage"])

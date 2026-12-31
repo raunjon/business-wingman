@@ -303,7 +303,6 @@ def check_draft(draft_id: int, body: CheckBody, request: Request) -> DraftCheck:
 
 @router.post(
     "/drafts/{draft_id}/send",
-    dependencies=[needs("channels")],
     response_model=DraftSummary,
     responses={
         **_ACTION_ERRORS,
@@ -322,7 +321,7 @@ def send(draft_id: int, body: SendBody, request: Request) -> DraftSummary:
             lambda: actions.approve(
                 session,
                 draft_id,
-                core=deps.core,
+                core=deps.core_for(workspace_of(request)),
                 now=deps.clock(),
                 final_text=body.text,
                 decided_by=body.decided_by,
@@ -334,7 +333,6 @@ def send(draft_id: int, body: SendBody, request: Request) -> DraftSummary:
 
 @router.post(
     "/drafts/{draft_id}/reply",
-    dependencies=[needs("channels")],
     response_model=DraftSummary,
     responses={
         **_ACTION_ERRORS,
@@ -355,7 +353,7 @@ def reply(draft_id: int, body: ReplyBody, request: Request) -> DraftSummary:
                 session,
                 lead_id,
                 body.text.strip(),
-                core=deps.core,
+                core=deps.core_for(workspace_of(request)),
                 now=deps.clock(),
                 decided_by=body.decided_by,
                 draft_id=draft_id,

@@ -314,7 +314,7 @@ def test_a_payment_stored_just_before_the_mark_is_read_moves_the_stage(world, mo
     real = lead_status.mark
     paid = []
 
-    def pay_first(session, lead_id):
+    def pay_first(session, lead_id, *args):
         if not paid:
             paid.append(1)
             session.add(
@@ -326,7 +326,7 @@ def test_a_payment_stored_just_before_the_mark_is_read_moves_the_stage(world, mo
                 )
             )
             session.flush()  # marks the lead stage_due in the table, not on the loaded lead
-        return real(session, lead_id)
+        return real(session, lead_id, *args)
 
     monkeypatch.setattr(lead_status, "mark", pay_first)
     world.queue_drafts(result())

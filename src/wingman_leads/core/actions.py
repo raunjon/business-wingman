@@ -14,6 +14,9 @@ draft whose 24-hour window has closed is saved as `expired` before `WindowClosed
 through the approval API. Given a `draft_id`, Reply myself and Handled outside act only while
 that draft is still pending, so a screen that has fallen behind can't close a lead that has
 moved on.
+
+The leads and drafts are those of the core's workspace (BW-123), and what is sent goes through its
+channels; another workspace's id raises `LookupError`, like an unknown one.
 """
 
 from datetime import datetime
@@ -67,17 +70,15 @@ def approve(
     `expired`) outside the 24-hour window, and `ValueError` if there is no text to send.
     """
     lead_id = session.scalar(
-        for_workspace(select(Draft.lead_id), Draft, DEFAULT_WORKSPACE_ID).where(
-            Draft.id == draft_id
-        )
+        for_workspace(select(Draft.lead_id), Draft, core.workspace_id).where(Draft.id == draft_id)
     )
     if lead_id is None:
         raise LookupError(f"no draft with id {draft_id}")
     try:
-        lead = _locked_lead(session, lead_id)
+        lead = _locked_lead(session, lead_id, core.workspace_id)
         # Read under the lock: another tap on Send may have just committed.
         draft = session.scalars(
-            for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Draft), Draft, core.workspace_id)
             .where(Draft.id == draft_id)
             .execution_options(populate_existing=True)
         ).one()
@@ -137,7 +138,7 @@ def reply_myself(
     draft of this lead is still pending.
     """
     try:
-        lead = _locked_lead(session, lead_id)
+        lead = _locked_lead(session, lead_id, core.workspace_id)
         if draft_id is not None:
             draft = _pending_draft(session, lead, draft_id)
             if not core.window_open(lead, now):
@@ -229,7 +230,7 @@ def _resolve(lead: Lead, message_id: int | None) -> None:
         lead.resolved_up_to_message_id = message_id
 
 
-def _locked_lead(session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID) -> Lead:
+def _locked_lead(session: Session, lead_id: int, workspace_id: int) -> Lead:
     """Lock the lead for the rest of the transaction and read it afresh.
 
     SQLite ignores `FOR UPDATE`, so a no-op write takes the lock first: SQLite's write lock

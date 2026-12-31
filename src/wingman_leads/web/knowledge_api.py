@@ -703,7 +703,6 @@ def reload(request: Request) -> Changed:
 
 @router.post(
     "/templates/refresh",
-    dependencies=[needs("channels")],
     response_model=RefreshResult,
     responses={
         **_AUTH,
@@ -728,10 +727,11 @@ def reload(request: Request) -> Changed:
 )
 def refresh_templates(request: Request) -> RefreshResult:
     deps = request.app.state.deps
-    if deps.templates_source is None:
+    source = deps.templates_source_for(workspace_of(request))
+    if source is None:
         raise ApiError(409, "no_credentials", NO_TEMPLATE_CREDENTIALS)
     holder = holder_of(request)
-    outcome = refresh_holder(holder, deps.templates_source)
+    outcome = refresh_holder(holder, source)
     if not outcome.ok:
         if any(e in FETCH_FAILURES.values() for e in outcome.errors):
             raise ApiError(502, "fetch_failed", " ".join(outcome.errors))

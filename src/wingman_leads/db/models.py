@@ -1,6 +1,7 @@
 """What Wingman remembers: leads, their messages, drafted replies, per-category modes and the
 drafting model chosen on the Settings page."""
 
+import secrets
 from datetime import date, datetime
 from typing import Any, Literal, get_args
 
@@ -70,6 +71,10 @@ def _choice(literal: Any, name: str) -> Enum:
     return Enum(*get_args(literal), name=name, native_enum=False, create_constraint=True)
 
 
+def _webhook_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
 def _by(*columns: str) -> Index:
     """An index for one workspace's rows, by `columns` if any: with the workspace first, so a
     query for a workspace's rows by a column never has to choose between two indexes."""
@@ -101,6 +106,7 @@ class Workspace(Base):
     default one (id 1, slug "default") and puts every row there was in it."""
 
     __tablename__ = "workspaces"
+    __table_args__ = (Index("uq_workspaces_webhook_token", "webhook_token", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
@@ -109,6 +115,9 @@ class Workspace(Base):
         _choice(WorkspaceStatus, "workspace_status"), default="active"
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # Its WhatsApp webhook's path, /webhooks/whatsapp/<token> (BW-123): random, so nobody finds
+    # another workspace's by guessing. What proves a delivery is Meta's signature, not this.
+    webhook_token: Mapped[str | None] = mapped_column(String(64), default=_webhook_token)
 
 
 class Lead(InWorkspace, Base):

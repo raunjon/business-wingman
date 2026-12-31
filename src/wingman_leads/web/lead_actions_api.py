@@ -218,7 +218,6 @@ class LeadClosed(BaseModel):
 
 @router.post(
     "/leads/{ref}/reply",
-    dependencies=[needs("channels")],
     response_model=LeadClosed,
     responses={
         **_AUTH,
@@ -253,7 +252,7 @@ def reply_to_lead(
                 session,
                 lead.id,
                 body.text.strip(),
-                core=deps.core,
+                core=deps.core_for(lead.workspace_id),
                 now=deps.clock(),
                 decided_by=body.decided_by,
             )
@@ -454,7 +453,7 @@ def list_proposals(
 
 @router.post(
     "/leads/{ref}/templates/proposals/{proposal_id}/send",
-    dependencies=[needs("knowledge", "channels")],
+    dependencies=[needs("knowledge")],
     response_model=ProposalResult,
     responses={
         **_AUTH,
@@ -523,7 +522,7 @@ def _act(
         try:
             acted = template_sends.act_on_proposal(
                 session,
-                deps.core,
+                deps.core_for(workspace_of(request)),
                 holder_of(request).current,
                 lead_id,
                 proposal_id,

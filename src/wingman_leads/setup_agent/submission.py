@@ -136,15 +136,20 @@ def submit(
 
 
 def apply(
-    session: Session, holder: KnowledgeHolder, update: TemplateUpdate, now: datetime
+    session: Session,
+    holder: KnowledgeHolder,
+    update: TemplateUpdate,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> Decision | None:
-    """Record what Meta said on the draft it is about (if any) and in templates.yaml. Returns the
-    decision when a submitted draft was just approved, rejected or disabled."""
+    """Record what Meta said on the workspace's draft it is about (if any) and in templates.yaml,
+    which `holder` holds. Returns the decision when a submitted draft was just approved, rejected
+    or disabled."""
     with _APPLY:
         decision = None
         before = None
         with draft_store._CHANGING:
-            row = _find(session, update)
+            row = _find(session, update, workspace_id)
             if row is not None:
                 session.refresh(row)
                 before = {f: getattr(row, f) for f in _REVIEW_FIELDS}
@@ -222,20 +227,27 @@ def _event(session: Session, row: TemplateDraft, now: datetime) -> None:
             "recategorised": row.meta_category is not None,
         },
         now,
+        workspace_id=row.workspace_id,
     )
 
 
 _REVIEW_FIELDS = ("meta_status", "meta_reason", "meta_category", "decided_at")
 
 
-def check(session: Session, holder: KnowledgeHolder, source, now: datetime) -> list[Decision]:
-    """Read every template from the account and apply the status of each submitted draft: the
-    fallback when a webhook didn't arrive. Raises TemplatesFetchError."""
+def check(
+    session: Session,
+    holder: KnowledgeHolder,
+    source,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> list[Decision]:
+    """Read every template from the workspace's account (`source`) and apply the status of each
+    draft it submitted: the fallback when a webhook didn't arrive. Raises TemplatesFetchError."""
     fetched: FetchedTemplates = source.fetch()
     by_id = {t.meta_id: t for t in fetched.templates if t.meta_id}
     by_key = {(t.name, t.language): t for t in fetched.templates}
     rows = session.scalars(
-        for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(TemplateDraft), TemplateDraft, workspace_id).where(
             TemplateDraft.state == SUBMITTED
         )
     ).all()
@@ -250,7 +262,7 @@ def check(session: Session, holder: KnowledgeHolder, source, now: datetime) -> l
             TemplateUpdate(found.meta_id, found.name, found.language, status=found.status),
         ):
             try:
-                decision = apply(session, holder, update, now)
+                decision = apply(session, holder, update, now, workspace_id)
             except TemplatesFileNotSaved as exc:
                 exc.decisions = decisions  # the ones made before it, still to be told
                 raise
@@ -282,12 +294,12 @@ def as_template(row: TemplateDraft, status: str) -> Template:
     )
 
 
-def _find(session: Session, update: TemplateUpdate) -> TemplateDraft | None:
+def _find(session: Session, update: TemplateUpdate, workspace_id: int) -> TemplateDraft | None:
     """The draft Meta's update is about: by Meta's id, or else a submitted draft by name and
     language (a webhook for a template edited in WhatsApp Manager may carry only those)."""
     if update.meta_id:
         row = session.scalars(
-            for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(TemplateDraft), TemplateDraft, workspace_id)
             .where(TemplateDraft.meta_id == update.meta_id)
             .where(TemplateDraft.state != draft_store.DISCARDED)
             .order_by(TemplateDraft.id.desc())
@@ -297,7 +309,7 @@ def _find(session: Session, update: TemplateUpdate) -> TemplateDraft | None:
     if not update.name:
         return None
     for row in session.scalars(
-        for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(TemplateDraft), TemplateDraft, workspace_id)
         .where(TemplateDraft.state == SUBMITTED)
         .order_by(TemplateDraft.id.desc())
     ):
@@ -390,7 +402,7 @@ def _settle_pull(
     again. A template that went live some other way counts only if it is the submission as
     approved (a refresh's bare copy has no purpose or sources)."""
     pull = (
-        get_in_workspace(session, KnowledgePull, row.added_pull_id, DEFAULT_WORKSPACE_ID)
+        get_in_workspace(session, KnowledgePull, row.added_pull_id, row.workspace_id)
         if row.added_pull_id
         else None
     )
@@ -490,12 +502,14 @@ def tell(notifier, base_url: str, decisions: list[Decision]) -> None:
             log.warning("template decision not sent (%s)", type(error).__name__)
 
 
-def meta_reasons(session: Session) -> dict[tuple[str, str], str]:
+def meta_reasons(
+    session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> dict[tuple[str, str], str]:
     """Meta's reason for each submitted template it rejected, paused or disabled, by name and
     language, for the Templates page."""
     found: dict[tuple[str, str], str] = {}
     rows = session.scalars(
-        for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(TemplateDraft), TemplateDraft, workspace_id)
         .where(TemplateDraft.meta_reason.is_not(None))
         .where(TemplateDraft.state != draft_store.DISCARDED)
         .order_by(TemplateDraft.id)

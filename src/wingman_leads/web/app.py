@@ -51,12 +51,12 @@ from wingman_leads.knowledge.holder import (
     RefreshThread,
     SyncThread,
 )
-from wingman_leads.knowledge.models import KnowledgeError
+from wingman_leads.knowledge.models import BusinessSettings, Knowledge, KnowledgeError
 from wingman_leads.knowledge.offerings_api import OfferingsApi, api_token
 from wingman_leads.knowledge.sent_offerings import SentOfferingsStore
 from wingman_leads.knowledge.templates_refresh import TemplateSource
 from wingman_leads.knowledge.versions import VersionLog
-from wingman_leads.knowledge.workspaces import Holders
+from wingman_leads.knowledge.workspaces import Holders, KnowledgeNotReady
 from wingman_leads.notify.base import Notifier, NullNotifier
 from wingman_leads.notify.ntfy import NtfyNotifier
 from wingman_leads.settings import KnowledgeFields, ResolvedSettings, Settings
@@ -78,6 +78,7 @@ from wingman_leads.web import (
     template_page,
     webhooks,
 )
+from wingman_leads.web.workspace_parts import Parts, TaggedNotifier, WorkspaceParts
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +92,10 @@ KNOWLEDGE_SOURCE = frozenset(KnowledgeFields.model_fields) - {"knowledge_webhook
 @dataclass
 class AppDeps:
     """What the web app needs. Read a part from here each time it is used, never keep one: those
-    built from the workspace's settings are replaced when they change (`_follow_settings`)."""
+    built from the workspace's settings are replaced when they change (`_follow_settings`).
+
+    `core`, `templates_source` and `notifier` are the default workspace's; for any workspace's,
+    ask `core_for`, `templates_source_for` and `notifier_for` (BW-123)."""
 
     # The host's settings. A business's own are `resolved`.
     settings: Settings
@@ -127,6 +131,8 @@ class AppDeps:
             self.workspace_settings = WorkspaceSettings(self.settings)
         if self.integration is None:
             self.integration = Integration(self.workspace_settings)
+        self.parts = WorkspaceParts(lambda workspace_id: make_parts(self, workspace_id))
+        self.workspace_settings.on_change(self.parts.changed)
         if self.holders is None:
             self.holders = Holders(
                 lambda: self.holder, lambda id, old: make_workspace_holder(self, id, old)
@@ -150,6 +156,37 @@ class AppDeps:
         with self.session_factory() as session:
             return self.workspace_settings.resolve(session, workspace_id)
 
+    def core_for(self, workspace_id: int) -> MessagingCore:
+        """What the workspace's messages go through: its own channels, and only its leads."""
+        if workspace_id == DEFAULT_WORKSPACE_ID:
+            return self.core
+        return self.parts.get(workspace_id).core
+
+    def templates_source_for(self, workspace_id: int) -> TemplateSource | None:
+        """The reader of the workspace's own WhatsApp business account; None when not set."""
+        if workspace_id == DEFAULT_WORKSPACE_ID:
+            return self.templates_source
+        return self.parts.get(workspace_id).templates_source
+
+    def notifier_for(self, workspace_id: int) -> Notifier:
+        """Where the workspace's alerts go."""
+        if workspace_id == DEFAULT_WORKSPACE_ID:
+            return self.notifier
+        return self.parts.get(workspace_id).notifier
+
+    def holder_for(self, workspace_id: int) -> KnowledgeHolder | None:
+        """The workspace's knowledge (BW-122), or None while it isn't ready: what needs it waits
+        or is skipped, and the rest of the work goes on."""
+        try:
+            return self.holders.get(workspace_id)
+        except KnowledgeNotReady:
+            return None
+
+    def knowledge_for(self, workspace_id: int) -> Knowledge | None:
+        """The workspace's knowledge as it is live now, or None (see `holder_for`)."""
+        holder = self.holder_for(workspace_id)
+        return None if holder is None else holder.current
+
 
 def build_deps(
     settings: Settings,
@@ -169,7 +206,7 @@ def build_deps(
     holder = holder if holder is not None else make_holder(settings, ours, session_factory)
     client, drafter, opener = _make_claude(session_factory, workspace_settings)
     core = MessagingCore(
-        make_channels(settings, ours, integration),
+        make_channels(settings, ours, integration, DEFAULT_WORKSPACE_ID),
         # Through `deps`: the holder is replaced when the knowledge's settings change.
         lambda: deps.holder.current.settings.debounce_seconds,
     )
@@ -179,7 +216,7 @@ def build_deps(
         core=core,
         session_factory=session_factory,
         drafter=drafter,
-        notifier=_make_notifier(settings, ours),
+        notifier=_make_notifier(settings, ours.ntfy_topic),
         templates_source=make_templates_source(settings, ours),
         claude=client,
         opener=opener,
@@ -208,15 +245,16 @@ def _make_claude(
     return client, ClaudeDrafter(client, choice), ClaudeOpener(client, choice)
 
 
-def _make_notifier(settings: Settings, ours: ResolvedSettings) -> Notifier:
-    if settings.ntfy_url and ours.ntfy_topic:
-        return NtfyNotifier(settings.ntfy_url, ours.ntfy_topic, httpx.Client())
+def _make_notifier(settings: Settings, topic: str | None) -> Notifier:
+    if settings.ntfy_url and topic:
+        return NtfyNotifier(settings.ntfy_url, topic, httpx.Client())
     return NullNotifier()
 
 
 def _follow_settings(deps: AppDeps) -> None:
     """Rebuild what `build_deps` made from the default workspace's settings when they change
-    (BW-120). What a request or pass already holds finishes with the old part.
+    (BW-120); another workspace's are rebuilt by `WorkspaceParts`. What a request or pass already
+    holds finishes with the old part.
 
     The relay's and events' targets need nothing here: `Integration` reads them on each use."""
 
@@ -233,10 +271,12 @@ def _follow_settings(deps: AppDeps) -> None:
         )
 
     def notifier() -> None:
-        deps.notifier = _make_notifier(deps.settings, deps.resolved)
+        deps.notifier = _make_notifier(deps.settings, deps.resolved.ntfy_topic)
 
     def whatsapp() -> None:
-        deps.core.channels = make_channels(deps.settings, deps.resolved, deps.integration)
+        deps.core.channels = make_channels(
+            deps.settings, deps.resolved, deps.integration, DEFAULT_WORKSPACE_ID
+        )
         deps.templates_source = make_templates_source(deps.settings, deps.resolved)
 
     def knowledge() -> None:
@@ -246,6 +286,33 @@ def _follow_settings(deps: AppDeps) -> None:
     on({"ntfy_topic"}, notifier)
     on({n for n in ResolvedSettings.model_fields if n.startswith("whatsapp_")}, whatsapp)
     on(set(KNOWLEDGE_SOURCE), knowledge)
+
+
+def make_parts(deps: AppDeps, workspace_id: int) -> Parts:
+    """Another workspace's channels, templates and alerts, from its own settings and nothing of the
+    default workspace's (BW-123). Alerts it has no topic for go to the host's (`.env`'s), tagged
+    with its name."""
+    with deps.session_factory() as session:
+        name = session.scalar(select(Workspace.name).where(Workspace.id == workspace_id))
+        ours = deps.workspace_settings.resolve(session, workspace_id)
+    settings = deps.settings
+
+    def debounce() -> int:
+        k = deps.knowledge_for(workspace_id)
+        fields = BusinessSettings.model_fields
+        return k.settings.debounce_seconds if k else fields["debounce_seconds"].default
+
+    if ours.ntfy_topic:
+        notifier = _make_notifier(settings, ours.ntfy_topic)
+    else:
+        shared = _make_notifier(settings, settings.ntfy_topic)
+        notifier = TaggedNotifier(shared, name or f"workspace {workspace_id}")
+    channels = make_channels(settings, ours, deps.integration, workspace_id)
+    return Parts(
+        core=MessagingCore(channels, debounce, workspace_id),
+        templates_source=make_templates_source(settings, ours),
+        notifier=notifier,
+    )
 
 
 def make_templates_source(settings: Settings, ours: ResolvedSettings) -> TemplateSource | None:
@@ -262,12 +329,13 @@ def make_templates_source(settings: Settings, ours: ResolvedSettings) -> Templat
 
 
 def make_channels(
-    settings: Settings, ours: ResolvedSettings, integration: Integration
+    settings: Settings, ours: ResolvedSettings, integration: Integration, workspace_id: int
 ) -> dict[str, Channel]:
-    """The simulator and the relay (leads passed in through the messaging API) always; the
-    WhatsApp Cloud API when its token and phone number id are set. The relay's address and
+    """The channels of the workspace whose settings are `ours`: the simulator and the
+    relay (leads passed in through the messaging API) always; the WhatsApp Cloud API when its
+    token and phone number id are set. The relay's address and
     secret are read from `integration` on each send (BW-129)."""
-    relay = RelayChannel(client=httpx.Client(), target=integration.relay)
+    relay = RelayChannel(client=httpx.Client(), target=lambda: integration.relay(workspace_id))
     channels: dict[str, Channel] = {"simulator": SimulatorChannel(), "relay": relay}
     if ours.whatsapp_configured:
         channels["whatsapp_cloud"] = WhatsAppCloudChannel(
@@ -551,7 +619,8 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     # GitHub's webhook for the knowledge repo (BW-112): public, signed, and 404 without a repo
     # and its webhook secret.
     app.include_router(github_webhook.router)
-    # Meta's webhook: public (Meta has no session), and 404 until WhatsApp is set up. Both check
+    # Meta's webhook, one path a workspace (BW-123): public (Meta has no session), and 404 until
+    # the workspace's WhatsApp is set up. Both check
     # on each delivery, as the settings can change while Wingman runs (BW-120).
     app.include_router(webhooks.router)
     # The API for a business's own system: API keys, never a login (BW-84).

@@ -60,8 +60,17 @@ class WindowClosed(Exception):
 
 
 class MessagingCore:
-    def __init__(self, channels: dict[str, Channel], debounce_seconds_fn: Callable[[], int]):
+    """One workspace's messages (BW-123): its own channels, and only its own leads. Another
+    workspace's lead id is unknown here, so nothing can be sent to it by mistake."""
+
+    def __init__(
+        self,
+        channels: dict[str, Channel],
+        debounce_seconds_fn: Callable[[], int],
+        workspace_id: int = DEFAULT_WORKSPACE_ID,
+    ):
         self.channels = channels
+        self.workspace_id = workspace_id
         # A function, so a knowledge reload changes the debounce without a restart.
         self._debounce_seconds = debounce_seconds_fn
 
@@ -94,12 +103,12 @@ class MessagingCore:
         # draft for it, take turns, so the duplicate check below can't race.
         lead = self._lock_or_create_lead(session, channel, external_lead_id, display_name, source)
 
-        existing = _stored(session, channel, external_message_id)
+        existing = _stored(session, channel, external_message_id, self.workspace_id)
         if existing is not None:
             return existing
 
         message = Message(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=self.workspace_id,
             lead_id=lead.id,
             channel=channel,
             external_id=external_message_id,
@@ -125,7 +134,7 @@ class MessagingCore:
             lead.draft_due_at = None
         else:
             # The owner's choice on the Settings page, else settings.yaml's debounce_seconds.
-            wait = stored_seconds(session)
+            wait = stored_seconds(session, self.workspace_id)
             if wait is None:
                 wait = self._debounce_seconds()
             due = received_at + timedelta(seconds=wait)
@@ -133,7 +142,7 @@ class MessagingCore:
                 lead.draft_due_at = due
 
         pending = session.scalars(
-            for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(select(Draft), Draft, self.workspace_id).where(
                 Draft.lead_id == lead.id, Draft.status == "pending"
             )
         )
@@ -171,14 +180,14 @@ class MessagingCore:
             raise ValueError("an outbound message needs its text")
 
         lead = self._lock_or_create_lead(session, channel, external_lead_id, display_name, source)
-        existing = _stored(session, channel, external_message_id)
+        existing = _stored(session, channel, external_message_id, self.workspace_id)
         if existing is not None:
             return existing
         if display_name and not lead.display_name:
             lead.display_name = display_name
 
         message = Message(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=self.workspace_id,
             lead_id=lead.id,
             channel=channel,
             external_id=external_message_id,
@@ -198,7 +207,7 @@ class MessagingCore:
         # one (one already answered, below the watermark, needs nothing and blocks nothing).
         watermark = lead.resolved_up_to_message_id
         first_after = session.scalar(
-            for_workspace(select(func.min(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(select(func.min(Message.id)), Message, self.workspace_id).where(
                 Message.lead_id == lead.id,
                 Message.direction == "in",
                 Message.created_at > sent_at,
@@ -206,7 +215,7 @@ class MessagingCore:
             )
         )
         answered = session.scalar(
-            for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(select(func.max(Message.id)), Message, self.workspace_id).where(
                 Message.lead_id == lead.id,
                 Message.direction == "in",
                 Message.created_at <= sent_at,
@@ -217,7 +226,7 @@ class MessagingCore:
         # draft answers something the system didn't, so it stays. One that covers no message at
         # all (a "not delivered" draft for a lead who never wrote) is replaced by this reply.
         pending = session.scalars(
-            for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(select(Draft), Draft, self.workspace_id).where(
                 Draft.lead_id == lead.id,
                 Draft.status == "pending",
                 Draft.covers_up_to_message_id <= (answered or 0),
@@ -260,7 +269,7 @@ class MessagingCore:
             raise ValueError("text to send is empty")
         # Same lock as `receive_inbound`, so the window is judged on the lead's latest message.
         lead = session.scalar(
-            for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Lead), Lead, self.workspace_id)
             .where(Lead.id == lead_id)
             .with_for_update()
             .execution_options(populate_existing=True)
@@ -279,7 +288,7 @@ class MessagingCore:
             context = SendContext(
                 lead_id=lead.id,
                 draft_id=draft_id,
-                idempotency_key=_idempotency_key(session, lead.id, draft_id, text, buttons),
+                idempotency_key=_idempotency_key(session, lead, draft_id, text, buttons),
             )
             extra["context"] = context
         external_id = channel.send_text(lead.external_id, text, **extra)
@@ -290,7 +299,7 @@ class MessagingCore:
             for_workspace(
                 select(Message.id, Message.lead_id, Message.direction, Message.delivery_status),
                 Message,
-                DEFAULT_WORKSPACE_ID,
+                self.workspace_id,
             ).where(Message.channel == lead.channel, Message.external_id == external_id)
         ).first()
         if already is not None:
@@ -304,7 +313,7 @@ class MessagingCore:
                 raise ChannelError("relay_unclear" if lead.channel == "relay" else "unclear")
             return already.id
         message = Message(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=self.workspace_id,
             lead_id=lead.id,
             channel=lead.channel,
             external_id=external_id,
@@ -345,7 +354,7 @@ class MessagingCore:
         channel that sends no templates (the relay). Flushes; the caller commits.
         """
         lead = session.scalar(
-            for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Lead), Lead, self.workspace_id)
             .where(Lead.id == lead_id)
             .with_for_update()
             .execution_options(populate_existing=True)
@@ -357,7 +366,7 @@ class MessagingCore:
             raise ValueError(f"channel '{lead.channel}' sends no templates")
         external_id = channel.send_template(lead.external_id, name, language, components)
         message = Message(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=self.workspace_id,
             lead_id=lead.id,
             channel=lead.channel,
             external_id=external_id,
@@ -394,7 +403,7 @@ class MessagingCore:
             try:
                 with session.begin_nested():
                     lead = Lead(
-                        workspace_id=DEFAULT_WORKSPACE_ID,
+                        workspace_id=self.workspace_id,
                         channel=channel,
                         external_id=external_id,
                         display_name=display_name,
@@ -408,10 +417,9 @@ class MessagingCore:
                     raise
         return lead
 
-    @staticmethod
-    def _locked_lead(session: Session, channel: str, external_id: str) -> Lead | None:
+    def _locked_lead(self, session: Session, channel: str, external_id: str) -> Lead | None:
         return session.scalar(
-            for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Lead), Lead, self.workspace_id)
             .where(Lead.channel == channel, Lead.external_id == external_id)
             .with_for_update()
             # The session may hold an older copy of this lead; read the locked row afresh.
@@ -419,10 +427,12 @@ class MessagingCore:
         )
 
 
-def _stored(session: Session, channel: str, external_message_id: str) -> InboundResult | None:
+def _stored(
+    session: Session, channel: str, external_message_id: str, workspace_id: int
+) -> InboundResult | None:
     """The message already stored under this channel id, as a duplicate, or None."""
     row = session.execute(
-        for_workspace(select(Message.id, Message.lead_id), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(Message.id, Message.lead_id), Message, workspace_id).where(
             Message.channel == channel, Message.external_id == external_message_id
         )
     ).first()
@@ -445,7 +455,7 @@ def _answered_already(session: Session, lead: Lead, message: Message) -> bool:
         return False
     if session.scalar(
         select(
-            for_workspace(exists(), Draft, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(exists(), Draft, lead.workspace_id).where(
                 Draft.lead_id == lead.id, Draft.status == "pending"
             )
         )
@@ -453,7 +463,7 @@ def _answered_already(session: Session, lead: Lead, message: Message) -> bool:
         return False
     if session.scalar(
         select(
-            for_workspace(exists(), Message, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(exists(), Message, lead.workspace_id).where(
                 Message.lead_id == lead.id,
                 Message.direction == "in",
                 Message.id != message.id,
@@ -466,7 +476,7 @@ def _answered_already(session: Session, lead: Lead, message: Message) -> bool:
     return bool(
         session.scalar(
             select(
-                for_workspace(exists(), Message, DEFAULT_WORKSPACE_ID).where(
+                for_workspace(exists(), Message, lead.workspace_id).where(
                     Message.lead_id == lead.id,
                     Message.direction == "out",
                     Message.sender == "api",
@@ -480,7 +490,7 @@ def _answered_already(session: Session, lead: Lead, message: Message) -> bool:
 
 def _idempotency_key(
     session: Session,
-    lead_id: int,
+    lead: Lead,
     draft_id: int | None,
     text: str,
     buttons: Sequence[str] = (),
@@ -491,20 +501,20 @@ def _idempotency_key(
     and so does a reply to this lead reported failed: sending again after a failure is a new
     attempt, not a repeat of the one that failed."""
     latest_inbound = session.scalar(
-        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
-            Message.lead_id == lead_id, Message.direction == "in"
+        for_workspace(select(func.max(Message.id)), Message, lead.workspace_id).where(
+            Message.lead_id == lead.id, Message.direction == "in"
         )
     )
     failed = session.scalar(
-        for_workspace(select(func.count()), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(func.count()), Message, lead.workspace_id)
         .select_from(Message)
         .where(
-            Message.lead_id == lead_id,
+            Message.lead_id == lead.id,
             Message.direction == "out",
             Message.delivery_status == "failed",
         )
     )
-    seed = f"{lead_id}:{latest_inbound or 0}:{draft_id or ''}:{failed}:{text}"
+    seed = f"{lead.id}:{latest_inbound or 0}:{draft_id or ''}:{failed}:{text}"
     if buttons:
         # Only with buttons, so a reply without any keeps the key it always had.
         seed += "\x1f" + "\x1f".join(buttons)

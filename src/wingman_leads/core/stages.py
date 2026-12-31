@@ -84,11 +84,13 @@ def _mark_due(session: Session, _context) -> None:
         )
 
 
-def update_due(session: Session, k: Knowledge, now: datetime) -> int:
-    """Work out the stage of every lead marked due, up to `SWEEP_BATCH`. A lead another pass
-    holds is skipped and left for the next. Returns how many were looked at."""
+def update_due(
+    session: Session, k: Knowledge, now: datetime, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> int:
+    """Work out the stage of every lead of the workspace marked due, up to `SWEEP_BATCH`. A
+    lead another pass holds is skipped and left for the next. Returns how many were looked at."""
     leads = session.scalars(
-        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Lead), Lead, workspace_id)
         .where(Lead.stage_due.is_(True))
         .order_by(Lead.id)
         .limit(SWEEP_BATCH)

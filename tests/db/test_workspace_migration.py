@@ -260,6 +260,38 @@ def test_the_downgrade_refuses_while_another_workspace_has_rows(before):
     assert "workspaces" in inspect(engine).get_table_names()
 
 
+def test_every_workspace_gets_a_webhook_token_and_the_downgrade_drops_it(before):
+    """0038 (BW-123): on a database with workspaces and rows that point at them."""
+    _, config, engine = before
+    command.upgrade(config, "0037")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO workspaces (id, slug, name, status, created_at)"
+                f" VALUES (2, 'acme', 'Acme', 'suspended', '{AT}')"
+            )
+        )
+    old, rows = schema(engine), contents(engine)
+
+    command.upgrade(config, "0038")
+
+    query = text("SELECT id, slug, status, webhook_token FROM workspaces ORDER BY id")
+    with engine.connect() as conn:
+        spaces = conn.execute(query).all()
+        tokens = {token for *_, token in spaces}
+    assert [s[:3] for s in spaces] == [(1, "default", "active"), (2, "acme", "suspended")]
+    assert len(tokens) == 2 and all(len(token) >= 40 for token in tokens)
+    assert contents(engine) == rows
+    with engine.connect() as conn, pytest.raises(IntegrityError, match="UNIQUE"):
+        conn.execute(text("UPDATE workspaces SET webhook_token = 'same'"))
+
+    command.downgrade(config, "0037")
+
+    assert schema(engine) == old and contents(engine) == rows
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM workspaces")).scalar() == 2
+
+
 def test_postgres_drops_the_old_constraints_in_place():
     out = StringIO()
     config = config_for("postgresql+psycopg://user@localhost/none", out)

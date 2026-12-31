@@ -31,13 +31,14 @@ never opens the dashboard, and a dashboard login never opens the API.
 
 A key belongs to one workspace, a business with its own leads, and opens only that: the key alone
 says which, and a row of another workspace is a 404 like an id that doesn't exist. A suspended
-workspace's keys get `403 workspace_suspended`. Each workspace has its own knowledge: while it
-doesn't load or doesn't pass its checks, the routes that need it answer `409 knowledge_not_ready`,
-with what is wrong in `problems`, and only that workspace's do. Only the default workspace has
-channels and Claude so far: a route that needs one of them answers another workspace's key
-`409 not_ready`, with what is missing in `missing`. The host makes, changes and suspends workspaces
-under `/api/admin` (web/admin_api.py), with its own key (`WINGMAN_ADMIN_KEY`), which opens nothing
-else.
+workspace's keys get `403 workspace_suspended`. Each workspace has its own knowledge and channels:
+while its knowledge doesn't load or doesn't pass its checks, the routes that need it answer
+`409 knowledge_not_ready`, with what is wrong in `problems`, and only that workspace's do; its
+replies go to its own system or WhatsApp number, and its events to its own address, signed with
+its own secrets. Only the default workspace has Claude so far: a route that needs it answers
+another workspace's key `409 not_ready`, with what is missing in `missing`. The host makes,
+changes and suspends workspaces under `/api/admin` (web/admin_api.py), with its own key
+(`WINGMAN_ADMIN_KEY`), which opens nothing else.
 
 Errors are JSON: `{"error": {"code": ..., "message": ...}}`, with `problems` for an invalid
 body. Nothing here logs message text, lead ids, the body or the key.
@@ -140,7 +141,7 @@ class ErrorDetail(BaseModel):
     reason: str | None = Field(None, description="For `send_failed`: why the channel refused.")
     missing: list[str] | None = Field(
         None,
-        description="For `not_ready`: what this workspace doesn't have yet (`channels`, `claude`).",
+        description="For `not_ready`: what this workspace doesn't have yet (`claude`).",
     )
 
 
@@ -153,16 +154,19 @@ def workspace_of(request: Request) -> int:
     return request.state.api_key.workspace_id
 
 
-def needs(*parts: Literal["knowledge", "channels", "claude"]) -> Any:
-    """For a route that uses the workspace's knowledge, or the process's channels or Claude client.
+def needs(*parts: Literal["knowledge", "claude"]) -> Any:
+    """For a route that uses the workspace's knowledge, or the process's Claude client.
 
     Knowledge is each workspace's own (BW-122): when it doesn't load or pass its checks, the
     route answers `409 knowledge_not_ready` with the problems; when it does, the route takes it
-    from `holder_of(request)`. The channels and the Claude client are the default workspace's
-    until BW-123 and BW-125 give each workspace its own, so another workspace's key is answered
-    `409 not_ready`, before anything is looked up. The functions of `core` that only such routes
-    call still work on the default workspace; whoever opens a route to the others passes them
-    `workspace_of(request)` too."""
+    from `holder_of(request)`. The Claude client is the default workspace's until BW-125 gives
+    each workspace its own, so another workspace's key is answered `409 not_ready`, before
+    anything is looked up. The functions of `core` that only such routes call still work on the
+    default workspace; whoever opens a route to the others passes them `workspace_of(request)`
+    too.
+
+    Channels need no such line (BW-123): a route takes its workspace's from
+    `deps.core_for(workspace_of(request))`, never from `deps.core`."""
     hosted = [part for part in parts if part != "knowledge"]
 
     async def ready(request: Request) -> None:
@@ -302,7 +306,6 @@ router = APIRouter(prefix=PREFIX)
 
 @router.post(
     "/messages/inbound",
-    dependencies=[needs("knowledge", "channels")],
     response_model=Stored,
     responses=_ERRORS,
     summary="Pass in a message a lead sent",
@@ -337,7 +340,8 @@ def _receive(
     body: str | None,
     caller: api_keys.Caller,
 ):
-    result = deps.core.receive_inbound(
+    k = deps.knowledge_for(caller.workspace_id)
+    result = deps.core_for(caller.workspace_id).receive_inbound(
         session,
         channel=CHANNEL,
         external_lead_id=message.external_lead_id,
@@ -352,15 +356,16 @@ def _receive(
         get_in_workspace(
             session, Message, result.message_id, caller.workspace_id
         ).api_key_id = caller.id
-        lead_offerings.from_ad(
-            session, result.lead_id, message.ad_id, deps.holder.current, deps.clock()
-        )
+        # With no knowledge yet, no ad is listed for any offering.
+        if k is not None:
+            lead_offerings.from_ad(
+                session, result.lead_id, message.ad_id, k, deps.clock(), caller.workspace_id
+            )
     return result
 
 
 @router.post(
     "/messages/outbound",
-    dependencies=[needs("channels")],
     response_model=Stored,
     responses=_ERRORS,
     summary="Record a message your system sent itself",
@@ -377,7 +382,7 @@ def outbound(message: OutboundMessage, request: Request) -> Stored:
             "out",
             message.external_lead_id,
             message.external_message_id,
-            lambda: deps.core.record_outbound(
+            lambda: deps.core_for(workspace_of(request)).record_outbound(
                 session,
                 channel=CHANNEL,
                 external_lead_id=message.external_lead_id,
@@ -419,7 +424,6 @@ class StatusNow(BaseModel):
 
 @router.post(
     "/messages/{ref}/status",
-    dependencies=[needs("knowledge", "channels")],
     response_model=StatusNow,
     responses={
         **_ERRORS,
@@ -438,6 +442,7 @@ def report_status(
 ) -> StatusNow:
     deps = request.app.state.deps
     now = deps.clock()
+    k = deps.knowledge_for(workspace_of(request))
     with deps.session_factory() as session:
         if by == "wingman_id":
             message = session.scalar(
@@ -467,11 +472,12 @@ def report_status(
                 received_at=now,
                 error_code=report.error_code,
                 error=report.error,
+                workspace_id=workspace_of(request),
             )
             failure = None
             if failed is not None:
                 failure = handle_failure(
-                    session, failed, now=now, knowledge_version=deps.holder.current.version
+                    session, failed, now=now, knowledge_version=k.version if k else ""
                 )
             session.commit()
         except Exception as error:
@@ -491,7 +497,7 @@ def report_status(
         ).first()
     if failure is not None:
         # After the commit, and never a reason to answer an error: the status is stored.
-        alert(deps.notifier, deps.settings.public_base_url, [failure])
+        alert(deps.notifier_for(workspace_of(request)), deps.settings.public_base_url, [failure])
     log.info("API: status '%s' reported", report.status)
     return StatusNow(
         message_id=current.id if current else None,
@@ -776,7 +782,7 @@ class TemplateSent(BaseModel):
 
 @router.post(
     "/leads/templates",
-    dependencies=[needs("knowledge", "channels")],
+    dependencies=[needs("knowledge")],
     response_model=TemplateSent,
     responses={
         **_ERRORS,
@@ -800,7 +806,7 @@ class TemplateSent(BaseModel):
 )
 def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     now = deps.clock()
     with deps.session_factory() as session:
         lead = template_sends.lock_lead(session, body.lead_id, workspace_of(request))
@@ -830,7 +836,7 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
         gap = template_sends.media_gap(template)
         if gap is not None:
             raise ApiError(422, "missing_header_media", gap)
-        link = lead_offerings.current(session, lead.id, k)
+        link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
         values = template_sends.fill(template, lead, link.offering if link else None, k)
         values |= template_sends.clean(template, {**values, **body.values})
         # The id is reserved before anything is sent: another request with it (for another
@@ -862,7 +868,13 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
             ) from None
         try:
             message_id = template_sends.send(
-                session, deps.core, lead, template, values, sender="api", now=now
+                session,
+                deps.core_for(lead.workspace_id),
+                lead,
+                template,
+                values,
+                sender="api",
+                now=now,
             )
         except template_sends.CantSend as error:
             session.rollback()
@@ -879,7 +891,7 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
             raise ApiError(502, "send_failed", str(error)) from None
         row.status = "sent"
         row.message_id = message_id
-        template_sends.retire(session, lead.id, template.name, now)
+        template_sends.retire(session, lead.id, template.name, now, lead.workspace_id)
         session.commit()
         result = TemplateSent(
             lead_id=lead.id, send_id=row.id, message_id=message_id, duplicate=False
@@ -1411,7 +1423,8 @@ def _describe_workspaces(document: dict) -> None:
                     )
 
 
-# The events Wingman posts to EVENTS_URL (see core/events.py), described for the receiver.
+# The events Wingman posts to a workspace's EVENTS_URL (see core/events.py), described for the
+# receiver.
 _EVENT_TYPES = {
     "lead.created": "A lead Wingman hadn't seen before. `data` is empty.",
     "message.received": "A lead's message was stored. `data.message`.",
@@ -1559,7 +1572,8 @@ def _webhooks() -> dict:
             "name": "X-Wingman-Signature-256",
             "in": "header",
             "description": (
-                'sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>" with EVENTS_SECRET>'
+                'sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>" with EVENTS_SECRET>, the '
+                "secret of the workspace it is sent for."
             ),
             "schema": {"type": "string"},
         },
@@ -1569,7 +1583,8 @@ def _webhooks() -> dict:
             "post": {
                 "summary": name,
                 "description": text
-                + " Answer 2xx to accept; anything else is retried for 24 hours.",
+                + " Answer 2xx to accept; anything else is retried for 24 hours. Sent only to "
+                "the workspace it happened in, at its own address.",
                 "parameters": headers,
                 "requestBody": {
                     "required": True,

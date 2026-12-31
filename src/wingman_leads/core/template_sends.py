@@ -348,11 +348,17 @@ def decide(
         row.status = "sent" if chosen == row.proposed else "sent_edited"
 
 
-def retire(session: Session, lead_id: int, template: str, now: datetime) -> None:
+def retire(
+    session: Session,
+    lead_id: int,
+    template: str,
+    now: datetime,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> None:
     """The template was just sent to the lead by hand or through the API: a stage proposal
     waiting to send it is done with (else the automatic pass could send it again)."""
     for row in session.scalars(
-        for_workspace(select(TemplateSend), TemplateSend, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(TemplateSend), TemplateSend, workspace_id).where(
             TemplateSend.lead_id == lead_id,
             TemplateSend.status == "pending",
             TemplateSend.source == "stage",
@@ -431,15 +437,16 @@ def pending(
 
 
 def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
-    """Send every waiting proposal whose stage is automatic, unless it asks for money before
-    the lead has seen the rest, or a value is missing (those wait for the owner). A failed
-    send stays waiting with its reason and is not tried again by itself. Commits each."""
-    modes = _stored_modes(session, DEFAULT_WORKSPACE_ID)
+    """Send every waiting proposal of the core's workspace whose stage is automatic, unless
+    it asks for money before the lead has seen the rest, or a value is missing (those
+    wait for the owner). A failed send stays waiting with its reason and is not tried again by
+    itself. Commits each."""
+    modes = _stored_modes(session, core.workspace_id)
     auto = [s for s in (k.path.stages if k.path else []) if modes.get(s.id) == "auto"]
     if not auto:
         return 0
     ids = session.scalars(
-        for_workspace(select(TemplateSend.id), TemplateSend, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(TemplateSend.id), TemplateSend, core.workspace_id).where(
             TemplateSend.status == "pending",
             TemplateSend.source == "stage",
             TemplateSend.stage.in_([s.id for s in auto]),
@@ -450,8 +457,8 @@ def send_due(session: Session, core, k: Knowledge, now: datetime) -> int:
     sent = 0
     for row_id in ids:
         try:
-            lead = _locked_lead_for(session, row_id)
-            row = get_in_workspace(session, TemplateSend, row_id, DEFAULT_WORKSPACE_ID)
+            lead = _locked_lead_for(session, row_id, core.workspace_id)
+            row = get_in_workspace(session, TemplateSend, row_id, core.workspace_id)
             # Checked again under the lead's lock: another pass may have sent it, or tried and
             # failed (after a timeout it may have reached the lead: never sent twice by itself).
             if lead is None or row is None or row.status != "pending" or row.send_error:
@@ -598,15 +605,15 @@ def _stored_modes(session: Session, workspace_id: int) -> dict[str, CategoryMode
     )
 
 
-def _locked_lead_for(session: Session, row_id: int) -> Lead | None:
+def _locked_lead_for(session: Session, row_id: int, workspace_id: int) -> Lead | None:
     lead_id = session.scalar(
-        for_workspace(select(TemplateSend.lead_id), TemplateSend, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(TemplateSend.lead_id), TemplateSend, workspace_id).where(
             TemplateSend.id == row_id
         )
     )
     if lead_id is None:
         return None
-    return lock_lead(session, lead_id)
+    return lock_lead(session, lead_id, workspace_id)
 
 
 def stale(row: TemplateSend, k: Knowledge) -> bool:

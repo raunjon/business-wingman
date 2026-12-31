@@ -401,7 +401,7 @@ def list_drafts(request: Request) -> DraftList:
         return DraftList(
             drafts=[_draft(r, existing) for r in draft_store.current(session)],
             cost_note=COST_NOTE,
-            can_submit=can_submit(deps),
+            can_submit=can_submit(deps, workspace_of(request)),
         )
 
 
@@ -567,7 +567,8 @@ def submit_draft(request: Request, draft_id: _DID, body: Revision | None = None)
     with deps.session_factory() as session:
         row = _draft_row(session, workspace_of(request), draft_id)
         revision = body.revision if body is not None else None
-        errors = submission.submit(session, row, deps.templates_source, deps.clock(), revision)
+        source = deps.templates_source_for(row.workspace_id)
+        errors = submission.submit(session, row, source, deps.clock(), revision)
         if errors:
             message = errors[0]
             if message == submission.NO_CREDENTIALS:
@@ -598,19 +599,21 @@ def submit_draft(request: Request, draft_id: _DID, body: Revision | None = None)
 )
 def check_drafts(request: Request) -> CheckResult:
     deps = request.app.state.deps
-    if not can_submit(deps):
+    workspace_id = workspace_of(request)
+    if not can_submit(deps, workspace_id):
         raise ApiError(409, "no_credentials", submission.NO_CREDENTIALS)
+    source, notifier = deps.templates_source_for(workspace_id), deps.notifier_for(workspace_id)
     with deps.session_factory() as session:
         try:
-            decisions = submission.check(session, deps.holder, deps.templates_source, deps.clock())
+            decisions = submission.check(session, deps.holder, source, deps.clock(), workspace_id)
         except TemplatesFetchError as exc:
             raise ApiError(502, "fetch_failed", str(exc)) from None
         except submission.TemplatesFileNotSaved as exc:
-            submission.tell(deps.notifier, deps.settings.public_base_url, exc.decisions)
+            submission.tell(notifier, deps.settings.public_base_url, exc.decisions)
             raise ApiError(
                 409, "templates_file_busy", f"Meta's update isn't in templates.yaml yet: {exc}"
             ) from None
-    submission.tell(deps.notifier, deps.settings.public_base_url, decisions)
+    submission.tell(notifier, deps.settings.public_base_url, decisions)
     return CheckResult(
         decisions=[
             {"draft_id": d.draft_id, "name": d.name, "status": d.status, "reason": d.reason}

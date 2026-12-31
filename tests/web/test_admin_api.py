@@ -285,7 +285,7 @@ def test_an_unknown_workspace_is_404(world):
 
 
 def test_changes_are_in_its_own_history_and_sent_to_nobody_else(world):
-    assert world.integration.events_enabled()  # the default workspace has an events address
+    assert world.integration.events() is not None  # the default workspace has an events address
     secret = make(world, wingman_effort="low")["key"]["secret"]
     admin(world, "post", "/acme/keys", json={"name": "Reports"})
 

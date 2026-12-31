@@ -59,16 +59,18 @@ def for_lead(session: Session, lead: Lead, k: Knowledge) -> LeadStatus:
     )
 
 
-def mark(session: Session, lead_id: int) -> tuple[int, int]:
+def mark(
+    session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> tuple[int, int]:
     """The newest payment or cancellation and the newest outcome stored for the lead, by id:
     a different mark later means one of them arrived since."""
     event = session.scalar(
-        for_workspace(select(func.max(LeadEvent.id)), LeadEvent, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(LeadEvent.id)), LeadEvent, workspace_id).where(
             LeadEvent.lead_id == lead_id, LeadEvent.event.in_(redraft.EVENTS)
         )
     )
     outcome = session.scalar(
-        for_workspace(select(func.max(LeadOutcome.id)), LeadOutcome, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(LeadOutcome.id)), LeadOutcome, workspace_id).where(
             LeadOutcome.lead_id == lead_id
         )
     )

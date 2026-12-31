@@ -21,7 +21,7 @@ from wingman_leads.core.automation import category_stats
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.integration import Integration
 from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
-from wingman_leads.db.models import DeliveryReport, Event, Message
+from wingman_leads.db.models import DeliveryReport, Event, Message, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.knowledge.models import Knowledge
@@ -230,7 +230,10 @@ def whatsapp_status(
         phone_number_id=ours.whatsapp_phone_number_id,
         business_account_id=ours.whatsapp_business_account_id,
         graph_version=deps.settings.whatsapp_graph_version,
-        webhook_url=deps.settings.public_base_url.rstrip("/") + webhooks.PATH,
+        webhook_url=webhooks.callback_url(
+            deps.settings.public_base_url,
+            session.scalar(select(Workspace).where(Workspace.id == workspace_id)),
+        ),
         last_inbound_at=session.scalar(
             for_workspace(select(func.max(Message.created_at)), Message, workspace_id).where(
                 Message.channel == webhooks.CHANNEL, Message.direction == "in"
