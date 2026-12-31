@@ -13,6 +13,7 @@ from typing import Any, Protocol
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wingman_leads.assistant.claude import PaidBy, check_budget, payer
 from wingman_leads.assistant.models import DraftingChoice, supported_model
 from wingman_leads.core import spend
 from wingman_leads.db.models import LeadBrief, Message
@@ -44,13 +45,16 @@ class Written:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Whose key the call was made with (BW-125).
+    paid_by: PaidBy = "host"
 
 
 class OpeningWriter(Protocol):
     def write(
         self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
     ) -> Written:
-        """One or two sentences to open the call with, and what writing them used."""
+        """One or two sentences to open the call with, and what writing them used. Raises
+        `BudgetReached` when the host's key may not be used."""
 
 
 @dataclass(frozen=True)
@@ -89,7 +93,8 @@ def suggest(
     with the call's spend against `api_key_id` (None: Wingman itself).
 
     Commits what the session holds before asking the model, so no write lock is held during the
-    call (SQLite locks the whole database for a write); the caller commits the line."""
+    call (SQLite locks the whole database for a write); the caller commits the line. Raises
+    `BudgetReached` when a new line is needed and the month's budget is spent."""
     newest = _newest(session, lead_id, workspace_id)
     cached = current(session, lead_id, workspace_id)
     if cached.line is not None and not cached.stale:
@@ -168,6 +173,7 @@ class ClaudeOpener:
     def write(
         self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
     ) -> Written:
+        check_budget(self._client)
         choice: DraftingChoice = self._choose()
         lines = [f"Lead's name: {name or 'unknown'}"]
         if offering is not None:
@@ -199,6 +205,7 @@ class ClaudeOpener:
             getattr(usage, "output_tokens", 0) or 0,
             getattr(usage, "cache_read_input_tokens", 0) or 0,
             getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            payer(self._client),
         )
         if response.stop_reason == "refusal":
             return written

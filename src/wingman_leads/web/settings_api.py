@@ -2,7 +2,8 @@
 page does.
 
 `GET /api/settings` gives what the page shows: each category's and stage's mode and readiness,
-the drafting model and effort, the reply wait and the WhatsApp connection. Each change goes
+the drafting model and effort, the reply wait, the WhatsApp connection, and whose Claude key is
+used with what is left of its month's budget (BW-125). Each change goes
 through `core.settings_changes`, as the page's buttons do, and is kept with the key's name and
 sent as `settings.changed`. Switching to automatic before a category or stage is ready answers
 409 with its readiness unless the caller passes `force: true`; the change is then marked forced.
@@ -18,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
 from wingman_leads.channels.whatsapp_cloud import CheckError
-from wingman_leads.core import settings_changes
+from wingman_leads.core import claude_accounts, settings_changes
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
@@ -100,6 +101,28 @@ class WhatsAppOut(BaseModel):
     last_report_at: datetime | None = None
 
 
+class ClaudeOut(BaseModel):
+    """Whose Anthropic key Claude is called with, and what is left on the host's."""
+
+    key: Literal["own", "host"] = Field(
+        description="`own`: the workspace's; `host`: the one whoever hosts Wingman pays for."
+    )
+    key_refused_at: datetime | None = Field(
+        description="When Anthropic refused the workspace's own key; null when it didn't. Drafts "
+        "wait for a person until it is replaced: the host's key isn't used instead."
+    )
+    monthly_cap_usd: float | None = Field(
+        description="The most the workspace may spend on the host's key in a month; null: no cap. "
+        "It doesn't apply to its own key."
+    )
+    month_spend_usd: float = Field(
+        description="Spent on the host's key this month (UTC), at list price."
+    )
+    budget_reached: bool = Field(
+        description="The cap is spent: drafts wait for a person until next month."
+    )
+
+
 class Thresholds(BaseModel):
     min_decided: int
     min_unedited_rate: float
@@ -112,6 +135,7 @@ class SettingsOut(BaseModel):
     drafting: DraftingOut
     reply_wait: ReplyWaitOut
     whatsapp: WhatsAppOut
+    claude: ClaudeOut
     ready_when: Thresholds = Field(description="What makes a category or stage ready.")
 
 
@@ -195,6 +219,9 @@ def get_settings(request: Request) -> SettingsOut:
         choice = current_choice(session, ours, workspace_id)
         wait = current_wait(session, k.settings.debounce_seconds, workspace_id)
         whatsapp = whatsapp_status(session, deps, workspace_id)
+        claude = claude_accounts.status(
+            session, deps.workspace_settings, workspace_id, deps.clock()
+        )
         return SettingsOut(
             knowledge_version=k.version,
             categories=[
@@ -242,6 +269,13 @@ def get_settings(request: Request) -> SettingsOut:
                 webhook_url=whatsapp.webhook_url,
                 last_inbound_at=whatsapp.last_inbound_at,
                 last_report_at=whatsapp.last_report_at,
+            ),
+            claude=ClaudeOut(
+                key=claude.paid_by,
+                key_refused_at=claude.key_refused_at,
+                monthly_cap_usd=claude.monthly_cap_usd,
+                month_spend_usd=round(claude.host_spend_usd, 6),
+                budget_reached=claude.budget_reached,
             ),
             ready_when=Thresholds(
                 min_decided=ours.auto_ready_min_decided,
@@ -323,7 +357,7 @@ def set_stage_mode(request: Request, stage_id: str, body: ModeBody) -> StageOut:
 
 @router.put(
     "/drafting",
-    dependencies=[needs("knowledge", "claude")],
+    dependencies=[needs("knowledge")],
     response_model=DraftingOut,
     responses={**_AUTH, 422: {"model": ErrorBody, "description": "`invalid_choice`."}},
     summary="The drafting model and effort",

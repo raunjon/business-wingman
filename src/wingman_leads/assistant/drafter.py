@@ -1,8 +1,9 @@
 """Turn a conversation into a structured draft, without ever losing the lead.
 
 Every way the call can go wrong (a refusal, an answer of the wrong shape twice, an API error
-or a timeout) comes back as a ``DraftOutcome`` with ``result=None`` and the reason in
-``error``; the worker then queues the lead for a person. Nothing here raises for those.
+or a timeout), and a call not made because the month's budget is spent (BW-125), comes back
+as a ``DraftOutcome`` with ``result=None`` and the reason in ``error``; the worker then queues
+the lead for a person. Nothing here raises for those.
 
 Logs never include the conversation or the reply: only outcomes, token counts and error kinds.
 """
@@ -15,6 +16,7 @@ from typing import Any, Protocol, runtime_checkable
 import anthropic
 from pydantic import ValidationError
 
+from wingman_leads.assistant.claude import BUDGET_REACHED, BudgetReached, check_budget, payer
 from wingman_leads.assistant.models import DraftingChoice, supported_model
 from wingman_leads.assistant.prompt import PROMPT_VERSION, build_system_prompt, build_user_turn
 from wingman_leads.assistant.schema import DraftOutcome, DraftResult, HistoryItem, LeadStatus
@@ -66,8 +68,17 @@ class ClaudeDrafter:
         choice = self._choose()
         request = _request(choice, k, history, now, offering_id, missing, status)
         outcome = DraftOutcome(
-            result=None, error=None, model=choice.model, prompt_version=PROMPT_VERSION
+            result=None,
+            error=None,
+            model=choice.model,
+            prompt_version=PROMPT_VERSION,
+            paid_by=payer(self._client),
         )
+        try:
+            check_budget(self._client)
+        except BudgetReached:
+            outcome.error = BUDGET_REACHED
+            return outcome
         for attempt in range(1, ATTEMPTS + 1):
             try:
                 response = self._client.beta.messages.create(**request)

@@ -35,11 +35,11 @@ workspace's keys get `403 workspace_suspended`. Each workspace has its own knowl
 while its knowledge doesn't load or doesn't pass its checks, the routes that need it answer
 `409 knowledge_not_ready`, with what is wrong in `problems`, and only that workspace's do; its
 replies go to its own system or WhatsApp number, and its events to its own address, signed with
-its own secrets. Its leads are drafted for in the background, and its setup runs made, with the
-host's Claude key (BW-124); the other routes that call Claude answer another workspace's key
-`409 not_ready`, with `claude` in `missing`, until each has its own key (BW-125). The host makes,
-changes and suspends workspaces under `/api/admin` (web/admin_api.py), with its own key
-(`WINGMAN_ADMIN_KEY`), which opens nothing else.
+its own secrets. Claude is called with the workspace's own key when it has one, else with the
+host's, up to the monthly cap the host gave it: then its drafts wait for a person, and the routes
+that call Claude answer `409 budget_reached` (BW-125). The host makes, changes and suspends
+workspaces under `/api/admin` (web/admin_api.py), with its own key (`WINGMAN_ADMIN_KEY`), which
+opens nothing else.
 
 Errors are JSON: `{"error": {"code": ..., "message": ...}}`, with `problems` for an invalid
 body. Nothing here logs message text, lead ids, the body or the key.
@@ -76,6 +76,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from wingman_leads.assistant.claude import BUDGET_REACHED, BudgetReached
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.core import (
     api_keys,
@@ -140,10 +141,6 @@ class ErrorDetail(BaseModel):
         "`decided_at` now.",
     )
     reason: str | None = Field(None, description="For `send_failed`: why the channel refused.")
-    missing: list[str] | None = Field(
-        None,
-        description="For `not_ready`: what this workspace doesn't have yet (`claude`).",
-    )
 
 
 class ErrorBody(BaseModel):
@@ -155,37 +152,35 @@ def workspace_of(request: Request) -> int:
     return request.state.api_key.workspace_id
 
 
-def needs(*parts: Literal["knowledge", "claude"]) -> Any:
-    """For a route that uses the workspace's knowledge, or the process's Claude client.
+def needs(*parts: Literal["knowledge"]) -> Any:
+    """For a route that uses the workspace's knowledge.
 
     Knowledge is each workspace's own (BW-122): when it doesn't load or pass its checks, the
     route answers `409 knowledge_not_ready` with the problems; when it does, the route takes it
-    from `holder_of(request)`. The Claude client is the host's until BW-125 gives each workspace
-    its own, so another workspace's key is answered `409 not_ready`, before anything is looked
-    up. The worker and the setup agent (`/api/setup`) use it for every workspace (BW-124), and
-    record the spend in the workspace's. The functions of `core` that only such routes call still
-    work on the default workspace; whoever opens a route to the others passes them
-    `workspace_of(request)` too.
+    from `holder_of(request)`.
 
-    Channels need no such line (BW-123): a route takes its workspace's from
-    `deps.core_for(workspace_of(request))`, never from `deps.core`."""
-    hosted = [part for part in parts if part != "knowledge"]
+    Channels and Claude need no such line (BW-123, BW-125): a route takes its workspace's from
+    `deps.core_for(workspace_of(request))`, and `deps.claude_for`, `drafter_for` or `opener_for`,
+    never from `deps.core`, `deps.claude`, `deps.drafter` or `deps.opener`."""
 
     async def ready(request: Request) -> None:
         if workspace_of(request) == DEFAULT_WORKSPACE_ID:
             return
-        if hosted:
-            raise ApiError(
-                409,
-                "not_ready",
-                f"This call needs {' and '.join(hosted)}, which this workspace doesn't have yet.",
-                extra=dict(missing=hosted),
-            )
         # Built from files, GitHub or an offerings API when it isn't yet: off the event loop.
         await run_in_threadpool(holder_of, request)
 
     ready.needs = parts
     return Depends(ready)
+
+
+def budget_reached(exc: BudgetReached) -> ApiError:
+    """For a route whose Claude call the workspace's cap stopped (BW-125)."""
+    return ApiError(
+        409,
+        BUDGET_REACHED,
+        f"{exc}. Claude isn't called on the host's key until next month (UTC), unless the host "
+        "raises the cap or this workspace gets its own key.",
+    )
 
 
 def holder_of(request: Request) -> KnowledgeHolder:
@@ -1272,7 +1267,7 @@ def _routers() -> list[APIRouter]:
         _settings(),
         _integration(),
         *_metrics(),
-        _admin(),
+        *_admin(),
     ]
 
 
@@ -1346,11 +1341,11 @@ def _metrics() -> list[APIRouter]:
     return [metrics, deliveries]
 
 
-def _admin() -> APIRouter:
+def _admin() -> list[APIRouter]:
     # Imported here for the same reason.
-    from wingman_leads.web.admin_api import router as admin
+    from wingman_leads.web.admin_api import router, spend
 
-    return admin
+    return [router, spend]
 
 
 def _openapi() -> dict:
@@ -1414,14 +1409,6 @@ def _describe_workspaces(document: dict) -> None:
                         "409",
                         "`knowledge_not_ready` (with `problems`): the workspace's knowledge "
                         "doesn't load or doesn't pass its checks.",
-                    )
-                missing = [name for name in parts if name != "knowledge"]
-                if missing:
-                    add(
-                        operation["responses"],
-                        "409",
-                        "`not_ready` (with `missing`): the key's workspace has no "
-                        f"{' or '.join(missing)} yet.",
                     )
 
 
@@ -1538,6 +1525,12 @@ _EVENT_TYPES = {
         "base branch) and `data.version` (the knowledge version now live). "
         "Sent once per PR. `lead` is null."
     ),
+    "workspace.budget_reached": (
+        "The workspace has spent its month's cap on the host's Claude key (BW-125): until next "
+        "month (UTC), a higher cap or a key of its own, its drafts wait for a person and Claude "
+        "isn't called. `data.month` (`YYYY-MM`), `data.cap_usd` and `data.spent_usd` (at list "
+        "price). Sent once a month. `lead` is null."
+    ),
 }
 
 _EVENT_SCHEMA = {
@@ -1551,7 +1544,8 @@ _EVENT_SCHEMA = {
             "type": ["object", "null"],
             "description": "The lead it is about; null for `knowledge.changed`, "
             "`knowledge.synced`, `knowledge.draft_changed`, `knowledge.published`, "
-            "`setup.proposal_ready`, `template.status_changed` and `settings.changed`.",
+            "`setup.proposal_ready`, `template.status_changed`, `settings.changed` and "
+            "`workspace.budget_reached`.",
             "properties": {
                 "id": {"type": "integer", "description": "Wingman's lead id."},
                 "channel": {"type": "string", "examples": ["relay", "whatsapp_cloud"]},

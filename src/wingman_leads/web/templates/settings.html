@@ -11,6 +11,11 @@
   {% if fake_drafter %}
   <p class="notice small">This Wingman runs with <code>DRAFTER=fake</code>, so drafts don't call Claude and this choice isn't used until it is switched back to <code>claude</code>.</p>
   {% endif %}
+  {% if claude.key_refused_at %}
+  <p class="setup-banner banner-error" role="alert"><strong>Anthropic refused this workspace's own API key.</strong> Replies wait for you until it is replaced.</p>
+  {% elif claude.budget_reached %}
+  <p class="setup-banner setup-warn" role="status"><strong>Claude budget for this month reached.</strong> ${{ "%.2f" | format(claude.host_spend_usd) }} of ${{ "%.2f" | format(claude.monthly_cap_usd) }} is spent, so replies wait for you until next month or a higher <code>HOST_KEY_MONTHLY_CAP_USD</code>.</p>
+  {% endif %}
   <form method="post" action="/settings/drafting" class="stack">
     <label for="model">Claude model</label>
     <select id="model" name="model">

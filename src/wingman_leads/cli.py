@@ -19,14 +19,16 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from wingman_leads import __version__
+from wingman_leads.assistant.claude import BudgetReached, ClaudeClient
 from wingman_leads.channels.whatsapp_templates import MetaTemplates, TemplatesFetchError
 from wingman_leads.core import workspaces
+from wingman_leads.core.claude_accounts import WorkspaceAccount, own_key
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.integration import Integration
 from wingman_leads.core.secrets import SecretsKeyError
 from wingman_leads.core.settings_changes import Who
 from wingman_leads.core.workspace_settings import InvalidSettings, WorkspaceSettings
-from wingman_leads.db.base import make_engine, make_session_factory
+from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.copy import CopySkipped, copy_database
 from wingman_leads.db.migrate import upgrade_to_head
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
@@ -36,6 +38,7 @@ from wingman_leads.knowledge.loader import NOT_FETCHED, build_knowledge, read_fo
 from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.sent_offerings import SentOfferingsStore
 from wingman_leads.knowledge.templates_refresh import refresh_folder, refresh_holder
+from wingman_leads.notify.base import make_notifier
 from wingman_leads.settings import (
     KnowledgeSettings,
     ResolvedSettings,
@@ -281,7 +284,8 @@ def setup(
     no knowledge file is changed."""
     settings = _settings()
     upgrade_to_head(settings.database_url)
-    ours = _workspace_settings(settings).current()
+    workspace_settings = _workspace_settings(settings)
+    ours = workspace_settings.current()
     repo_owned = folder is None and ours.knowledge_repo is not None
     folder = folder if folder is not None else ours.knowledge_dir
     if not folder.is_dir():
@@ -309,8 +313,14 @@ def setup(
     session_factory = make_session_factory(make_engine(settings.database_url))
     with session_factory() as session:
         choice = current_choice(session, ours)
+        client = _paying_client(settings, workspace_settings)
+        try:
+            client.check()
+        except BudgetReached as exc:
+            typer.echo(f"{exc} (HOST_KEY_MONTHLY_CAP_USD), so Claude wasn't asked.")
+            raise typer.Exit(code=1) from None
         typer.echo(f"Asking {choice.model} ({choice.effort} effort); this takes a minute or two.")
-        run = run_setup(_claude_client(ours), choice, files, body)
+        run = run_setup(client, choice, files, body)
         row = save_run(session, run, now=datetime.now(UTC))
         for line in describe(row):
             typer.echo(line)
@@ -497,6 +507,29 @@ def _refresh_templates(ours: ResolvedSettings, graph_version: str, folder: Path)
 def _claude_client(ours: ResolvedSettings) -> anthropic.Anthropic:
     key = ours.anthropic_api_key
     return anthropic.Anthropic(api_key=key.get_secret_value()) if key else anthropic.Anthropic()
+
+
+def _paying_client(settings: Settings, workspace_settings: WorkspaceSettings) -> ClaudeClient:
+    """The default workspace's client with its cap and key status, as the running app's (BW-125)."""
+    ours = workspace_settings.current()
+    integration = Integration(workspace_settings)
+    # Its own sessions, with events on: reaching the cap is told about once, wherever it happens.
+    sessions = make_session_factory(
+        make_engine(settings.database_url), events=integration.events_enabled
+    )
+    integration.load(sessions)
+    with sessions() as session:
+        key, _ = own_key(workspace_settings, session, DEFAULT_WORKSPACE_ID)
+    account = WorkspaceAccount(
+        workspace_id=DEFAULT_WORKSPACE_ID,
+        sessions=sessions,
+        settings=workspace_settings,
+        notifier=lambda: make_notifier(settings.ntfy_url, ours.ntfy_topic, httpx.Client()),
+        clock=utcnow,
+        base_url=settings.public_base_url,
+        key=key,
+    )
+    return ClaudeClient(_claude_client(ours), "own" if key else "host", account)
 
 
 def _configure_logging() -> None:

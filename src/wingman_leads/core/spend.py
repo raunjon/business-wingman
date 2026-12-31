@@ -11,6 +11,9 @@ tokens and list-price cost, recorded against the API key that caused it.
 
 A call that used no tokens (the fake drafter, a request that failed before Claude answered) is
 not recorded: it cost nothing.
+
+Each call says who paid for it (BW-125): the workspace's own key or the host's (`paid_by` on what
+describes the call), which the host bills by and the monthly cap counts (`core/claude_accounts.py`).
 """
 
 from datetime import datetime
@@ -59,8 +62,8 @@ def record(
     ref_id: int | None = None,
     workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> ClaudeCall | None:
-    """Add the call `usage` describes (it has `model` and the four token counts); not
-    committed. None when it used no tokens."""
+    """Add the call `usage` describes (it has `model`, the four token counts, and
+    `paid_by` when it isn't the host); not committed. None when it used no tokens."""
     tokens = (
         usage.input_tokens,
         usage.output_tokens,
@@ -79,6 +82,7 @@ def record(
         output_tokens=tokens[1],
         cache_read_tokens=tokens[2],
         cache_write_tokens=tokens[3],
+        paid_by=getattr(usage, "paid_by", "host"),
         cost_usd=list_price(usage.model, *tokens),
         at=at,
         day=at.date(),
@@ -113,7 +117,9 @@ def record_run(
     """One row per Claude response the run got (`run.calls`: a setup run's tool turns, a
     draft's retries), so the call count is the real number of calls. A run that kept no
     per-response usage is recorded from its totals, as one call. Not committed."""
-    parts = [SimpleNamespace(**c) for c in getattr(run, "calls", None) or []] or [run]
+    paid_by = getattr(run, "paid_by", "host")
+    calls = getattr(run, "calls", None) or []
+    parts = [SimpleNamespace(paid_by=paid_by, **c) for c in calls] or [run]
     recorded = (
         record(
             session,

@@ -15,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
+from wingman_leads.assistant.claude import BudgetReached, ClaudeClient
 from wingman_leads.channels.whatsapp_templates import TemplatesFetchError
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.db.models import TemplateDraft
@@ -83,12 +84,11 @@ async def start(request: Request, purpose: Annotated[str, Form()]) -> Response:
 
 
 def _start(request: Request, purpose: str) -> Response:
-    deps = _claude_deps(request)
+    deps = request.app.state.deps
+    claude = claude_of(deps)
     with deps.session_factory() as session:
         files, body = files_of(deps.holder, deps.resolved)
-        run = draft_template(
-            deps.claude, current_choice(session, deps.resolved), files, purpose, body
-        )
+        run = draft_template(claude, current_choice(session, deps.resolved), files, purpose, body)
         row = draft_store.start(session, run, deps.clock())
         return RedirectResponse(f"/setup#draft-{row.id}", status_code=303)
 
@@ -137,7 +137,8 @@ async def regenerate(request: Request, did: int, note: Annotated[str, Form()] = 
 
 
 def _regenerate(request: Request, did: int, note: str) -> Response:
-    deps = _claude_deps(request)
+    deps = request.app.state.deps
+    claude = claude_of(deps)
     with deps.session_factory() as session:
         row = _row(session, did)
         if row.state == draft_store.DISCARDED:
@@ -145,7 +146,7 @@ def _regenerate(request: Request, did: int, note: str) -> Response:
         revision = row.revision
         files, body = files_of(deps.holder, deps.resolved)
         run = draft_template(
-            deps.claude,
+            claude,
             current_choice(session, deps.resolved),
             files,
             row.purpose,
@@ -228,11 +229,17 @@ def discard(request: Request, did: int) -> Response:
     return RedirectResponse("/setup", status_code=303)
 
 
-def _claude_deps(request: Request):
-    deps = request.app.state.deps
-    if deps.claude is None:
+def claude_of(deps) -> ClaudeClient:
+    """The default workspace's Claude client, or 409 when it has none or its month's budget is
+    spent."""
+    claude = deps.claude_for(DEFAULT_WORKSPACE_ID)
+    if claude is None:
         raise HTTPException(status_code=409, detail=NO_CLAUDE)
-    return deps
+    try:
+        claude.check()
+    except BudgetReached as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}.") from None
+    return claude
 
 
 def files_of(holder: KnowledgeHolder, ours: ResolvedSettings):

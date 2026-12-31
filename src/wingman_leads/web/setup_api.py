@@ -2,7 +2,8 @@
 Setup page does.
 
 Everything here is the calling key's workspace's (BW-124): its files, proposals, drafts and spend,
-with the host's Claude key until each workspace has its own (BW-125).
+on its own Claude key or the host's. Once its month's budget on the host's key is spent, a run
+and a template draft answer `409 budget_reached` (BW-125).
 
 Runs: `POST /api/setup/runs` starts the page's own job in the background (one run at a time in
 each workspace) and
@@ -27,6 +28,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from wingman_leads.assistant.claude import BudgetReached, ClaudeClient
 from wingman_leads.channels.whatsapp_templates import TemplatesFetchError
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.db.models import SetupProposal, TemplateDraft
@@ -42,6 +44,7 @@ from wingman_leads.web.api import (
     PREFIX,
     ApiError,
     ErrorBody,
+    budget_reached,
     holder_of,
     needs,
     resolved_of,
@@ -54,7 +57,11 @@ router = APIRouter(prefix=f"{PREFIX}/setup", dependencies=[needs("knowledge")])
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
 _NO_CLAUDE = {
-    409: {"model": ErrorBody, "description": "`no_claude`: Claude isn't set up on this server."}
+    409: {
+        "model": ErrorBody,
+        "description": "`no_claude`: Claude isn't set up on this server. "
+        "`budget_reached`: this month's budget on the host's Claude key is spent.",
+    }
 }
 Purpose = Literal[tuple(PURPOSES)]  # type: ignore[valid-type]
 
@@ -141,8 +148,8 @@ _DECIDE = {
         **_AUTH,
         409: {
             "model": ErrorBody,
-            "description": "`no_claude`; `already_running`: one run at a time in a "
-            "workspace (with `run_id` when it is known).",
+            "description": "`no_claude`; `budget_reached`; `already_running`: one run at a time in "
+            "a workspace (with `run_id` when it is known).",
         },
     },
     summary="Start a setup run",
@@ -152,8 +159,7 @@ _DECIDE = {
 )
 def start_run(request: Request) -> RunOut:
     deps = request.app.state.deps
-    if deps.claude is None:
-        raise ApiError(409, "no_claude", setup_page.NO_CLAUDE)
+    _claude(request)
     workspace_id = workspace_of(request)
     runner = request.app.state.setup_runners.of(workspace_id)
     run = setup_page.start(deps, runner, request.state.api_key.id, workspace_id)
@@ -434,11 +440,11 @@ def list_drafts(request: Request) -> DraftList:
     "counts against your key.",
 )
 def create_draft(request: Request, body: NewDraft) -> DraftOut:
-    deps = _claude(request)
+    deps, claude = request.app.state.deps, _claude(request)
     with deps.session_factory() as session:
         files, offerings = files_of(holder_of(request), resolved_of(request))
         run = draft_template(
-            deps.claude,
+            claude,
             current_choice(session, resolved_of(request), workspace_of(request)),
             files,
             body.purpose,
@@ -493,14 +499,14 @@ def edit_draft(request: Request, draft_id: _DID, body: EditBody) -> DraftOut:
     responses={
         **_AUTH,
         404: {"model": ErrorBody, "description": "`draft_not_found`."},
-        409: {**_STALE, "description": _STALE["description"] + " `no_claude`."},
+        409: {**_STALE, "description": _STALE["description"] + " `no_claude`; `budget_reached`."},
     },
     summary="Ask the agent for a new version",
     description="With a note on what to change. Its spend counts against your key, whether or "
     "not the new version can still be kept.",
 )
 def regenerate_draft(request: Request, draft_id: _DID, body: RegenerateBody) -> DraftOut:
-    deps = _claude(request)
+    deps, claude = request.app.state.deps, _claude(request)
     with deps.session_factory() as session:
         row = _draft_row(session, workspace_of(request), draft_id)
         if row.state == draft_store.DISCARDED:
@@ -509,7 +515,7 @@ def regenerate_draft(request: Request, draft_id: _DID, body: RegenerateBody) -> 
         files, offerings = files_of(holder_of(request), resolved_of(request))
         note = (body.note or "").strip()
         run = draft_template(
-            deps.claude,
+            claude,
             current_choice(session, resolved_of(request), workspace_of(request)),
             files,
             row.purpose,
@@ -645,11 +651,16 @@ def check_drafts(request: Request) -> CheckResult:
     )
 
 
-def _claude(request: Request):
-    deps = request.app.state.deps
-    if deps.claude is None:
+def _claude(request: Request) -> ClaudeClient:
+    """The workspace's Claude client; `ApiError` 409 when it has none or its budget is spent."""
+    claude = request.app.state.deps.claude_for(workspace_of(request))
+    if claude is None:
         raise ApiError(409, "no_claude", setup_page.NO_CLAUDE)
-    return deps
+    try:
+        claude.check()
+    except BudgetReached as exc:
+        raise budget_reached(exc) from None
+    return claude
 
 
 def _existing(request: Request) -> list[str]:

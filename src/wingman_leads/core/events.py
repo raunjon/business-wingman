@@ -34,9 +34,11 @@ What becomes an event:
   `template.status_changed`;
 - a change to a mode, the drafting choice or the reply wait (`core/settings_changes.py`), or to a
   workspace's own settings (`core/workspace_settings.py`, BW-120: secrets as hints only) →
-  `settings.changed`.
+  `settings.changed`;
+- a workspace reaching its monthly cap on the host's Claude key, once a month
+  (`core/claude_accounts.py`, BW-125) → `workspace.budget_reached`.
 
-The last seven are about no lead: `lead` is null.
+The last eight are about no lead: `lead` is null.
 
 An event belongs to the workspace of what changed, and is written only when that workspace has
 somewhere to send its own (BW-123): the session's `on` is asked about each workspace a commit

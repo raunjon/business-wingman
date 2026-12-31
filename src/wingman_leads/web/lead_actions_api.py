@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wingman_leads.assistant.claude import BudgetReached
 from wingman_leads.channels.base import UNKNOWN_OUTCOMES, ChannelError
 from wingman_leads.core import actions, lead_facts, lead_offerings, opening, template_sends
 from wingman_leads.core.messaging import WindowClosed
@@ -30,6 +31,7 @@ from wingman_leads.web.api import (
     PREFIX,
     ApiError,
     ErrorBody,
+    budget_reached,
     holder_of,
     needs,
     workspace_of,
@@ -158,9 +160,17 @@ def save_notes(
 
 @router.post(
     "/leads/{ref}/brief/opening",
-    dependencies=[needs("knowledge", "claude")],
+    dependencies=[needs("knowledge")],
     response_model=Brief,
-    responses={**_AUTH, **_LOOKUP},
+    responses={
+        **_AUTH,
+        **_LOOKUP,
+        409: {
+            "model": ErrorBody,
+            "description": "`budget_reached`: this month's budget on the host's Claude key is "
+            "spent, and there is no line for the conversation as it is.",
+        },
+    },
     summary="Ask for the suggested opening line",
     description="Claude writes it now, for the conversation as it is; a line already written "
     "for it is kept, and nothing is called. The call's Claude spend counts against your key.",
@@ -173,17 +183,20 @@ def suggest_opening(
     with deps.session_factory() as session:
         lead = _lookup(session, workspace_of(request), ref, by, channel)
         link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
-        opening.suggest(
-            session,
-            lead.id,
-            lead.display_name,
-            link.offering if link else None,
-            k,
-            deps.opener,
-            deps.clock(),
-            api_key_id=request.state.api_key.id,
-            workspace_id=lead.workspace_id,
-        )
+        try:
+            opening.suggest(
+                session,
+                lead.id,
+                lead.display_name,
+                link.offering if link else None,
+                k,
+                deps.opener_for(lead.workspace_id),
+                deps.clock(),
+                api_key_id=request.state.api_key.id,
+                workspace_id=lead.workspace_id,
+            )
+        except BudgetReached as exc:
+            raise budget_reached(exc) from None
         session.commit()
         return _brief(session, lead, k, deps.clock())
 

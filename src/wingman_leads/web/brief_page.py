@@ -16,6 +16,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wingman_leads.assistant.claude import BudgetReached
 from wingman_leads.core import lead_facts, lead_offerings, opening, outcomes, signals, stages
 from wingman_leads.db.models import Lead, LeadBrief, LeadOutcome, LeadSignal, Message
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
@@ -65,15 +66,18 @@ def suggest_opening(request: Request, lead_id: int) -> Response:
     with deps.session_factory() as session:
         lead = _lead(session, lead_id)
         link = lead_offerings.current(session, lead_id, k)
-        opening.suggest(
-            session,
-            lead_id,
-            lead.display_name,
-            link.offering if link else None,
-            k,
-            deps.opener,
-            deps.clock(),
-        )
+        try:
+            opening.suggest(
+                session,
+                lead_id,
+                lead.display_name,
+                link.offering if link else None,
+                k,
+                deps.opener_for(DEFAULT_WORKSPACE_ID),
+                deps.clock(),
+            )
+        except BudgetReached as exc:
+            raise HTTPException(409, f"{exc}.") from None
         session.commit()
     return RedirectResponse(f"/leads/{lead_id}/brief#opening", status_code=303)
 

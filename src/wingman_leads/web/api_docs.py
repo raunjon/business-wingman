@@ -60,8 +60,8 @@ AREAS: list[tuple[str, str, tuple[str, ...]]] = [
     ),
     (
         "Admin",
-        "For the host, with its admin key: make, change, suspend and resume workspaces, and "
-        "their keys.",
+        "For the host, with its admin key: make, change, suspend and resume workspaces, make "
+        "and revoke their keys, and see what each spent on Claude.",
         ("/api/admin",),
     ),
 ]

@@ -95,6 +95,9 @@ class WorkspaceSettings:
         before, self._current = self._current, _build({**self._env, **stored})
         self._stored_names = frozenset(stored)
         changed = {n for n in NAMES if getattr(before, n) != getattr(self._current, n)}
+        if "anthropic_api_key" in stored:
+            # Its own key from now on, even when it is the same as the host's.
+            changed.add("anthropic_api_key")
         if changed:
             self._tell(DEFAULT_WORKSPACE_ID, frozenset(changed))
         return self

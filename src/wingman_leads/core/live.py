@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.db.base import UTCDateTime
 from wingman_leads.db.models import (
+    ClaudeAccount,
     Draft,
     IntegrationSetting,
     KnowledgeDraft,
@@ -85,6 +86,9 @@ class Cursor:
     sent_offerings: int = 0
     # The newest change to the workspace's own settings (BW-120), set or cleared.
     workspace_settings: int = 0
+    # The Claude account's marks (BW-125): grows when its budget is reached, or its own key is
+    # refused or taken again, which the Settings page says.
+    claude_account: int = 0
     # Whose cursor it is (BW-124).
     workspace_id: int = DEFAULT_WORKSPACE_ID
 
@@ -184,6 +188,9 @@ def cursor(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> Cursor
             for_workspace(select(func.max(SettingsChange.id)), SettingsChange, workspace_id)
             .where(SettingsChange.setting == "workspace")
             .scalar_subquery(),
+            for_workspace(
+                select(func.max(ClaudeAccount.revision)), ClaudeAccount, workspace_id
+            ).scalar_subquery(),
         )
     ).one()
     (
@@ -203,6 +210,7 @@ def cursor(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> Cursor
         integration,
         sent_offerings,
         workspace_settings,
+        claude_account,
     ) = row
     return Cursor(
         *(int(n or 0) for n in numbers),
@@ -218,6 +226,7 @@ def cursor(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> Cursor
         _micros(integration),
         _micros(sent_offerings),
         int(workspace_settings or 0),
+        int(claude_account or 0),
         workspace_id,
     )
 

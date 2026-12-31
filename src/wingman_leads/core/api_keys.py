@@ -16,12 +16,13 @@ only thing that picks the workspace of an API call. The key "from .env" is the d
 
 import hashlib
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import Engine, case, delete, func, insert, or_, select, update
 from sqlalchemy.orm import Session
 
+from wingman_leads.core.claude_accounts import Paid
 from wingman_leads.db.models import ApiCall, ApiKey, ClaudeCall, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 
@@ -63,6 +64,9 @@ class UsageDay:
     unpriced: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    # The same Claude calls, by whose key paid (BW-125).
+    own: Paid = field(default_factory=Paid)
+    host: Paid = field(default_factory=Paid)
 
 
 # The name of spend no API key caused.
@@ -257,6 +261,7 @@ def usage(
             select(
                 ClaudeCall.day,
                 ClaudeCall.api_key_id,
+                ClaudeCall.paid_by,
                 func.count(),
                 func.sum(ClaudeCall.cost_usd),
                 unpriced,
@@ -267,7 +272,7 @@ def usage(
             workspace_id,
         )
         .where(ClaudeCall.day >= start, ClaudeCall.day <= end)
-        .group_by(ClaudeCall.day, ClaudeCall.api_key_id)
+        .group_by(ClaudeCall.day, ClaudeCall.api_key_id, ClaudeCall.paid_by)
     )
     if key_id is not None:
         api = api.where(ApiCall.api_key_id == key_id)
@@ -275,12 +280,18 @@ def usage(
     for day, kid, calls, errs in session.execute(api):
         item = row(day, kid)
         item.calls, item.errors = int(calls), int(errs or 0)
-    for day, kid, count, cost, missing, read, written in session.execute(claude):
+    for day, kid, paid_by, count, cost, missing, read, written in session.execute(claude):
         item = row(day, kid)
-        item.claude_calls = int(count)
-        item.cost_usd = float(cost or 0)
-        item.unpriced = int(missing or 0)
-        item.input_tokens, item.output_tokens = int(read or 0), int(written or 0)
+        paid = Paid(int(count), float(cost or 0), int(missing or 0))
+        if paid_by == "own":
+            item.own = paid
+        else:
+            item.host = paid
+        item.claude_calls += paid.claude_calls
+        item.cost_usd += paid.cost_usd
+        item.unpriced += paid.unpriced
+        item.input_tokens += int(read or 0)
+        item.output_tokens += int(written or 0)
     return sorted(
         days.values(),
         key=lambda u: (-u.day.toordinal(), u.key_id is None, u.key_id or 0),

@@ -1,5 +1,6 @@
 """The host's admin API (BW-121): make a workspace with its first key, set its settings, suspend and
-resume it, and make and revoke its keys. `wingman workspaces` does the same from the command line.
+resume it, and make and revoke its keys, as `wingman workspaces` does from the command line; and
+what each workspace spent on Claude in a month, to bill by (BW-125).
 
 Everything here is under `/api/admin/` and needs `Authorization: Bearer <WINGMAN_ADMIN_KEY>`, set in
 the host's environment. Without one set there is no admin API: every route answers 404. A
@@ -10,19 +11,20 @@ A key's secret is in the answer that made it and never again. A setting's secret
 returned as a hint. Error shape is the messaging API's (`web/api.py`).
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from wingman_leads.core import workspaces
+from wingman_leads.core import claude_accounts, workspaces
 from wingman_leads.core.api_keys import NAME_MAX as KEY_NAME_MAX
 from wingman_leads.core.settings_changes import Who
 from wingman_leads.core.workspace_settings import InvalidSettings
 from wingman_leads.db.models import ApiKey, Workspace
 from wingman_leads.web.api import ADMIN_PREFIX, ApiError, ErrorBody, admin_only
+from wingman_leads.web.usage_api import PaidOut
 from wingman_leads.web.webhooks import callback_url
 
 WHO = Who(by="admin")
@@ -35,6 +37,7 @@ async def _admin(request: Request) -> None:
 
 
 router = APIRouter(prefix=f"{ADMIN_PREFIX}/workspaces", dependencies=[Depends(_admin)])
+spend = APIRouter(prefix=ADMIN_PREFIX, dependencies=[Depends(_admin)])
 
 _AUTH: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorBody, "description": "Missing or wrong admin key."}
@@ -337,3 +340,64 @@ def _key(key: ApiKey) -> KeyOut:
 
 def _made(key: ApiKey, secret: str) -> KeyMade:
     return KeyMade(**_key(key).model_dump(), secret=secret)
+
+
+class WorkspaceSpend(BaseModel):
+    slug: str
+    name: str
+    status: Literal["active", "suspended"]
+    host: PaidOut = Field(description="Claude calls on the host's key: what the host paid.")
+    own: PaidOut = Field(description="Claude calls on the workspace's own key.")
+    monthly_cap_usd: float | None = Field(
+        description="Its `host_key_monthly_cap_usd` now; null: no cap."
+    )
+
+
+class MonthSpend(BaseModel):
+    month: str = Field(
+        description="The UTC month, YYYY-MM.", json_schema_extra=dict(example="2026-12")
+    )
+    workspaces: list[WorkspaceSpend] = Field(
+        description="Every workspace, those that spent nothing too; the default one first."
+    )
+
+
+@spend.get(
+    "/usage",
+    response_model=MonthSpend,
+    responses={
+        **_AUTH,
+        404: {"model": ErrorBody, "description": "`not_found`: no WINGMAN_ADMIN_KEY is set."},
+        422: {"model": ErrorBody, "description": "`invalid_request`: the month."},
+    },
+    summary="What every workspace spent on Claude in a month",
+    description="By whose key paid, at Claude's list prices: the host's key is what the host can "
+    "bill for. Calls on a model with no listed price are counted, not priced.",
+)
+def month_spend(
+    request: Request,
+    month: Annotated[
+        str | None,
+        Query(pattern=r"^20\d\d-(0[1-9]|1[0-2])$", description="YYYY-MM (UTC); default: this one."),
+    ] = None,
+) -> MonthSpend:
+    deps = request.app.state.deps
+    first = claude_accounts.month_of(
+        deps.clock() if month is None else date.fromisoformat(f"{month}-01")
+    )
+    found = []
+    with deps.session_factory() as session:
+        for workspace in workspaces.every(session):
+            spent = claude_accounts.month_spend(session, workspace.id, first)
+            ours = deps.workspace_settings.resolve(session, workspace.id)
+            found.append(
+                WorkspaceSpend(
+                    slug=workspace.slug,
+                    name=workspace.name,
+                    status=workspace.status,
+                    host=PaidOut.of(spent["host"]),
+                    own=PaidOut.of(spent["own"]),
+                    monthly_cap_usd=ours.host_key_monthly_cap_usd,
+                )
+            )
+    return MonthSpend(month=first.strftime("%Y-%m"), workspaces=found)
