@@ -22,9 +22,9 @@ from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.core.integration import Integration, Target
 from wingman_leads.settings import MIN_API_KEY_LENGTH, http_url, long_secret
-from wingman_leads.web.api import PREFIX, ErrorBody
+from wingman_leads.web.api import PREFIX, ErrorBody, needs
 
-router = APIRouter(prefix=f"{PREFIX}/integration")
+router = APIRouter(prefix=f"{PREFIX}/integration", dependencies=[needs("channels")])
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
 _SOURCE = (

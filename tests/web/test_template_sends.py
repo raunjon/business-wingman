@@ -620,7 +620,7 @@ def test_a_send_id_taken_meanwhile_sends_nothing(world, monkeypatch):
         )
         session.commit()
     # The other request hadn't committed when this one looked.
-    monkeypatch.setattr(api, "_stored_send", lambda session, external_id: None)
+    monkeypatch.setattr(api, "_stored_send", lambda session, workspace_id, external_id: None)
 
     r = api_send(world, lead_id=ravi, external_send_id="s1", template="event_welcome")
     assert r.status_code == 409 and r.json()["error"]["code"] == "send_id_conflict"

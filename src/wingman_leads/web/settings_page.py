@@ -138,7 +138,7 @@ def create_api_key(request: Request, name: Annotated[str, Form()] = "") -> Respo
     deps = request.app.state.deps
     with deps.session_factory() as session:
         try:
-            key, secret = api_keys.create(session, name, now=deps.clock())
+            key, secret = api_keys.create(session, DEFAULT_WORKSPACE_ID, name, now=deps.clock())
         except ValueError as exc:
             return _render(request, api_key_error=str(exc), status_code=400)
     return _render(request, new_key=(key.name, secret))
@@ -148,7 +148,7 @@ def create_api_key(request: Request, name: Annotated[str, Form()] = "") -> Respo
 def revoke_api_key(request: Request, key_id: int) -> Response:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        if api_keys.revoke(session, key_id, now=deps.clock()) is None:
+        if api_keys.revoke(session, DEFAULT_WORKSPACE_ID, key_id, now=deps.clock()) is None:
             return _render(request, api_key_error="There is no such key.", status_code=404)
     return RedirectResponse("/settings#api-keys", status_code=303)
 
@@ -273,8 +273,13 @@ def _render(
         integration = request.app.state.integration
         events = events_status(session, integration)
         today = deps.clock().date()
-        keys = api_keys.all_keys(session)
-        usage = api_keys.usage(session, today - timedelta(days=api_keys.USAGE_DAYS - 1), today)
+        keys = api_keys.all_keys(session, DEFAULT_WORKSPACE_ID)
+        usage = api_keys.usage(
+            session,
+            DEFAULT_WORKSPACE_ID,
+            today - timedelta(days=api_keys.USAGE_DAYS - 1),
+            today,
+        )
     return request.app.state.templates.TemplateResponse(
         request,
         "settings.html",

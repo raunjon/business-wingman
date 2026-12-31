@@ -27,9 +27,9 @@ from wingman_leads.checks.run import check_reply, mark_facts
 from wingman_leads.core import actions
 from wingman_leads.core.messaging import WindowClosed
 from wingman_leads.db.models import Draft, DraftStatus, Lead, Message
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
+from wingman_leads.db.scope import for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import Knowledge
-from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody, needs, workspace_of
 
 log = logging.getLogger(__name__)
 
@@ -240,7 +240,7 @@ def list_drafts(
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     cursor: Annotated[int | None, Query(description="`next_cursor` of the page before.")] = None,
 ) -> DraftList:
-    query = for_workspace(select(Draft, Lead), Draft, DEFAULT_WORKSPACE_ID).join(
+    query = for_workspace(select(Draft, Lead), Draft, workspace_of(request)).join(
         Lead, Lead.id == Draft.lead_id
     )
     if status != "all":
@@ -260,6 +260,7 @@ def list_drafts(
 
 @router.get(
     "/drafts/{draft_id}",
+    dependencies=[needs("knowledge")],
     response_model=DraftDetail,
     responses={401: _ACTION_ERRORS[401], **_NOT_FOUND},
     summary="One draft, with what a person needs to judge it",
@@ -267,11 +268,12 @@ def list_drafts(
 def get_draft(draft_id: int, request: Request) -> DraftDetail:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        return _detail(session, draft_id, deps.holder.current)
+        return _detail(session, workspace_of(request), draft_id, deps.holder.current)
 
 
 @router.post(
     "/drafts/{draft_id}/check",
+    dependencies=[needs("knowledge")],
     response_model=DraftCheck,
     responses={401: _ACTION_ERRORS[401], **_NOT_FOUND, 422: _ACTION_ERRORS[422]},
     summary="Fact-check an edited reply",
@@ -281,7 +283,7 @@ def get_draft(draft_id: int, request: Request) -> DraftDetail:
 def check_draft(draft_id: int, body: CheckBody, request: Request) -> DraftCheck:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        draft = get_in_workspace(session, Draft, draft_id, DEFAULT_WORKSPACE_ID)
+        draft = get_in_workspace(session, Draft, draft_id, workspace_of(request))
         if draft is None:
             raise ApiError(404, "unknown_draft", "There is no draft with this id.")
         marks, failures = _judged(draft, body.text, deps.holder.current)
@@ -293,6 +295,7 @@ def check_draft(draft_id: int, body: CheckBody, request: Request) -> DraftCheck:
 
 @router.post(
     "/drafts/{draft_id}/send",
+    dependencies=[needs("channels")],
     response_model=DraftSummary,
     responses={
         **_ACTION_ERRORS,
@@ -303,9 +306,10 @@ def check_draft(draft_id: int, body: CheckBody, request: Request) -> DraftCheck:
 def send(draft_id: int, body: SendBody, request: Request) -> DraftSummary:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        _lead_of(session, draft_id)
+        _lead_of(session, workspace_of(request), draft_id)
         _decide(
             session,
+            workspace_of(request),
             draft_id,
             lambda: actions.approve(
                 session,
@@ -317,11 +321,12 @@ def send(draft_id: int, body: SendBody, request: Request) -> DraftSummary:
                 without_buttons=body.without_buttons,
             ),
         )
-        return _after(session, draft_id, "send")
+        return _after(session, workspace_of(request), draft_id, "send")
 
 
 @router.post(
     "/drafts/{draft_id}/reply",
+    dependencies=[needs("channels")],
     response_model=DraftSummary,
     responses={
         **_ACTION_ERRORS,
@@ -333,9 +338,10 @@ def send(draft_id: int, body: SendBody, request: Request) -> DraftSummary:
 def reply(draft_id: int, body: ReplyBody, request: Request) -> DraftSummary:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead_id = _lead_of(session, draft_id)
+        lead_id = _lead_of(session, workspace_of(request), draft_id)
         _decide(
             session,
+            workspace_of(request),
             draft_id,
             lambda: actions.reply_myself(
                 session,
@@ -347,7 +353,7 @@ def reply(draft_id: int, body: ReplyBody, request: Request) -> DraftSummary:
                 draft_id=draft_id,
             ),
         )
-        return _after(session, draft_id, "reply")
+        return _after(session, workspace_of(request), draft_id, "reply")
 
 
 @router.post(
@@ -360,9 +366,10 @@ def reply(draft_id: int, body: ReplyBody, request: Request) -> DraftSummary:
 def handled_outside(draft_id: int, body: HandledBody, request: Request) -> DraftSummary:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        lead_id = _lead_of(session, draft_id)
+        lead_id = _lead_of(session, workspace_of(request), draft_id)
         _decide(
             session,
+            workspace_of(request),
             draft_id,
             lambda: actions.handled_outside(
                 session,
@@ -370,19 +377,18 @@ def handled_outside(draft_id: int, body: HandledBody, request: Request) -> Draft
                 now=deps.clock(),
                 decided_by=body.decided_by,
                 draft_id=draft_id,
+                workspace_id=workspace_of(request),
             ),
         )
-        return _after(session, draft_id, "handled-outside")
+        return _after(session, workspace_of(request), draft_id, "handled-outside")
 
 
-def _decide(session: Session, draft_id: int, act) -> None:
+def _decide(session: Session, workspace_id: int, draft_id: int, act) -> None:
     """Run an action, turning its refusals into API errors."""
     try:
         act()
     except actions.DraftNotPending:
-        draft = get_in_workspace(
-            session, Draft, draft_id, DEFAULT_WORKSPACE_ID, populate_existing=True
-        )
+        draft = get_in_workspace(session, Draft, draft_id, workspace_id, populate_existing=True)
         raise ApiError(
             409,
             "draft_not_pending",
@@ -411,31 +417,29 @@ def _decide(session: Session, draft_id: int, act) -> None:
         ) from None
 
 
-def _lead_of(session: Session, draft_id: int) -> int:
+def _lead_of(session: Session, workspace_id: int, draft_id: int) -> int:
     lead_id = session.scalar(
-        for_workspace(select(Draft.lead_id), Draft, DEFAULT_WORKSPACE_ID).where(
-            Draft.id == draft_id
-        )
+        for_workspace(select(Draft.lead_id), Draft, workspace_id).where(Draft.id == draft_id)
     )
     if lead_id is None:
         raise ApiError(404, "unknown_draft", "There is no draft with this id.")
     return lead_id
 
 
-def _after(session: Session, draft_id: int, action: str) -> DraftSummary:
-    draft = get_in_workspace(session, Draft, draft_id, DEFAULT_WORKSPACE_ID, populate_existing=True)
+def _after(session: Session, workspace_id: int, draft_id: int, action: str) -> DraftSummary:
+    draft = get_in_workspace(session, Draft, draft_id, workspace_id, populate_existing=True)
     log.info("API: draft %d %s → %s", draft_id, action, draft.status)
-    return _summary(draft, get_in_workspace(session, Lead, draft.lead_id, DEFAULT_WORKSPACE_ID))
+    return _summary(draft, get_in_workspace(session, Lead, draft.lead_id, workspace_id))
 
 
-def _detail(session: Session, draft_id: int, k: Knowledge) -> DraftDetail:
-    draft = get_in_workspace(session, Draft, draft_id, DEFAULT_WORKSPACE_ID)
+def _detail(session: Session, workspace_id: int, draft_id: int, k: Knowledge) -> DraftDetail:
+    draft = get_in_workspace(session, Draft, draft_id, workspace_id)
     if draft is None:
         raise ApiError(404, "unknown_draft", "There is no draft with this id.")
-    lead = get_in_workspace(session, Lead, draft.lead_id, DEFAULT_WORKSPACE_ID)
+    lead = get_in_workspace(session, Lead, draft.lead_id, workspace_id)
     recent = list(
         session.scalars(
-            for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Message), Message, workspace_id)
             .where(Message.lead_id == lead.id)
             .order_by(Message.id.desc())
             .limit(RECENT_MESSAGES)

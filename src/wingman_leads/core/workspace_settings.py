@@ -69,7 +69,8 @@ class WorkspaceSettings:
         self._current = _build(self._env)
         self._stored_names: frozenset[str] = frozenset()
         self._listeners: list[Listener] = []
-        self._lock = threading.Lock()
+        # Reentrant, for `changing`.
+        self._lock = threading.RLock()
 
     def load(self, factory: sessionmaker[Session]) -> "WorkspaceSettings":
         """Read the default workspace's stored settings, once the tables exist. Returns itself.
@@ -101,6 +102,19 @@ class WorkspaceSettings:
     def on_change(self, listener: Listener) -> None:
         """Call `listener(workspace_id, names)` after each change is committed."""
         self._listeners.append(listener)
+
+    def shown(self, session: Session, workspace_id: int) -> dict[str, str]:
+        """What `workspace_id` has stored, by name, as may be shown: a secret as its hint."""
+        return {
+            row.name: (row.hint or "set") if row.name in SECRETS else row.value
+            for row in sorted(_rows(session, workspace_id), key=lambda r: r.name)
+            if row.name in NAMES
+        }
+
+    def changing(self) -> threading.RLock:
+        """The lock `save` takes, for a caller that writes something else in the same commit
+        first: taken before that write, so it never waits here holding the database's."""
+        return self._lock
 
     def save(
         self,

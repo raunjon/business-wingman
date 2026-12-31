@@ -29,17 +29,26 @@ revoked key is refused at once. Every call made with a key is recorded against i
 pattern, the status and how long it took (`core/api_keys.py`); `GET /api/usage` sums them. A key
 never opens the dashboard, and a dashboard login never opens the API.
 
+A key belongs to one workspace, a business with its own leads, and opens only that: the key alone
+says which, and a row of another workspace is a 404 like an id that doesn't exist. A suspended
+workspace's keys get `403 workspace_suspended`. Only the default workspace has knowledge, channels
+and Claude so far: a route that needs one of them answers another workspace's key
+`409 not_ready`, with what is missing in `missing`. The host makes, changes and suspends workspaces
+under `/api/admin` (web/admin_api.py), with its own key (`WINGMAN_ADMIN_KEY`), which opens nothing
+else.
+
 Errors are JSON: `{"error": {"code": ..., "message": ...}}`, with `problems` for an invalid
 body. Nothing here logs message text, lead ids, the body or the key.
 """
 
 import json
 import logging
+import secrets
 import time
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exception_handlers import (
     http_exception_handler,
     request_validation_exception_handler,
@@ -81,6 +90,7 @@ from wingman_leads.knowledge.models import SYSTEM_EVENTS
 log = logging.getLogger(__name__)
 
 PREFIX = "/api"
+ADMIN_PREFIX = f"{PREFIX}/admin"
 CHANNEL = "relay"
 # WhatsApp's own limit for a text message.
 MAX_TEXT = 4096
@@ -118,10 +128,40 @@ class ErrorDetail(BaseModel):
         "`decided_at` now.",
     )
     reason: str | None = Field(None, description="For `send_failed`: why the channel refused.")
+    missing: list[str] | None = Field(
+        None,
+        description="For `not_ready`: what this workspace doesn't have yet (`knowledge`, "
+        "`channels`, `claude`).",
+    )
 
 
 class ErrorBody(BaseModel):
     error: ErrorDetail
+
+
+def workspace_of(request: Request) -> int:
+    """The workspace a call is about: its key's, and nothing else says it (BW-121)."""
+    return request.state.api_key.workspace_id
+
+
+def needs(*parts: Literal["knowledge", "channels", "claude"]) -> Any:
+    """For a route that uses the process's one knowledge, channels or Claude client: those are the
+    default workspace's until BW-122, BW-123 and BW-125 give each workspace its own, so another
+    workspace's key is answered `409 not_ready`, before anything is looked up. The functions of
+    `core` that only such routes call still work on the default workspace; whoever opens a route to
+    the others passes them `workspace_of(request)` too."""
+
+    async def ready(request: Request) -> None:
+        if workspace_of(request) != DEFAULT_WORKSPACE_ID:
+            raise ApiError(
+                409,
+                "not_ready",
+                f"This call needs {' and '.join(parts)}, which this workspace doesn't have yet.",
+                extra={"missing": list(parts)},
+            )
+
+    ready.needs = parts
+    return Depends(ready)
 
 
 class InboundMessage(BaseModel):
@@ -217,6 +257,7 @@ router = APIRouter(prefix=PREFIX)
 
 @router.post(
     "/messages/inbound",
+    dependencies=[needs("knowledge", "channels")],
     response_model=Stored,
     responses=_ERRORS,
     summary="Pass in a message a lead sent",
@@ -233,17 +274,23 @@ def inbound(message: InboundMessage, request: Request) -> Stored:
     with deps.session_factory() as session:
         result = _store(
             session,
+            caller.workspace_id,
             "in",
             message.external_lead_id,
             message.external_message_id,
-            lambda: _receive(deps, session, message, kind, body, caller.id),
+            lambda: _receive(deps, session, message, kind, body, caller),
         )
     log.info("API: inbound message for lead %d (duplicate: %s)", result.lead_id, result.duplicate)
     return Stored(**vars(result))
 
 
 def _receive(
-    deps, session: Session, message: InboundMessage, kind: str, body: str | None, key_id: int
+    deps,
+    session: Session,
+    message: InboundMessage,
+    kind: str,
+    body: str | None,
+    caller: api_keys.Caller,
 ):
     result = deps.core.receive_inbound(
         session,
@@ -258,8 +305,8 @@ def _receive(
     if not result.duplicate:
         # The draft answering it is spend of the key that passed it in (BW-85).
         get_in_workspace(
-            session, Message, result.message_id, DEFAULT_WORKSPACE_ID
-        ).api_key_id = key_id
+            session, Message, result.message_id, caller.workspace_id
+        ).api_key_id = caller.id
         lead_offerings.from_ad(
             session, result.lead_id, message.ad_id, deps.holder.current, deps.clock()
         )
@@ -268,6 +315,7 @@ def _receive(
 
 @router.post(
     "/messages/outbound",
+    dependencies=[needs("channels")],
     response_model=Stored,
     responses=_ERRORS,
     summary="Record a message your system sent itself",
@@ -280,6 +328,7 @@ def outbound(message: OutboundMessage, request: Request) -> Stored:
     with deps.session_factory() as session:
         result = _store(
             session,
+            workspace_of(request),
             "out",
             message.external_lead_id,
             message.external_message_id,
@@ -325,6 +374,7 @@ class StatusNow(BaseModel):
 
 @router.post(
     "/messages/{ref}/status",
+    dependencies=[needs("knowledge", "channels")],
     response_model=StatusNow,
     responses={
         **_ERRORS,
@@ -346,7 +396,7 @@ def report_status(
     with deps.session_factory() as session:
         if by == "wingman_id":
             message = session.scalar(
-                for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID).where(
+                for_workspace(select(Message), Message, workspace_of(request)).where(
                     Message.id == (int(ref) if ref.isdigit() else -1),
                     Message.channel == CHANNEL,
                     Message.direction == "out",
@@ -387,7 +437,7 @@ def report_status(
             ) from None
         current = session.execute(
             for_workspace(
-                select(Message.id, Message.delivery_status), Message, DEFAULT_WORKSPACE_ID
+                select(Message.id, Message.delivery_status), Message, workspace_of(request)
             ).where(
                 Message.channel == CHANNEL,
                 Message.external_id == external_id,
@@ -445,6 +495,7 @@ class EventStored(BaseModel):
 
 @router.post(
     "/leads/events",
+    dependencies=[needs("knowledge")],
     response_model=EventStored,
     responses={
         **_ERRORS,
@@ -478,7 +529,7 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
         )
     with deps.session_factory() as session:
         lead_id = session.scalar(
-            for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID).where(
+            for_workspace(select(Lead.id), Lead, workspace_of(request)).where(
                 Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
             )
         )
@@ -492,11 +543,11 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
                 "Wingman has no lead with this external_lead_id: it never had a message from "
                 "them. Safe to ignore.",
             )
-        stored = _stored_event(session, body.external_event_id)
+        stored = _stored_event(session, workspace_of(request), body.external_event_id)
         duplicate = stored is not None
         if stored is None:
             row = LeadEvent(
-                workspace_id=DEFAULT_WORKSPACE_ID,
+                workspace_id=lead.workspace_id,
                 lead_id=lead_id,
                 external_id=body.external_event_id,
                 event=body.event,
@@ -514,7 +565,7 @@ def lead_event(body: LeadEventIn, request: Request) -> EventStored:
             except IntegrityError:
                 # A concurrent request stored this id first.
                 session.rollback()
-                stored = _stored_event(session, body.external_event_id)
+                stored = _stored_event(session, workspace_of(request), body.external_event_id)
                 duplicate = True
                 if stored is None:
                     log.error("API: storing a lead event failed (IntegrityError)")
@@ -569,6 +620,7 @@ class OutcomeStored(BaseModel):
 
 @router.post(
     "/leads/outcomes",
+    dependencies=[needs("knowledge")],
     response_model=OutcomeStored,
     responses={
         **_ERRORS,
@@ -587,7 +639,7 @@ def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
     deps = request.app.state.deps
     with deps.session_factory() as session:
         lead = session.scalar(
-            for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Lead), Lead, workspace_of(request))
             .where(Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id)
             .with_for_update()
         )
@@ -598,7 +650,7 @@ def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
                 "Wingman has no lead with this external_lead_id: it never had a message from "
                 "them. Safe to ignore.",
             )
-        stored = _stored_outcome(session, body.external_outcome_id)
+        stored = _stored_outcome(session, workspace_of(request), body.external_outcome_id)
         duplicate = stored is not None
         if stored is None:
             try:
@@ -616,7 +668,7 @@ def lead_outcome(body: LeadOutcomeIn, request: Request) -> OutcomeStored:
             except IntegrityError:
                 # A concurrent request stored this id first.
                 session.rollback()
-                stored = _stored_outcome(session, body.external_outcome_id)
+                stored = _stored_outcome(session, workspace_of(request), body.external_outcome_id)
                 duplicate = True
                 if stored is None:
                     log.error("API: storing an outcome failed (IntegrityError)")
@@ -675,6 +727,7 @@ class TemplateSent(BaseModel):
 
 @router.post(
     "/leads/templates",
+    dependencies=[needs("knowledge", "channels")],
     response_model=TemplateSent,
     responses={
         **_ERRORS,
@@ -704,7 +757,7 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
         lead = template_sends.lock_lead(session, body.lead_id)
         if lead is None:
             raise ApiError(404, "lead_not_found", "Wingman has no lead with this lead_id.")
-        stored = _stored_send(session, body.external_send_id)
+        stored = _stored_send(session, workspace_of(request), body.external_send_id)
         if stored is not None:
             if stored.lead_id != lead.id or stored.template != body.template:
                 raise ApiError(
@@ -734,7 +787,7 @@ def send_template(body: TemplateSendIn, request: Request) -> TemplateSent:
         # The id is reserved before anything is sent: another request with it (for another
         # lead, whose lock doesn't stop this one) waits for it and sends nothing.
         row = TemplateSend(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=lead.workspace_id,
             lead_id=lead.id,
             template=template.name,
             language=template.language,
@@ -822,6 +875,7 @@ class ConversionStored(BaseModel):
 
 @router.post(
     "/leads/conversions",
+    dependencies=[needs("knowledge")],
     response_model=ConversionStored,
     responses={
         **_ERRORS,
@@ -841,7 +895,7 @@ def mark_converted(body: ConversionIn, request: Request) -> ConversionStored:
         lead_id = body.lead_id
         if lead_id is None:
             lead_id = session.scalar(
-                for_workspace(select(Lead.id), Lead, DEFAULT_WORKSPACE_ID).where(
+                for_workspace(select(Lead.id), Lead, workspace_of(request)).where(
                     Lead.channel == CHANNEL, Lead.external_id == body.external_lead_id
                 )
             )
@@ -860,25 +914,25 @@ def mark_converted(body: ConversionIn, request: Request) -> ConversionStored:
     return result
 
 
-def _stored_send(session: Session, external_id: str) -> TemplateSend | None:
+def _stored_send(session: Session, workspace_id: int, external_id: str) -> TemplateSend | None:
     return session.scalar(
-        for_workspace(select(TemplateSend), TemplateSend, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(TemplateSend), TemplateSend, workspace_id).where(
             TemplateSend.external_id == external_id
         )
     )
 
 
-def _stored_outcome(session: Session, external_id: str) -> LeadOutcome | None:
+def _stored_outcome(session: Session, workspace_id: int, external_id: str) -> LeadOutcome | None:
     return session.scalar(
-        for_workspace(select(LeadOutcome), LeadOutcome, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadOutcome), LeadOutcome, workspace_id).where(
             LeadOutcome.external_id == external_id
         )
     )
 
 
-def _stored_event(session: Session, external_id: str) -> LeadEvent | None:
+def _stored_event(session: Session, workspace_id: int, external_id: str) -> LeadEvent | None:
     return session.scalar(
-        for_workspace(select(LeadEvent), LeadEvent, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadEvent), LeadEvent, workspace_id).where(
             LeadEvent.external_id == external_id
         )
     )
@@ -886,9 +940,11 @@ def _stored_event(session: Session, external_id: str) -> LeadEvent | None:
 
 def install(app: FastAPI) -> None:
     """Mount the API on `app`. Calls need a live API key (`core/api_keys.py`); with none made
-    yet, every call answers 401."""
+    yet, every call answers 401. The admin API needs the host's key instead, and neither key
+    opens the other's routes."""
     deps = app.state.deps
     secret = deps.settings.wingman_api_key
+    admin_key = deps.settings.wingman_admin_key
     with deps.session_factory() as session:
         api_keys.sync_env_key(
             session, secret.get_secret_value() if secret is not None else None, deps.clock()
@@ -900,8 +956,19 @@ def install(app: FastAPI) -> None:
         if not _is_api(request):
             return await call_next(request)
         given = _bearer(request)
+        is_admin = admin_key is not None and secrets.compare_digest(
+            given.encode(), admin_key.get_secret_value().encode()
+        )
+        if _under(request, ADMIN_PREFIX):
+            if admin_key is None:
+                return _error(ApiError(404, "not_found", "There is no such API route."))
+            if not is_admin:
+                return _error(admin_only())
+            # What the admin routes check: no other way in sets it.
+            request.state.admin = True
+            return await call_next(request)
         caller = None
-        if given:
+        if given and not is_admin:
             # A database read: off the event loop.
             caller = await run_in_threadpool(_find_key, deps.session_factory, given)
         if caller is None:
@@ -914,7 +981,17 @@ def install(app: FastAPI) -> None:
                     headers={"WWW-Authenticate": "Bearer"},
                 )
             )
-        # For the routes: who is calling, to record what the call causes (spend, changes).
+        if caller.suspended:
+            return _error(
+                ApiError(
+                    403,
+                    "workspace_suspended",
+                    "This workspace is suspended, so its keys open nothing until it is resumed. "
+                    "Its data is kept.",
+                )
+            )
+        # For the routes: who is calling and in which workspace, and to record what the call
+        # causes (spend, changes).
         request.state.api_key = caller
         started = time.perf_counter()
         status = 500
@@ -956,21 +1033,24 @@ def _record(engine, caller: api_keys.Caller, **call) -> None:
     """Record the call; a failure to record is logged (its type only) and never changes the
     answer the caller gets."""
     try:
-        api_keys.record_call(engine, caller.id, **call)
+        api_keys.record_call(engine, caller.id, workspace_id=caller.workspace_id, **call)
     except Exception as error:
         log.error("API: recording a call failed (%s)", type(error).__name__)
 
 
 def _store(
-    session: Session, direction: str, external_lead_id: str, external_message_id: str, store
+    session: Session,
+    workspace_id: int,
+    direction: str,
+    external_lead_id: str,
+    external_message_id: str,
+    store,
 ) -> InboundResult:
     """Run `store` in one transaction. A message id already stored must be the same message
     (same lead, same direction), else 409 before anything is written."""
     try:
         stored = session.execute(
-            for_workspace(
-                select(Message.direction, Lead.external_id), Message, DEFAULT_WORKSPACE_ID
-            )
+            for_workspace(select(Message.direction, Lead.external_id), Message, workspace_id)
             .join(Lead, Lead.id == Message.lead_id)
             .where(Message.channel == CHANNEL, Message.external_id == external_message_id)
         ).first()
@@ -983,9 +1063,7 @@ def _store(
             # Again under the lead's lock: a concurrent request may have stored this id between
             # the check above and now (on Postgres both can pass it).
             stored = session.execute(
-                for_workspace(
-                    select(Message.direction, Lead.external_id), Message, DEFAULT_WORKSPACE_ID
-                )
+                for_workspace(select(Message.direction, Lead.external_id), Message, workspace_id)
                 .join(Lead, Lead.id == Message.lead_id)
                 .where(Message.id == result.message_id)
             ).one()
@@ -1001,9 +1079,7 @@ def _store(
         # A concurrent request for another lead stored this id first (each held its own lead's
         # lock, so both passed the checks): the unique (channel, external_id) refused this one.
         stored = session.execute(
-            for_workspace(
-                select(Message.direction, Lead.external_id), Message, DEFAULT_WORKSPACE_ID
-            )
+            for_workspace(select(Message.direction, Lead.external_id), Message, workspace_id)
             .join(Lead, Lead.id == Message.lead_id)
             .where(Message.channel == CHANNEL, Message.external_id == external_message_id)
         ).first()
@@ -1040,14 +1116,28 @@ def _at(sent_at: datetime | None, now: datetime) -> datetime:
     return min(sent_at.astimezone(UTC), now)
 
 
+def admin_only() -> ApiError:
+    return ApiError(
+        401,
+        "unauthorized",
+        "The admin API needs the host's admin key (WINGMAN_ADMIN_KEY), sent as "
+        "'Authorization: Bearer <key>'. A workspace's API key doesn't open it.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 def _is_api(request: Request) -> bool:
-    """Whether the request is for the API, judged on the path inside this app: mounted under a
-    prefix (`root_path`, e.g. /wingman), the full path starts with the prefix instead."""
+    return _under(request, PREFIX)
+
+
+def _under(request: Request, prefix: str) -> bool:
+    """Whether the request is for `prefix` or below, judged on the path inside this app: mounted
+    under a prefix of its own (`root_path`, e.g. /wingman), the full path starts with that."""
     path = request.scope.get("path", "")
     root = request.scope.get("root_path", "")
     if root and path.startswith(root):
         path = path[len(root) :]
-    return path == PREFIX or path.startswith(f"{PREFIX}/")
+    return path == prefix or path.startswith(f"{prefix}/")
 
 
 def _bearer(request: Request) -> str:
@@ -1115,6 +1205,7 @@ def _routers() -> list[APIRouter]:
         _settings(),
         _integration(),
         *_metrics(),
+        _admin(),
     ]
 
 
@@ -1188,6 +1279,13 @@ def _metrics() -> list[APIRouter]:
     return [metrics, deliveries]
 
 
+def _admin() -> APIRouter:
+    # Imported here for the same reason.
+    from wingman_leads.web.admin_api import router as admin
+
+    return admin
+
+
 def _openapi() -> dict:
     document = get_openapi(
         title="Wingman messaging API",
@@ -1200,14 +1298,56 @@ def _openapi() -> dict:
             "type": "http",
             "scheme": "bearer",
             "description": "An API key made on the Settings page (or WINGMAN_API_KEY).",
-        }
+        },
+        "adminKey": {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "The host's admin key (WINGMAN_ADMIN_KEY), for /api/admin only.",
+        },
     }
     document["security"] = [{"apiKey": []}]
+    _describe_workspaces(document)
     document["webhooks"] = _webhooks()
     # Imported here: api_docs is only needed to build the document.
     from wingman_leads.web import api_docs
 
     return api_docs.finish(document)
+
+
+def _describe_workspaces(document: dict) -> None:
+    """What every route answers because of workspaces, said once here: the admin routes' own key;
+    403 for a suspended workspace on the others, and 409 on those with `needs`."""
+
+    def add(responses: dict, status: str, description: str) -> None:
+        if status in responses:
+            responses[status]["description"] += f" {description}"
+            return
+        schema = {"$ref": "#/components/schemas/ErrorBody"}
+        responses[status] = {
+            "description": description,
+            "content": {"application/json": {"schema": schema}},
+        }
+
+    for part in _routers():
+        for route in part.routes:
+            for method in route.methods:
+                operation = document["paths"][route.path][method.lower()]
+                if route.path.startswith(ADMIN_PREFIX):
+                    operation["security"] = [{"adminKey": []}]
+                    continue
+                add(operation["responses"], "403", "`workspace_suspended`: the host suspended it.")
+                missing = [
+                    name
+                    for dependency in route.dependencies
+                    for name in getattr(dependency.dependency, "needs", ())
+                ]
+                if missing:
+                    add(
+                        operation["responses"],
+                        "409",
+                        "`not_ready` (with `missing`): the key's workspace has no "
+                        f"{' or '.join(missing)} yet.",
+                    )
 
 
 # The events Wingman posts to EVENTS_URL (see core/events.py), described for the receiver.

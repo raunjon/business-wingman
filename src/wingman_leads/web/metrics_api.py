@@ -21,12 +21,12 @@ from wingman_leads.core import conversions, event_sender, priority
 from wingman_leads.core.stats import PERIODS, overview_numbers
 from wingman_leads.core.views import count_chats
 from wingman_leads.db.models import Event
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
+from wingman_leads.db.scope import for_workspace, get_in_workspace
+from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, needs, workspace_of
 from wingman_leads.web.leads_page import start_of_day
 from wingman_leads.web.overview_page import tile_filters
 
-metrics = APIRouter(prefix=f"{PREFIX}/metrics")
+metrics = APIRouter(prefix=f"{PREFIX}/metrics", dependencies=[needs("knowledge")])
 deliveries = APIRouter(prefix=f"{PREFIX}/events")
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
@@ -183,7 +183,7 @@ def list_events(
             raise ApiError(422, "invalid_cursor", "Pass back the `next_cursor` you were given.")
         after = int(cursor)
     query = (
-        for_workspace(select(Event), Event, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Event), Event, workspace_of(request))
         .where(Event.status == status, Event.id > after)
         .order_by(Event.id)
         .limit(limit + 1)
@@ -212,7 +212,7 @@ def list_events(
 )
 def retry_event(request: Request, event_id: int) -> EventOut:
     with request.app.state.deps.session_factory() as session:
-        event = get_in_workspace(session, Event, event_id, DEFAULT_WORKSPACE_ID)
+        event = get_in_workspace(session, Event, event_id, workspace_of(request))
         if event is None:
             raise ApiError(404, "event_not_found", "No event with this id.")
         try:

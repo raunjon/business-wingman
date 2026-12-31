@@ -22,7 +22,7 @@ from wingman_leads.core import settings_changes
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
 from wingman_leads.web import webhooks
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, needs, workspace_of
 from wingman_leads.web.settings_page import (
     category_stats_for,
     stage_stats_for,
@@ -135,13 +135,24 @@ class ReplyWaitBody(BaseModel):
 class ChangeOut(BaseModel):
     id: int
     at: datetime
-    setting: Literal["category_mode", "stage_mode", "drafting", "reply_wait", "workspace"]
+    setting: Literal[
+        "category_mode",
+        "stage_mode",
+        "drafting",
+        "reply_wait",
+        "workspace",
+        "workspace_status",
+        "api_key",
+    ] = Field(
+        description="`workspace_status` and `api_key`: the host made, suspended or resumed the "
+        "workspace, or made or revoked a key of it (`target`, its name)."
+    )
     target: str | None
     before: dict[str, Any] = Field(
         description="For `workspace`, the settings that changed, by name; a secret as a hint."
     )
     after: dict[str, Any]
-    by: str = Field(description="The key's name, or `dashboard`.")
+    by: str = Field(description="The key's name, `dashboard`, or `admin` or `cli` (the host).")
     forced: bool
 
 
@@ -159,7 +170,13 @@ _NOT_READY = {
 }
 
 
-@router.get("", response_model=SettingsOut, responses=_AUTH, summary="How Wingman behaves")
+@router.get(
+    "",
+    dependencies=[needs("knowledge")],
+    response_model=SettingsOut,
+    responses=_AUTH,
+    summary="How Wingman behaves",
+)
 def get_settings(request: Request) -> SettingsOut:
     deps = request.app.state.deps
     k = deps.holder.current
@@ -225,6 +242,7 @@ def get_settings(request: Request) -> SettingsOut:
 
 @router.put(
     "/categories/{category_id}/mode",
+    dependencies=[needs("knowledge")],
     response_model=CategoryOut,
     responses={
         **_AUTH,
@@ -259,6 +277,7 @@ def set_category_mode(request: Request, category_id: str, body: ModeBody) -> Cat
 
 @router.put(
     "/stages/{stage_id}/mode",
+    dependencies=[needs("knowledge")],
     response_model=StageOut,
     responses={**_AUTH, **_NOT_FOUND, **_NOT_READY},
     summary="A stage template's mode",
@@ -288,6 +307,7 @@ def set_stage_mode(request: Request, stage_id: str, body: ModeBody) -> StageOut:
 
 @router.put(
     "/drafting",
+    dependencies=[needs("knowledge", "claude")],
     response_model=DraftingOut,
     responses={**_AUTH, 422: {"model": ErrorBody, "description": "`invalid_choice`."}},
     summary="The drafting model and effort",
@@ -306,6 +326,7 @@ def set_drafting(request: Request, body: DraftingBody) -> DraftingOut:
 
 @router.put(
     "/reply-wait",
+    dependencies=[needs("knowledge")],
     response_model=ReplyWaitOut,
     responses=_AUTH,
     summary="How long to wait for the lead to stop typing",
@@ -331,6 +352,7 @@ class NumberOut(BaseModel):
 
 @router.post(
     "/whatsapp/check",
+    dependencies=[needs("channels")],
     response_model=NumberOut,
     responses={
         **_AUTH,
@@ -377,7 +399,7 @@ def history(request: Request) -> History:
                     by=c.by,
                     forced=c.forced,
                 )
-                for c in settings_changes.history(session)
+                for c in settings_changes.history(session, workspace_of(request))
             ]
         )
 

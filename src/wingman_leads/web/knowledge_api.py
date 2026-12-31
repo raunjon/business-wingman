@@ -39,10 +39,10 @@ from wingman_leads.knowledge.holder import (
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE
 from wingman_leads.knowledge.templates_refresh import refresh_holder
 from wingman_leads.knowledge.versions import SavedVersion, VersionLog
-from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody, needs
 from wingman_leads.web.knowledge_page import NO_TEMPLATE_CREDENTIALS
 
-router = APIRouter(prefix=f"{PREFIX}/knowledge")
+router = APIRouter(prefix=f"{PREFIX}/knowledge", dependencies=[needs("knowledge")])
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
 _FILE = Annotated[str, Path(description=f"One of: {', '.join(FILES)}.")]

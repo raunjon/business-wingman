@@ -182,7 +182,7 @@ def test_an_env_key_the_owner_revoked_stays_revoked_after_a_restart(tmp_path):
     with factory() as session:
         api_keys.sync_env_key(session, ENV_KEY, START)
         key = session.scalars(select(ApiKey)).one()
-        api_keys.revoke(session, key.id, START)
+        api_keys.revoke(session, 1, key.id, START)
         api_keys.sync_env_key(session, ENV_KEY, START + timedelta(days=1))
         assert api_keys.find(session, ENV_KEY) is None
     engine.dispose()
@@ -192,12 +192,14 @@ def test_an_env_key_the_owner_revoked_stays_revoked_after_a_restart(tmp_path):
 
 
 def _routes() -> list[tuple[str, str]]:
-    """Every API route, as (method, pattern): the OpenAPI document's, and the document itself."""
-    from wingman_leads.web.api import PREFIX, _openapi
+    """Every API route a workspace's key opens, as (method, pattern): the OpenAPI document's, and
+    the document itself."""
+    from wingman_leads.web.api import ADMIN_PREFIX, PREFIX, _openapi
 
     found = [("GET", f"{PREFIX}/openapi.json")]
     for path, operations in _openapi()["paths"].items():
-        found.extend((method.upper(), path) for method in operations)
+        if not path.startswith(ADMIN_PREFIX):
+            found.extend((method.upper(), path) for method in operations)
     return found
 
 

@@ -38,6 +38,10 @@ What becomes an event:
 
 The last seven are about no lead: `lead` is null.
 
+Only the default workspace's leads make events yet: the address the session's `on` answers for is
+its own, so another workspace's changes write none (BW-123 gives each its own). A change to another
+workspace's own settings already goes by that workspace's settings (`emit_global`'s `on`).
+
 A draft written and discarded in the same transaction (the lead wrote again while it was being
 drafted) is no event: nobody was ever asked to approve it.
 
@@ -110,8 +114,8 @@ def enabled(session: Session) -> bool:
 
 def emit(session: Session, type: str, lead: Lead, data: dict[str, Any], at: datetime) -> None:
     """Add one event to the outbox now (for changes the ORM doesn't see). Does nothing when
-    events are off."""
-    if not enabled(session):
+    events are off, or for another workspace's lead (above)."""
+    if not enabled(session) or lead.workspace_id != DEFAULT_WORKSPACE_ID:
         return
     session.add(_event(type, lead, data, at))
 
@@ -203,7 +207,9 @@ def _before_commit(session: Session) -> None:
     session.flush()  # so what was changed since the last flush is seen too
     seen = session.info.pop(_SEEN, {})
     touched = [
-        (obj, before) for obj, before in seen.values() if inspect(obj).persistent
+        (obj, before)
+        for obj, before in seen.values()
+        if inspect(obj).persistent and obj.workspace_id == DEFAULT_WORKSPACE_ID
     ]  # a savepoint that rolled back took its objects with it
     touched.sort(key=lambda item: (_RANK[type(item[0])], item[0].id))
     for obj, before in touched:

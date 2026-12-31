@@ -57,14 +57,14 @@ def world(tmp_path):
     return w
 
 
-def add_other_workspace(world) -> dict[str, int]:
+def add_other_workspace(world, workspace_id: int = OTHER) -> dict[str, int]:
     """One of everything, in workspace 2, that would show if a query weren't scoped. The lead has
     the same number and message id as the default workspace's. Returns the ids to look up."""
     now = world.clock()
     early = now - timedelta(minutes=10)
 
     def add(session, model, /, **fields):
-        row = model(workspace_id=OTHER, **fields)
+        row = model(workspace_id=workspace_id, **fields)
         session.add(row)
         session.flush()
         return row
@@ -184,7 +184,7 @@ def add_other_workspace(world) -> dict[str, int]:
             problems=[],
         )
         template_draft = add(session, TemplateDraft, purpose="welcome", note=MARK, error=MARK)
-        add(
+        template_send = add(
             session,
             TemplateSend,
             lead_id=lead.id,
@@ -279,6 +279,7 @@ def add_other_workspace(world) -> dict[str, int]:
             "key": key.id,
             "proposal": proposal.id,
             "template_draft": template_draft.id,
+            "template_send": template_send.id,
         }
 
 
@@ -366,14 +367,13 @@ def test_the_same_number_is_still_the_default_workspaces_lead(world):
         assert (newest.workspace_id, newest.lead_id) == (1, lead_id)
 
 
-def test_another_workspaces_key_is_refused(world):
+def test_another_workspaces_key_is_not_the_default_ones_to_revoke(world):
     ids = add_other_workspace(world)
 
-    r = world.client.get("/api/leads", headers={"Authorization": f"Bearer {OTHER_KEY}"})
-
-    assert r.status_code == 401
+    assert world.client.post(f"/settings/api-keys/{ids['key']}/revoke").status_code == 404
     with world.factory() as session:
-        assert api_keys.revoke(session, ids["key"], world.clock()) is None
+        assert api_keys.revoke(session, 1, ids["key"], world.clock()) is None
+        assert api_keys.find(session, OTHER_KEY).workspace_id == OTHER
 
 
 def test_the_worker_leaves_another_workspaces_rows_alone(world):
