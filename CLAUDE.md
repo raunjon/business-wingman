@@ -58,7 +58,8 @@ new kind of bug.
     router and `workspace_field(request)` in every POST form (`tests/web/test_dashboard_workspaces.py`
     checks both the forms and the calls). The session is shared by every tab, so a request from a
     page of another workspace must be refused, not done in the chosen one. htmx leaves a 4xx out
-    of the page: a refused htmx action needs a way to be seen (`REFUSED`).
+    of the page: a refused htmx action needs a way to be seen (`REFUSED`). An answer to a poll
+    never sends `HX-Trigger: wingman:changed`: pollers ask on it, so it would loop.
   - **Secrets shown once:** besides `Cache-Control: no-store`, the page has `hx-history="false"`:
     htmx copies pages into localStorage on a boosted link.
   - **Whether events are on:** a workspace's events address is in its settings or set with
