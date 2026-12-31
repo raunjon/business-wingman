@@ -123,8 +123,11 @@ class AppDeps:
     # The default workspace's Claude client (BW-68); None when its drafting is faked.
     claude: Any = None
     # The client on the host's key (`.env`'s), for every workspace without a key of its own
-    # (BW-125). None with DRAFTER=fake there: then the default's is used, when it is on that key.
+    # (BW-125). None until one needs it: then `make_host_claude` makes it, so a host without
+    # working credentials stops nobody who has their own, or whose drafting is faked. With
+    # neither (DRAFTER=fake there), the default's is used, when it is on that key.
     host_claude: Any = None
+    make_host_claude: Callable[[], Any] | None = None
     # Writes the brief's suggested opening line (BW-80).
     opener: OpeningWriter = field(default_factory=FakeOpener)
     # Where relay replies and events go (BW-129), read by the relay channel, the event sender
@@ -238,6 +241,9 @@ class AppDeps:
         return ClaudeClient(host, "host", self.account_for(workspace_id))
 
     def _host_client(self) -> Any:
+        with self._clients_lock:
+            if self.host_claude is None and self.make_host_claude is not None:
+                self.host_claude = self.make_host_claude()
         if self.host_claude is not None:
             return self.host_claude
         if isinstance(self.claude, ClaudeClient):
@@ -312,7 +318,9 @@ def build_deps(
         drafter=FakeDrafter([]),
         notifier=_make_notifier(settings, ours.ntfy_topic),
         templates_source=make_templates_source(settings, ours),
-        host_claude=None if settings.drafter == "fake" else _make_host_claude(settings),
+        make_host_claude=None
+        if settings.drafter == "fake"
+        else lambda: _make_host_claude(settings),
         integration=integration,
         workspace_settings=workspace_settings,
     )
@@ -345,7 +353,7 @@ def _use_claude(deps: AppDeps) -> None:
         account = deps.account_for(DEFAULT_WORKSPACE_ID, key)
         client = ClaudeClient(make_claude(key), "own", account)
     else:
-        host = deps.host_claude or _make_host_claude(deps.settings)
+        host = deps._host_client() or _make_host_claude(deps.settings)
         client = ClaudeClient(host, "host", deps.account_for(DEFAULT_WORKSPACE_ID))
     choice = deps._choice(DEFAULT_WORKSPACE_ID)
     deps.claude = client
