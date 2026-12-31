@@ -272,7 +272,8 @@ def revoke_key(request: Request, slug: str, key_id: int) -> KeyOut:
     response_model=WorkspaceOut,
     responses=_FOUND,
     summary="Suspend it",
-    description="Its keys get `403 workspace_suspended` at once. All its data is kept.",
+    description="Its keys get `403 workspace_suspended` at once, its background work (drafts, "
+    "automatic sends, events) stops, and its events wait. All its data is kept.",
 )
 def suspend(request: Request, slug: str) -> WorkspaceOut:
     return _set_status(request, slug, "suspended")
@@ -283,7 +284,7 @@ def suspend(request: Request, slug: str) -> WorkspaceOut:
     response_model=WorkspaceOut,
     responses=_FOUND,
     summary="Resume it",
-    description="Its keys work again.",
+    description="Its keys work again, and what waited goes on.",
 )
 def resume(request: Request, slug: str) -> WorkspaceOut:
     return _set_status(request, slug, "active")

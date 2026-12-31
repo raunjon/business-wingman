@@ -48,7 +48,10 @@ new kind of bug.
     only its own workspace's leads. One workspace's slow endpoint must hold up no other's: no
     shared lock, thread or open transaction while posting (`core/event_sender.py`). Opening
     a route to every workspace also opens what it leaves for later (a buffered delivery report):
-    check that the background pass that finishes it covers every workspace.
+    check that the background pass that finishes it covers every workspace. A background pass
+    goes over `db.workspaces.active_ids` and asks `active` again under the lock just before it
+    acts (suspended meanwhile); a build, fetch or sync that can be slow runs on the workspace's
+    own thread, and what waits on somebody's server holds a `WorkspaceLocks` lock.
   - **Replaced objects:** a holder (or store) rebuilt when settings change can still be in the hands
     of a request that got it before. Every method of the old one that writes a row or calls
     GitHub checks, inside the lock, that it wasn't retired: the rows are the new one's now.

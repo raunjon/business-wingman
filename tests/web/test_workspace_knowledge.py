@@ -36,6 +36,7 @@ from wingman_leads.db.models import (
 from wingman_leads.knowledge.github import GitHubClient
 from wingman_leads.knowledge.loader import FILES
 from wingman_leads.knowledge.offerings_api import OfferingsApi
+from wingman_leads.knowledge.workspaces import EachWorkspace
 from wingman_leads.settings import Settings
 from wingman_leads.web import app as web_app
 from wingman_leads.web.app import build_deps, create_app
@@ -295,6 +296,12 @@ def test_an_offerings_url_that_fails_keeps_that_workspaces_last_copy(folders, mo
         assert offerings(folders, id) == [f"{slug}1"]
     assert asked == {(slug, f"Bearer token-of-{slug}") for slug in SLUGS.values()}
 
+    # Fetched again regularly (BW-124), each from its own address.
+    asked.clear()
+    for id in folders.deps.others():
+        folders.deps.holders.refresh(id)
+    assert {slug for slug, _ in asked} == set(SLUGS.values())
+
     up.discard("acme")
     copy = folders.root.parent / "data" / "offerings.zen.json"
     kept = copy.read_bytes()
@@ -406,6 +413,30 @@ def test_trying_a_draft_never_spends_the_default_workspaces_claude_key(repos):
     assert r.status_code == 409 and calls == []
     assert r.json()["error"]["code"] == "not_ready"
     assert r.json()["error"]["missing"] == ["claude"]
+
+
+def suspend(world, workspace_id):
+    with world.factory() as session:
+        session.get(Workspace, workspace_id).status = "suspended"
+        session.commit()
+
+
+def test_each_active_workspaces_repo_is_checked_with_no_webhook(repos):
+    """BW-124: every KNOWLEDGE_SYNC_SECONDS; a suspended one's isn't."""
+    for id in SLUGS:
+        assert live_commit(repos, id) == "a" * 40
+    suspend(repos, ZEN)
+    for id, slug in SLUGS.items():
+        repos.hubs[id].push("b" * 40, files_of(slug))
+    checks = EachWorkspace(
+        "test-sync", 0.02, repos.deps.others, lambda id: web_app.sync_repo(repos.deps, id)
+    )
+    checks.start()
+    try:
+        assert wait_for(lambda: live_commit(repos, ACME) == "b" * 40)
+    finally:
+        checks.stop()
+    assert live_commit(repos, ZEN) == "a" * 40
 
 
 def test_a_merged_pull_request_syncs_only_its_own_workspace(repos):

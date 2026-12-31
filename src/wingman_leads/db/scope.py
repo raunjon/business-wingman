@@ -3,7 +3,8 @@
 Every table that holds business data has a `workspace_id`. Every query on one goes through
 `for_workspace` (or `get_in_workspace` for a row by its key), and every insert sets
 `workspace_id`; `tests/db/test_scope.py` fails for one that doesn't. An API call's workspace is its
-key's (BW-121, `web.api.workspace_of`); every other call site still passes `DEFAULT_WORKSPACE_ID`.
+key's (BW-121, `web.api.workspace_of`), and a background pass goes over the active ones (BW-124,
+`db/workspaces.py`); the dashboard still passes `DEFAULT_WORKSPACE_ID`.
 """
 
 from typing import Any

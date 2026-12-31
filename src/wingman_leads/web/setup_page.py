@@ -33,6 +33,7 @@ from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
 from wingman_leads.knowledge.loader import build_knowledge, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.templates_refresh import refresh_holder
+from wingman_leads.knowledge.workspaces import KnowledgeNotReady
 from wingman_leads.setup_agent import review
 from wingman_leads.setup_agent.agent import run_setup
 from wingman_leads.setup_agent.drafts import COST_NOTE
@@ -65,7 +66,7 @@ class RunState:
 
 
 class SetupRunner:
-    """At most one setup run at a time, in a background thread."""
+    """A workspace's setup runs: at most one at a time, in a background thread."""
 
     KEEP = 20  # finished runs remembered
 
@@ -131,30 +132,55 @@ class SetupRunner:
             self._thread.join(timeout)
 
 
-def _run_job(deps, api_key_id: int | None = None) -> Callable[[RunState], int]:
+class SetupRunners:
+    """A `SetupRunner` for each workspace (BW-124): one run at a time in each, whatever the others
+    are doing, and a run is known only to its own workspace's."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._runners: dict[int, SetupRunner] = {}
+
+    def of(self, workspace_id: int) -> SetupRunner:
+        with self._lock:
+            return self._runners.setdefault(workspace_id, SetupRunner())
+
+
+def _run_job(deps, api_key_id: int | None, workspace_id: int) -> Callable[[RunState], int]:
     def job(state: RunState) -> int:
+        try:
+            holder = deps.holders.get(workspace_id)
+        except KnowledgeNotReady as exc:
+            raise KnowledgeError(exc.problems) from None
+        ours, source = deps.resolved_for(workspace_id), deps.templates_source_for(workspace_id)
         # In repo mode a refresh is a pull request of its own (BW-116): a run, which only
         # proposes, reads templates.yaml as it is rather than opening one each time.
-        if deps.templates_source is not None and deps.holder.repo is None:
-            outcome = refresh_holder(deps.holder, deps.templates_source)
+        if source is not None and holder.repo is None:
+            outcome = refresh_holder(holder, source)
             if not outcome.ok:
                 log.warning("setup: templates not refreshed: %s", "; ".join(outcome.errors))
-        files = read_folder(deps.holder.folder)
-        body, problems = fetch_offerings(files, deps.resolved)
+        files = read_folder(holder.folder)
+        body, problems = fetch_offerings(files, ours)
         try:
             build_knowledge(files, body)
         except KnowledgeError as exc:
             raise KnowledgeError(problems + exc.errors) from None
         with deps.session_factory() as session:
-            choice = current_choice(session, deps.resolved)
+            choice = current_choice(session, ours, workspace_id)
             run = run_setup(deps.claude, choice, files, body)
-            row = save_run(session, run, now=deps.clock(), api_key_id=api_key_id, run_id=state.id)
+            row = save_run(
+                session,
+                run,
+                now=deps.clock(),
+                api_key_id=api_key_id,
+                run_id=state.id,
+                workspace_id=workspace_id,
+            )
             return row.id
 
     return job
 
 
-def _failed(deps) -> Callable[[RunState], None]:
+def _failed(deps, workspace_id: int) -> Callable[[RunState], None]:
     """Sends `setup.proposal_ready` for a run that ended without a proposal."""
 
     def told(run: RunState) -> None:
@@ -164,16 +190,26 @@ def _failed(deps) -> Callable[[RunState], None]:
                 "setup.proposal_ready",
                 {"run_id": run.id, "proposal_id": None, "error": run.failure, "cost_usd": None},
                 deps.clock(),
+                workspace_id=workspace_id,
             )
             session.commit()
 
     return told
 
 
-def start(deps, api_key_id: int | None = None, runner: SetupRunner | None = None):
-    """Start a run from the page or the API: the same job, the same events."""
+def start(
+    deps,
+    runner: SetupRunner,
+    api_key_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> RunState | None:
+    """Start a run for the workspace, whose `runner` it is, from the page or the API: the same
+    job, the same events. None while its last one is still going."""
     return runner.start(
-        _run_job(deps, api_key_id), deps.clock(), api_key_id=api_key_id, failed=_failed(deps)
+        _run_job(deps, api_key_id, workspace_id),
+        deps.clock(),
+        api_key_id=api_key_id,
+        failed=_failed(deps, workspace_id),
     )
 
 
@@ -187,7 +223,7 @@ def start_run(request: Request) -> Response:
     deps = request.app.state.deps
     if deps.claude is None:
         raise HTTPException(status_code=409, detail=NO_CLAUDE)
-    start(deps, runner=request.app.state.setup_runner)
+    start(deps, request.app.state.setup_runner)
     return RedirectResponse("/setup", status_code=303)
 
 

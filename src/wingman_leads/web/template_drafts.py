@@ -19,8 +19,10 @@ from wingman_leads.channels.whatsapp_templates import TemplatesFetchError
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.db.models import TemplateDraft
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, get_in_workspace
+from wingman_leads.knowledge.holder import KnowledgeHolder
 from wingman_leads.knowledge.loader import read_folder
 from wingman_leads.knowledge.models import ValueSource
+from wingman_leads.settings import ResolvedSettings
 from wingman_leads.setup_agent import draft_store, submission
 from wingman_leads.setup_agent.drafter import PURPOSES, draft_template, existing_names
 from wingman_leads.setup_agent.drafts import (
@@ -83,7 +85,7 @@ async def start(request: Request, purpose: Annotated[str, Form()]) -> Response:
 def _start(request: Request, purpose: str) -> Response:
     deps = _claude_deps(request)
     with deps.session_factory() as session:
-        files, body = _files(deps)
+        files, body = files_of(deps.holder, deps.resolved)
         run = draft_template(
             deps.claude, current_choice(session, deps.resolved), files, purpose, body
         )
@@ -141,7 +143,7 @@ def _regenerate(request: Request, did: int, note: str) -> Response:
         if row.state == draft_store.DISCARDED:
             raise HTTPException(status_code=409, detail=draft_store.DISCARDED_ALREADY)
         revision = row.revision
-        files, body = _files(deps)
+        files, body = files_of(deps.holder, deps.resolved)
         run = draft_template(
             deps.claude,
             current_choice(session, deps.resolved),
@@ -233,9 +235,10 @@ def _claude_deps(request: Request):
     return deps
 
 
-def _files(deps):
-    files = read_folder(deps.holder.folder)
-    body, _problems = fetch_offerings(files, deps.resolved)
+def files_of(holder: KnowledgeHolder, ours: ResolvedSettings):
+    """A workspace's knowledge files as they are now, and its offerings from `offerings_url`."""
+    files = read_folder(holder.folder)
+    body, _problems = fetch_offerings(files, ours)
     return files, body
 
 

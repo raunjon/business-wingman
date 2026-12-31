@@ -8,7 +8,6 @@ are not changed again, except that an edit or regeneration of an approved one ma
 again.
 """
 
-import threading
 from datetime import datetime
 
 from sqlalchemy import select
@@ -17,6 +16,7 @@ from sqlalchemy.orm import Session
 from wingman_leads.core import spend
 from wingman_leads.db.models import TemplateDraft
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
+from wingman_leads.db.workspaces import WorkspaceLocks
 from wingman_leads.setup_agent.drafter import DraftRun
 from wingman_leads.setup_agent.drafts import Draft, check_draft
 
@@ -41,7 +41,8 @@ CHANGED = (
 )
 # Changes are made one at a time, each on a fresh copy of the row checked against the revision
 # the owner saw, so a slow regeneration or an old tab can't overwrite what happened meanwhile.
-_CHANGING = threading.Lock()
+# One lock a workspace: a submission holds it while Meta answers.
+CHANGING = WorkspaceLocks()
 
 
 class Stale(Exception):
@@ -61,11 +62,11 @@ def _editable(row: TemplateDraft) -> None:
         raise Stale(WITH_META.format(status=row.meta_status or "in review"))
 
 
-def current(session: Session) -> list[TemplateDraft]:
-    """The drafts still in play (not discarded), newest first."""
+def current(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> list[TemplateDraft]:
+    """The workspace's drafts still in play (not discarded), newest first."""
     return list(
         session.scalars(
-            for_workspace(select(TemplateDraft), TemplateDraft, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(TemplateDraft), TemplateDraft, workspace_id)
             .where(TemplateDraft.state != DISCARDED)
             .order_by(TemplateDraft.id.desc())
         )
@@ -73,10 +74,14 @@ def current(session: Session) -> list[TemplateDraft]:
 
 
 def start(
-    session: Session, run: DraftRun, now: datetime, api_key_id: int | None = None
+    session: Session,
+    run: DraftRun,
+    now: datetime,
+    api_key_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> TemplateDraft:
     row = TemplateDraft(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=workspace_id,
         created_at=now,
         updated_at=now,
         purpose=run.purpose,
@@ -90,7 +95,13 @@ def start(
     session.add(row)
     session.flush()
     spend.record_run(
-        session, run, kind="template_draft", at=now, api_key_id=api_key_id, ref_id=row.id
+        session,
+        run,
+        kind="template_draft",
+        at=now,
+        api_key_id=api_key_id,
+        ref_id=row.id,
+        workspace_id=row.workspace_id,
     )
     _agent_version(row, run, None, now)
     session.commit()
@@ -110,10 +121,16 @@ def regenerated(
     spend counts against `api_key_id` (None: Wingman itself)."""
     # The call is made and paid for whether or not its version can still be kept.
     spend.record_run(
-        session, run, kind="template_draft", at=now, api_key_id=api_key_id, ref_id=row.id
+        session,
+        run,
+        kind="template_draft",
+        at=now,
+        api_key_id=api_key_id,
+        ref_id=row.id,
+        workspace_id=row.workspace_id,
     )
     session.commit()
-    with _CHANGING:
+    with CHANGING(row.workspace_id):
         _check(session, row, revision)
         _editable(row)
         _regenerated(session, row, run, note, now)
@@ -138,7 +155,7 @@ def edited(
 ) -> list[str]:
     """Save the owner's version; its problems against Meta's rules (it is saved either way).
     Raises `Stale` if the draft changed since `revision`."""
-    with _CHANGING:
+    with CHANGING(row.workspace_id):
         _check(session, row, revision)
         _editable(row)
         return _edited(session, row, draft, existing, now)
@@ -171,7 +188,7 @@ def approve(
 ) -> list[str]:
     """Mark it ready to submit, if it is the version the owner saw and passes Meta's rules now;
     otherwise the reasons."""
-    with _CHANGING:
+    with CHANGING(row.workspace_id):
         try:
             _check(session, row, revision)
         except Stale as exc:
@@ -194,7 +211,7 @@ def _approve(session: Session, row: TemplateDraft, existing: list[str], now: dat
 
 
 def discard(session: Session, row: TemplateDraft, now: datetime) -> None:
-    with _CHANGING:
+    with CHANGING(row.workspace_id):
         session.refresh(row)
         row.state = DISCARDED
         _changed(row, now)
