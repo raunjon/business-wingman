@@ -98,7 +98,7 @@
     settings.yaml), so they are changed there, not here.
   </p>
   {% else %}
-  <form method="post" action="/knowledge/form?file={{ file }}" class="stack knowledge-form">
+  <form method="post" action="/knowledge/form?file={{ file }}" class="stack knowledge-form">{{ workspace_field(request) }}
     <input type="hidden" name="opened" value="{{ opened }}">
     {# Enter in a field saves, rather than pressing the first row's Up or Down. #}
     <button type="submit" name="action" value="save" class="visually-hidden" tabindex="-1" aria-hidden="true">Save</button>

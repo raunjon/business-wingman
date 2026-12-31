@@ -94,7 +94,7 @@
   <p class="muted" id="draft-pr-closed"><a href="{{ pull.url }}" rel="noopener noreferrer">PR #{{ pull.number }}</a> was closed without merging. The draft is kept: edit it, publish it again as a new pull request, or discard it.</p>
   {% endif %}
   {% if not draft.problems and not draft.conflicts %}
-  <form method="post" action="/knowledge/draft/publish" class="publish-form">
+  <form method="post" action="/knowledge/draft/publish" class="publish-form">{{ workspace_field(request) }}
     <label for="publish-title">Pull request title</label>
     <input id="publish-title" name="title" maxlength="200" value="{{ publish_title }}" placeholder="Knowledge: {{ draft.changed | join(', ') }}">
     <p class="muted small">Opens a pull request from <code>{{ draft.branch }}</code> into <code>{{ repo.branch }}</code>. It goes live when it's merged on GitHub; Wingman never merges it.</p>
@@ -105,7 +105,7 @@
   </div>
   <details class="draft-discard">
     <summary class="button button-quiet">Discard the draft</summary>
-    <form method="post" action="/knowledge/draft/discard">
+    <form method="post" action="/knowledge/draft/discard">{{ workspace_field(request) }}
       <p>Deletes the <code>{{ draft.branch }}</code> branch and every change in it. This can't be undone here.</p>
       <button type="submit" class="button">Discard every change</button>
     </form>

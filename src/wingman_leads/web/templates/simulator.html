@@ -54,7 +54,7 @@
   <div class="reply-area">
     <form method="post" action="/simulator/send" class="composer{% if not picked %} composer-new{% endif %}"
           {% if picked %}hx-post="/simulator/send" hx-target="#thread" hx-swap="innerHTML"
-          hx-on::after-request="if (event.detail.successful) { const t = this.querySelector('[name=text]'); t.value = ''; t.dispatchEvent(new Event('input')); }"{% endif %}>
+          hx-on::after-request="if (event.detail.successful) { const t = this.querySelector('[name=text]'); t.value = ''; t.dispatchEvent(new Event('input')); }"{% endif %}>{{ workspace_field(request) }}
       {% if picked %}
       <input type="hidden" name="lead" value="{{ picked.id }}">
       {% else %}
@@ -69,7 +69,7 @@
       <button type="submit" class="composer-attach" name="kind" value="other" formnovalidate
               aria-label="Send a photo" title="Send a photo"><span aria-hidden="true">📷</span></button>
     </form>
-    <form method="post" action="/simulator/run-due" class="sim-run" hx-post="/simulator/run-due" hx-swap="none">
+    <form method="post" action="/simulator/run-due" class="sim-run" hx-post="/simulator/run-due" hx-swap="none">{{ workspace_field(request) }}
       {% if picked %}<input type="hidden" name="lead" value="{{ picked.id }}">{% endif %}
       <button type="submit" class="button-link">Run due now (skip the wait)</button>
       <span class="muted">Wingman drafts a few seconds after the lead's last message; this drafts now.</span>

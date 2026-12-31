@@ -53,6 +53,11 @@ new kind of bug.
     goes over `db.workspaces.active_ids` and asks `active` again under the lock just before it
     acts (suspended meanwhile); a build, fetch or sync that can be slow runs on the workspace's
     own thread, and what waits on somebody's server holds a `WorkspaceLocks` lock.
+  - **Dashboard pages:** a page is about the workspace chosen in the header: take it from
+    `web/page_workspace.py` (`workspace_of`, `holder_of`, `resolved_of`), put `DASHBOARD` on its
+    router and `workspace_field(request)` in every POST form (`tests/web/test_dashboard_workspaces.py`
+    checks both the forms and the calls). The session is shared by every tab, so a request from a
+    page of another workspace must be refused, not done in the chosen one.
   - **Replaced objects:** a holder (or store) rebuilt when settings change can still be in the hands
     of a request that got it before. Every method of the old one that writes a row or calls
     GitHub checks, inside the lock, that it wasn't retired: the rows are the new one's now.

@@ -1,5 +1,5 @@
 {# What /live answers when something changed: a new poller, then each changed part by id. #}
-{% from "_thread.html" import thread_item, meta, delivery_error %}
+{% from "_thread.html" import thread_item, meta, delivery_error with context %}
 {% include "_live.html" %}
 {% set oob = true %}
 {% include "_nav_waiting.html" %}

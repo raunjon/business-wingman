@@ -12,7 +12,7 @@
 {% elif d.row.problems %}<div class="setup-banner setup-warn" role="status"><strong>Meta would refuse this as it is:</strong><ul>{% for p in d.row.problems %}<li>{{ p }}</li>{% endfor %}</ul></div>{% endif %}
 
 {% if t %}
-<form method="post" action="/setup/drafts/{{ d.row.id }}" class="card panel draft-form">
+<form method="post" action="/setup/drafts/{{ d.row.id }}" class="card panel draft-form">{{ workspace_field(request) }}
   <input type="hidden" name="revision" value="{{ d.row.revision }}">
   <div class="draft-grid">
     <label>Name <input name="name" value="{{ t.name }}"{% if d.row.meta_id %} readonly{% endif %} required pattern="[a-z0-9_]+" title="lowercase letters, numbers and underscores"></label>

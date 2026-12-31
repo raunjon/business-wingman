@@ -10,6 +10,10 @@ that went away. After `lifetime` it ends, and the browser reconnects `retry` ms 
 how long a stream can hold up a restart. Each stream opens with `changed`, sent once it has read
 the cursor it compares against, so the page's ask reads at least that cursor: nothing written
 while the stream was down, or before that read, goes unannounced.
+
+The stream is of the workspace the page shows (`ws`, BW-126): a change in another one
+wakes nothing in it. The dashboard may have been switched to another since; `/live`, which
+the page asks, tells it so.
 """
 
 from collections.abc import AsyncIterator
@@ -22,6 +26,7 @@ from fastapi.responses import StreamingResponse
 
 from wingman_leads.core.changes import ChangeFeed
 from wingman_leads.core.live import Cursor, cursor
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
 from wingman_leads.web.auth import require_login
 
 router = APIRouter(dependencies=[Depends(require_login)])
@@ -35,13 +40,13 @@ class StreamTiming:
 
 
 @router.get("/events")
-async def events(request: Request) -> StreamingResponse:
+async def events(request: Request, ws: int = DEFAULT_WORKSPACE_ID) -> StreamingResponse:
     deps = request.app.state.deps
     timing: StreamTiming = request.app.state.stream_timing
 
     def read_cursor() -> Cursor:
         with deps.session_factory() as session:
-            return cursor(session)
+            return cursor(session, ws)
 
     return StreamingResponse(
         stream(deps.changes, read_cursor, timing, request.is_disconnected),

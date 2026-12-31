@@ -1,18 +1,19 @@
 """The settings page: the drafting model, the WhatsApp connection, per-category stats and modes,
 live knowledge reload, and API keys with their usage (BW-84).
 
-Needs a logged-in session, like every dashboard page.
+All of it is the workspace's the dashboard shows (BW-126); what is stored for it (its number,
+secrets, knowledge source) is set on the Workspaces page. Needs a logged-in session, like every
+dashboard page.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
 from wingman_leads.channels.whatsapp_cloud import CheckError, NumberCheck
@@ -26,9 +27,26 @@ from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.knowledge.models import Knowledge
 from wingman_leads.web import webhooks
-from wingman_leads.web.auth import require_login
+from wingman_leads.web.page_workspace import (
+    DASHBOARD,
+    chosen,
+    holder_of,
+    resolved_of,
+    workspace_of,
+)
 
-router = APIRouter(dependencies=[Depends(require_login)])
+router = APIRouter(dependencies=DASHBOARD)
+
+
+def _whose(request: Request) -> dict[str, Any]:
+    """The workspace a change is made in, and whether its `settings.changed` has somewhere to go
+    (for the default the session says), as `settings_api` has it."""
+    workspace_id = workspace_of(request)
+    default = workspace_id == DEFAULT_WORKSPACE_ID
+    return {
+        "workspace_id": workspace_id,
+        "events_on": None if default else resolved_of(request).events_configured,
+    }
 
 
 @router.get("/settings")
@@ -39,16 +57,18 @@ def settings_page(request: Request) -> Response:
 @router.post("/settings/categories/{category_id}/mode")
 def change_mode(request: Request, category_id: str, mode: Annotated[str, Form()] = "") -> Response:
     deps = request.app.state.deps
+    k, whose = holder_of(request).current, _whose(request)
     with deps.session_factory() as session:
         try:
             settings_changes.category_mode(
                 session,
                 category_id,
                 mode,
-                k=deps.holder.current,
+                k=k,
                 now=deps.clock(),
                 who=settings_changes.Who(),
-                ready=category_ready(session, deps, category_id),
+                ready=category_ready(session, deps, category_id, workspace_of(request), k),
+                **whose,
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -61,16 +81,18 @@ def change_stage_mode(
 ) -> Response:
     """A stage's template: proposed for approval, or sent automatically (BW-81)."""
     deps = request.app.state.deps
+    k, whose = holder_of(request).current, _whose(request)
     with deps.session_factory() as session:
         try:
             settings_changes.stage_mode(
                 session,
                 stage_id,
                 mode,
-                k=deps.holder.current,
+                k=k,
                 now=deps.clock(),
                 who=settings_changes.Who(),
-                ready=stage_ready(session, deps, stage_id),
+                ready=stage_ready(session, deps, stage_id, workspace_of(request), k),
+                **whose,
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -84,10 +106,17 @@ def change_drafting(
     effort: Annotated[str, Form()] = "",
 ) -> Response:
     deps = request.app.state.deps
+    ours, whose = resolved_of(request), _whose(request)
     with deps.session_factory() as session:
         try:
             settings_changes.drafting(
-                session, deps.resolved, model, effort, now=deps.clock(), who=settings_changes.Who()
+                session,
+                ours,
+                model,
+                effort,
+                now=deps.clock(),
+                who=settings_changes.Who(),
+                **whose,
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -97,14 +126,16 @@ def change_drafting(
 @router.post("/settings/reply-wait")
 def change_reply_wait(request: Request, seconds: Annotated[str, Form()] = "") -> Response:
     deps = request.app.state.deps
+    k, whose = holder_of(request).current, _whose(request)
     with deps.session_factory() as session:
         try:
             settings_changes.reply_wait(
                 session,
                 seconds,
-                knowledge_seconds=deps.holder.current.settings.debounce_seconds,
+                knowledge_seconds=k.settings.debounce_seconds,
                 now=deps.clock(),
                 who=settings_changes.Who(),
+                **whose,
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -114,20 +145,23 @@ def change_reply_wait(request: Request, seconds: Annotated[str, Form()] = "") ->
 @router.post("/settings/reply-wait/clear")
 def clear_reply_wait(request: Request) -> Response:
     deps = request.app.state.deps
+    k, whose = holder_of(request).current, _whose(request)
     with deps.session_factory() as session:
         settings_changes.reply_wait(
             session,
             None,
-            knowledge_seconds=deps.holder.current.settings.debounce_seconds,
+            knowledge_seconds=k.settings.debounce_seconds,
             now=deps.clock(),
             who=settings_changes.Who(),
+            **whose,
         )
     return RedirectResponse("/settings", status_code=303)
 
 
 @router.post("/settings/reload")
 def reload_knowledge(request: Request) -> Response:
-    result = request.app.state.deps.holder.reload()
+    # Knowledge that wasn't ready is loaded again at once, without the usual wait between tries.
+    result = holder_of(request, retry=True).reload()
     # A failed reload is the owner's file needing a fix: 422 with the errors, old version live.
     return _render(request, reload=result, status_code=200 if result.ok else 422)
 
@@ -139,30 +173,33 @@ def create_api_key(request: Request, name: Annotated[str, Form()] = "") -> Respo
     deps = request.app.state.deps
     with deps.session_factory() as session:
         try:
-            key, secret = api_keys.create(session, DEFAULT_WORKSPACE_ID, name, now=deps.clock())
+            key, secret = api_keys.create(session, workspace_of(request), name, now=deps.clock())
         except ValueError as exc:
             return _render(request, api_key_error=str(exc), status_code=400)
-    return _render(request, new_key=(key.name, secret))
+    shown = _render(request, new_key=(key.name, secret))
+    shown.headers["Cache-Control"] = "no-store"
+    return shown
 
 
 @router.post("/settings/api-keys/{key_id}/revoke")
 def revoke_api_key(request: Request, key_id: int) -> Response:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        if api_keys.revoke(session, DEFAULT_WORKSPACE_ID, key_id, now=deps.clock()) is None:
+        if api_keys.revoke(session, workspace_of(request), key_id, now=deps.clock()) is None:
             return _render(request, api_key_error="There is no such key.", status_code=404)
     return RedirectResponse("/settings#api-keys", status_code=303)
 
 
 @router.post("/settings/whatsapp/check")
-async def check_whatsapp(request: Request) -> Response:
-    channel = request.app.state.deps.core.channels.get(webhooks.CHANNEL)
+def check_whatsapp(request: Request) -> Response:
+    core = request.app.state.deps.core_for(workspace_of(request))
+    channel = core.channels.get(webhooks.CHANNEL)
     if channel is None:
         error = "WhatsApp isn't connected, so there is nothing to check."
         return _render(request, error=error, status_code=400)
-    # A network call to Meta: off the event loop, like the webhook's work.
+    # A network call to Meta, so the route is a plain `def`: off the event loop.
     try:
-        number = await run_in_threadpool(channel.check_number)
+        number = channel.check_number()
     except CheckError as failed:
         return _render(request, whatsapp_check=str(failed), status_code=502)
     return _render(request, whatsapp_check=number)
@@ -197,14 +234,16 @@ def stage_stats_for(
     )
 
 
-def category_ready(session: Session, deps, category_id: str) -> bool:
-    return any(
-        c.ready_for_auto for c in category_stats_for(session, deps) if c.category_id == category_id
-    )
+def category_ready(
+    session: Session, deps, category_id: str, workspace_id: int, k: Knowledge
+) -> bool:
+    stats = category_stats_for(session, deps, workspace_id, k)
+    return any(c.ready_for_auto for c in stats if c.category_id == category_id)
 
 
-def stage_ready(session: Session, deps, stage_id: str) -> bool:
-    return any(s.ready_for_auto for s in stage_stats_for(session, deps) if s.stage_id == stage_id)
+def stage_ready(session: Session, deps, stage_id: str, workspace_id: int, k: Knowledge) -> bool:
+    stats = stage_stats_for(session, deps, workspace_id, k)
+    return any(s.ready_for_auto for s in stats if s.stage_id == stage_id)
 
 
 @dataclass(frozen=True)
@@ -278,23 +317,24 @@ def _render(
     status_code: int = 200,
 ) -> Response:
     deps = request.app.state.deps
-    knowledge = deps.holder.current
+    workspace_id, holder, ours = workspace_of(request), holder_of(request), resolved_of(request)
+    knowledge = holder.current
     with deps.session_factory() as session:
-        stats = category_stats_for(session, deps)
-        stage_actions = stage_stats_for(session, deps)
-        choice = current_choice(session, deps.resolved)
-        reply_wait = current_wait(session, knowledge.settings.debounce_seconds)
-        whatsapp = whatsapp_status(session, deps)
+        stats = category_stats_for(session, deps, workspace_id, knowledge)
+        stage_actions = stage_stats_for(session, deps, workspace_id, knowledge)
+        choice = current_choice(session, ours, workspace_id)
+        reply_wait = current_wait(session, knowledge.settings.debounce_seconds, workspace_id)
+        whatsapp = whatsapp_status(session, deps, workspace_id)
         integration = request.app.state.integration
-        events = events_status(session, integration)
+        events = events_status(session, integration, workspace_id)
         today = deps.clock().date()
-        keys = api_keys.all_keys(session, DEFAULT_WORKSPACE_ID)
+        keys = api_keys.all_keys(session, workspace_id)
         claude = claude_accounts.status(
-            session, deps.workspace_settings, DEFAULT_WORKSPACE_ID, deps.clock()
+            session, deps.workspace_settings, workspace_id, deps.clock()
         )
         usage = api_keys.usage(
             session,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
             today - timedelta(days=api_keys.USAGE_DAYS - 1),
             today,
         )
@@ -311,23 +351,23 @@ def _render(
             "models": SUPPORTED_MODELS,
             "efforts": EFFORTS,
             "choice": choice,
-            "fake_drafter": deps.resolved.drafter == "fake",
+            "fake_drafter": ours.drafter == "fake",
             "claude": claude,
             "drafting_saved": request.query_params.get("saved") == "drafting",
             "reply_wait": reply_wait,
             "knowledge_wait": knowledge.settings.debounce_seconds,
             "max_wait": MAX_SECONDS,
             "wait_saved": request.query_params.get("saved") == "wait",
-            "offerings": deps.holder.offerings_status,
+            "offerings": holder.offerings_status,
             # Offerings the business's own system sent (BW-130), replacing the folder's.
-            "sent_offerings": deps.holder.offerings_sent,
-            "sent_problems": deps.holder.sent_problems,
+            "sent_offerings": holder.offerings_sent,
+            "sent_problems": holder.sent_problems,
             "refresh_seconds": deps.settings.offerings_refresh_seconds,
             "whatsapp": whatsapp,
             "events": events,
             # Where replies to relay leads go (BW-129): a `Target` (never shown its secret), or
             # None.
-            "relay": integration.relay(),
+            "relay": integration.relay(workspace_id),
             # A `NumberCheck` when Meta answered, the sentence saying why when it didn't.
             "whatsapp_number": whatsapp_check if isinstance(whatsapp_check, NumberCheck) else None,
             "whatsapp_check_error": whatsapp_check if isinstance(whatsapp_check, str) else None,
@@ -336,6 +376,10 @@ def _render(
             "usage_days": api_keys.USAGE_DAYS,
             "new_key": new_key,
             "api_key_error": api_key_error,
+            # Where its stored settings are set, for a workspace that has nothing from .env.
+            "own_settings": None
+            if workspace_id == DEFAULT_WORKSPACE_ID
+            else f"/workspaces/{chosen(request).slug}#settings",
         },
         status_code=status_code,
     )
@@ -355,32 +399,34 @@ class EventsStatus:
     dead: list[Event]
 
 
-def events_status(session: Session, integration: Integration) -> EventsStatus | None:
-    """How events reach the business's system, or None with no events URL (set over the API
-    or in .env)."""
-    target = integration.events()
+def events_status(
+    session: Session, integration: Integration, workspace_id: int
+) -> EventsStatus | None:
+    """How events reach the business's system, or None with no events URL (set over the API, in
+    its settings or, for the default workspace, in .env)."""
+    target = integration.events(workspace_id)
     if target is None:
         return None
     return EventsStatus(
         url=target.url,
         source=target.source,
         last_delivered_at=session.scalar(
-            for_workspace(select(func.max(Event.delivered_at)), Event, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(func.max(Event.delivered_at)), Event, workspace_id)
         ),
         waiting=session.scalar(
-            for_workspace(select(func.count()), Event, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(func.count()), Event, workspace_id)
             .select_from(Event)
             .where(Event.status == "pending")
         ),
         last_error=session.scalar(
-            for_workspace(select(Event.last_error), Event, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(Event.last_error), Event, workspace_id)
             .where(Event.status == "pending", Event.last_error.is_not(None))
             .order_by(Event.last_attempt_at.desc())
             .limit(1)
         ),
         dead=list(
             session.scalars(
-                for_workspace(select(Event), Event, DEFAULT_WORKSPACE_ID)
+                for_workspace(select(Event), Event, workspace_id)
                 .where(Event.status == "dead")
                 .order_by(Event.id.desc())
                 .limit(20)

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
@@ -41,11 +41,11 @@ from wingman_leads.setup_agent.drafts import COST_NOTE
 from wingman_leads.setup_agent.service import fetch_offerings
 from wingman_leads.setup_agent.store import save_run
 from wingman_leads.web import template_drafts
-from wingman_leads.web.auth import require_login
+from wingman_leads.web.page_workspace import DASHBOARD, KNOWLEDGE, holder_of, workspace_of
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(dependencies=[Depends(require_login)])
+router = APIRouter(dependencies=[*DASHBOARD, KNOWLEDGE])
 
 OLDER = 10  # earlier proposals listed
 NO_CLAUDE = "Claude isn't set up on this server (DRAFTER is fake), so setup can't run here."
@@ -229,8 +229,9 @@ def setup_page(request: Request, proposal: int | None = None) -> Response:
 @router.post("/setup/run")
 def start_run(request: Request) -> Response:
     deps = request.app.state.deps
-    template_drafts.claude_of(deps)
-    start(deps, request.app.state.setup_runner)
+    workspace_id = workspace_of(request)
+    template_drafts.claude_of(deps, workspace_id)
+    start(deps, _runner(request), workspace_id=workspace_id)
     return RedirectResponse("/setup", status_code=303)
 
 
@@ -265,12 +266,13 @@ async def reject(
 
 def _decide(request: Request, pid: int, action, change: str | None, every: str | None):
     deps = request.app.state.deps
+    holder = holder_of(request)
     with deps.session_factory() as session:
-        row = get_in_workspace(session, SetupProposal, pid, DEFAULT_WORKSPACE_ID)
+        row = get_in_workspace(session, SetupProposal, pid, workspace_of(request))
         if row is None:
             raise HTTPException(status_code=404)
         ids = review.open_ids(row) if every else [change] if change else []
-        outcome = action(session, row, deps.holder, ids, deps.clock())
+        outcome = action(session, row, holder, ids, deps.clock())
     if outcome.ok:
         return RedirectResponse("/setup", status_code=303)
     if outcome.code == "github":
@@ -281,10 +283,14 @@ def _decide(request: Request, pid: int, action, change: str | None, every: str |
     return _render(request, pid, failed=outcome, status_code=status)
 
 
+def _runner(request: Request) -> SetupRunner:
+    return request.app.state.setup_runners.of(workspace_of(request))
+
+
 def _state(request: Request, session) -> str:
     """The latest proposal, whether a run is going, and how far the drafts have changed."""
-    running = request.app.state.setup_runner.running
-    now = cursor(session)
+    running = _runner(request).running
+    now = cursor(session, workspace_of(request))
     return f"{now.setup_id}.{int(running)}.{now.drafts}"
 
 
@@ -296,18 +302,14 @@ def _render(
     status_code: int = 200,
 ) -> Response:
     deps = request.app.state.deps
-    runner: SetupRunner = request.app.state.setup_runner
+    workspace_id, holder, runner = workspace_of(request), holder_of(request), _runner(request)
     with deps.session_factory() as session:
-        newest = review.latest(session)
-        row = (
-            newest
-            if pid is None
-            else get_in_workspace(session, SetupProposal, pid, DEFAULT_WORKSPACE_ID)
-        )
+        newest = review.latest(session, workspace_id)
+        row = newest if pid is None else get_in_workspace(session, SetupProposal, pid, workspace_id)
         if pid is not None and row is None:
             raise HTTPException(status_code=404)
         older = session.scalars(
-            for_workspace(select(SetupProposal), SetupProposal, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(SetupProposal), SetupProposal, workspace_id)
             .where(SetupProposal.id != (row.id if row else 0))
             .order_by(SetupProposal.id.desc())
             .limit(OLDER)
@@ -319,22 +321,22 @@ def _render(
             "is_latest": is_latest,
             "changes": changes,
             "open": [c for c in changes if c.state == review.OPEN],
-            "out_of_date": is_latest and bool(changes) and review.out_of_date(row, deps.holder),
+            "out_of_date": is_latest and bool(changes) and review.out_of_date(row, holder),
             "older": [(p, _tally(p)) for p in older],
             "running": runner.running,
             "failure": runner.failure,
-            "can_run": deps.claude_for(DEFAULT_WORKSPACE_ID) is not None,
+            "can_run": deps.claude_for(workspace_id) is not None,
             "state": _state(request, session),
             "failed": failed,
             "card_failed": failed.change if failed else None,
-            "drafts": (drafts := template_drafts.views(session, deps.holder)),
+            "drafts": (drafts := template_drafts.views(session, holder, workspace_id)),
             "drafted": {d.row.purpose: d.row.id for d in drafts},
             "cost_note": COST_NOTE,
-            "can_submit": template_drafts.can_submit(deps),
+            "can_submit": template_drafts.can_submit(deps, workspace_id),
             # In repo mode, the approvals' own pull requests (BW-116).
             "setup_pulls": [
                 p
-                for p in (deps.holder.drafts.changes() if deps.holder.drafts else [])
+                for p in (holder.drafts.changes() if holder.drafts else [])
                 if p.kind in (review.TEMPLATES_KIND, review.PATH_KIND)
                 and p.state in ("opening", "open")
             ],

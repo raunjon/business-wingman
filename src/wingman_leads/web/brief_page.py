@@ -11,7 +11,7 @@ import re
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,12 +19,12 @@ from sqlalchemy.orm import Session
 from wingman_leads.assistant.claude import BudgetReached
 from wingman_leads.core import lead_facts, lead_offerings, opening, outcomes, signals, stages
 from wingman_leads.db.models import Lead, LeadBrief, LeadOutcome, LeadSignal, Message
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
+from wingman_leads.db.scope import for_workspace, get_in_workspace
 from wingman_leads.knowledge.models import BUILTIN_SIGNALS, Knowledge
-from wingman_leads.web.auth import require_login
 from wingman_leads.web.leads_page import INTEREST
+from wingman_leads.web.page_workspace import DASHBOARD, holder_of, workspace_of
 
-router = APIRouter(dependencies=[Depends(require_login)])
+router = APIRouter(dependencies=DASHBOARD)
 
 # The lead's own messages the brief quotes, newest last.
 THEIR_MESSAGES = 30
@@ -37,10 +37,10 @@ _PHONE = re.compile(r"^\+?[0-9]{8,15}$")
 @router.get("/leads/{lead_id}/brief")
 def brief(request: Request, lead_id: int, saved: str | None = None) -> Response:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     now = deps.clock()
     with deps.session_factory() as session:
-        lead = _lead(session, lead_id)
+        lead = _lead(session, lead_id, workspace_of(request))
         context = _context(session, lead, k, now)
     context["saved"] = saved
     return request.app.state.templates.TemplateResponse(request, "brief.html", context)
@@ -50,8 +50,8 @@ def brief(request: Request, lead_id: int, saved: str | None = None) -> Response:
 def save_notes(request: Request, lead_id: int, notes: Annotated[str, Form()] = "") -> Response:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        _lead(session, lead_id)
-        row = opening.brief_row(session, lead_id)
+        _lead(session, lead_id, workspace_of(request))
+        row = opening.brief_row(session, lead_id, workspace_of(request))
         row.notes = notes.strip()[:MAX_NOTES]
         row.notes_updated_at = deps.clock()
         session.commit()
@@ -62,10 +62,10 @@ def save_notes(request: Request, lead_id: int, notes: Annotated[str, Form()] = "
 def suggest_opening(request: Request, lead_id: int) -> Response:
     """Write the opening line, or keep the one written for the conversation as it is."""
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     with deps.session_factory() as session:
-        lead = _lead(session, lead_id)
-        link = lead_offerings.current(session, lead_id, k)
+        lead = _lead(session, lead_id, workspace_of(request))
+        link = lead_offerings.current(session, lead_id, k, lead.workspace_id)
         try:
             opening.suggest(
                 session,
@@ -73,8 +73,9 @@ def suggest_opening(request: Request, lead_id: int) -> Response:
                 lead.display_name,
                 link.offering if link else None,
                 k,
-                deps.opener_for(DEFAULT_WORKSPACE_ID),
+                deps.opener_for(lead.workspace_id),
                 deps.clock(),
+                workspace_id=lead.workspace_id,
             )
         except BudgetReached as exc:
             raise HTTPException(409, f"{exc}.") from None
@@ -92,17 +93,18 @@ def record_outcome(
     if outcome not in outcomes.LABELS:
         raise HTTPException(422, "Choose how it went")
     deps = request.app.state.deps
+    k = holder_of(request).current
     with deps.session_factory() as session:
-        lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID, with_for_update=True)
+        lead = get_in_workspace(session, Lead, lead_id, workspace_of(request), with_for_update=True)
         if lead is None:
             raise HTTPException(404, "No such lead")
-        outcomes.record(session, lead, outcome, reason, "desk", deps.holder.current, deps.clock())
+        outcomes.record(session, lead, outcome, reason, "desk", k, deps.clock())
         session.commit()
     return RedirectResponse(f"/leads/{lead_id}/brief?saved=outcome#outcome", status_code=303)
 
 
-def _lead(session: Session, lead_id: int) -> Lead:
-    lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID)
+def _lead(session: Session, lead_id: int, workspace_id: int) -> Lead:
+    lead = get_in_workspace(session, Lead, lead_id, workspace_id)
     if lead is None:
         raise HTTPException(404, "No such lead")
     return lead

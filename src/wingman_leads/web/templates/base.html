@@ -19,7 +19,7 @@
   <a href="{{ href }}" class="nav-link"{% if current %} aria-current="page"{% endif %}>{{ label }}{{ caller() if caller }}</a>
   {%- endmacro %}
   <header class="topbar">
-    <a class="brand" href="/">Wingman</a>
+    <a class="brand" href="/">Wingman</a>{% include "_workspace_switch.html" %}
     <nav class="nav" aria-label="Main" hx-boost="true">
       {% call link("/", "Chats", path == "/" or path.startswith("/leads/")) %}{% include "_nav_waiting.html" %}{% endcall %}
       {{ link("/overview", "Overview", path == "/overview") }}
@@ -33,7 +33,7 @@
     </nav>
   </header>
   {% endif %}
-  <main class="{% block main_class %}page{% endblock %}">
+  <main class="{% block main_class %}page{% endblock %}"{{ workspace_headers(request) }}>
     {% block content %}{% endblock %}
   </main>
   {% if logged_in %}
