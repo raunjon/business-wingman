@@ -12,7 +12,7 @@ Needs a logged-in session: the dashboard's login is the host's.
 
 from dataclasses import dataclass, field
 from typing import Annotated, Any, get_args
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -219,6 +219,12 @@ def _save_settings(request: Request, slug: str, form) -> Response:
                 status_code=422,
             )
     return RedirectResponse(f"/workspaces/{slug}?saved=settings#settings", status_code=303)
+
+
+@router.get("/{slug}/keys")
+def keys_again(slug: str) -> Response:
+    """Back to the page that showed a new key: it isn't kept anywhere, so just its page."""
+    return RedirectResponse(f"/workspaces/{quote(slug)}#keys", status_code=303)
 
 
 @router.post("/{slug}/keys")

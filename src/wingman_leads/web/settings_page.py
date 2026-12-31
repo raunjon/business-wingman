@@ -8,7 +8,7 @@ dashboard page.
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse, Response
@@ -38,17 +38,6 @@ from wingman_leads.web.page_workspace import (
 router = APIRouter(dependencies=DASHBOARD)
 
 
-def _whose(request: Request) -> dict[str, Any]:
-    """The workspace a change is made in, and whether its `settings.changed` has somewhere to go
-    (for the default the session says), as `settings_api` has it."""
-    workspace_id = workspace_of(request)
-    default = workspace_id == DEFAULT_WORKSPACE_ID
-    return {
-        "workspace_id": workspace_id,
-        "events_on": None if default else resolved_of(request).events_configured,
-    }
-
-
 @router.get("/settings")
 def settings_page(request: Request) -> Response:
     return _render(request)
@@ -57,7 +46,7 @@ def settings_page(request: Request) -> Response:
 @router.post("/settings/categories/{category_id}/mode")
 def change_mode(request: Request, category_id: str, mode: Annotated[str, Form()] = "") -> Response:
     deps = request.app.state.deps
-    k, whose = holder_of(request).current, _whose(request)
+    k = holder_of(request).current
     with deps.session_factory() as session:
         try:
             settings_changes.category_mode(
@@ -68,7 +57,7 @@ def change_mode(request: Request, category_id: str, mode: Annotated[str, Form()]
                 now=deps.clock(),
                 who=settings_changes.Who(),
                 ready=category_ready(session, deps, category_id, workspace_of(request), k),
-                **whose,
+                workspace_id=workspace_of(request),
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -81,7 +70,7 @@ def change_stage_mode(
 ) -> Response:
     """A stage's template: proposed for approval, or sent automatically (BW-81)."""
     deps = request.app.state.deps
-    k, whose = holder_of(request).current, _whose(request)
+    k = holder_of(request).current
     with deps.session_factory() as session:
         try:
             settings_changes.stage_mode(
@@ -92,7 +81,7 @@ def change_stage_mode(
                 now=deps.clock(),
                 who=settings_changes.Who(),
                 ready=stage_ready(session, deps, stage_id, workspace_of(request), k),
-                **whose,
+                workspace_id=workspace_of(request),
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -106,7 +95,7 @@ def change_drafting(
     effort: Annotated[str, Form()] = "",
 ) -> Response:
     deps = request.app.state.deps
-    ours, whose = resolved_of(request), _whose(request)
+    ours = resolved_of(request)
     with deps.session_factory() as session:
         try:
             settings_changes.drafting(
@@ -116,7 +105,7 @@ def change_drafting(
                 effort,
                 now=deps.clock(),
                 who=settings_changes.Who(),
-                **whose,
+                workspace_id=workspace_of(request),
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -126,7 +115,7 @@ def change_drafting(
 @router.post("/settings/reply-wait")
 def change_reply_wait(request: Request, seconds: Annotated[str, Form()] = "") -> Response:
     deps = request.app.state.deps
-    k, whose = holder_of(request).current, _whose(request)
+    k = holder_of(request).current
     with deps.session_factory() as session:
         try:
             settings_changes.reply_wait(
@@ -135,7 +124,7 @@ def change_reply_wait(request: Request, seconds: Annotated[str, Form()] = "") ->
                 knowledge_seconds=k.settings.debounce_seconds,
                 now=deps.clock(),
                 who=settings_changes.Who(),
-                **whose,
+                workspace_id=workspace_of(request),
             )
         except ValueError as exc:
             return _render(request, error=str(exc), status_code=400)
@@ -145,7 +134,7 @@ def change_reply_wait(request: Request, seconds: Annotated[str, Form()] = "") ->
 @router.post("/settings/reply-wait/clear")
 def clear_reply_wait(request: Request) -> Response:
     deps = request.app.state.deps
-    k, whose = holder_of(request).current, _whose(request)
+    k = holder_of(request).current
     with deps.session_factory() as session:
         settings_changes.reply_wait(
             session,
@@ -153,7 +142,7 @@ def clear_reply_wait(request: Request) -> Response:
             knowledge_seconds=k.settings.debounce_seconds,
             now=deps.clock(),
             who=settings_changes.Who(),
-            **whose,
+            workspace_id=workspace_of(request),
         )
     return RedirectResponse("/settings", status_code=303)
 
@@ -164,6 +153,12 @@ def reload_knowledge(request: Request) -> Response:
     result = holder_of(request, retry=True).reload()
     # A failed reload is the owner's file needing a fix: 422 with the errors, old version live.
     return _render(request, reload=result, status_code=200 if result.ok else 422)
+
+
+@router.get("/settings/api-keys")
+def api_keys_again() -> Response:
+    """Back to the page that showed a new key: it isn't kept anywhere, so just Settings."""
+    return RedirectResponse("/settings#api-keys", status_code=303)
 
 
 @router.post("/settings/api-keys")

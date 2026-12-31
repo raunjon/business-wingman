@@ -145,7 +145,8 @@
   </p>
   {% if api_key_error %}<p class="error" role="alert">{{ api_key_error }}</p>{% endif %}
   {% if new_key %}
-  <div class="success" role="status" id="new-api-key">
+  {# hx-history: htmx keeps no copy of this page in the browser's storage for Back. #}
+  <div hx-history="false" class="success" role="status" id="new-api-key">
     <p>Key <strong>{{ new_key[0] }}</strong> made. Copy it now: Wingman keeps only a hash, so it can't show it again.</p>
     <p><code class="api-secret">{{ new_key[1] }}</code>
       <button type="button" class="button button-quiet button-small" data-copy="#new-api-key .api-secret">Copy</button></p>

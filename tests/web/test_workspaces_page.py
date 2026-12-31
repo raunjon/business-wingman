@@ -278,6 +278,25 @@ def test_a_key_is_made_shown_once_and_revoked(world):
     assert world.client.get("/api/integration", headers=auth).status_code == 401
 
 
+def test_a_page_with_a_new_key_is_kept_out_of_the_browsers_history(world):
+    """htmx copies the page into localStorage on a boosted link, whatever Cache-Control says,
+    unless something on it has hx-history="false"."""
+    made = [
+        create(world),
+        world.client.post("/workspaces/acme/keys", data={"name": "Its CRM"}),
+        world.client.post("/settings/api-keys", data={"name": "Our CRM"}),
+    ]
+    for page in made:
+        assert secret_in(page.text) and 'hx-history="false"' in page.text
+        assert page.headers["cache-control"] == "no-store"
+    # So Back asks for the page's address again, which only took a POST.
+    again = world.client.get("/workspaces/acme/keys")
+    assert again.headers["location"] == "/workspaces/acme#keys"
+    assert world.client.get("/settings/api-keys").headers["location"] == "/settings#api-keys"
+    for path in ("/workspaces/acme", "/settings"):
+        assert "hx-history" not in world.client.get(path).text
+
+
 def test_a_key_needs_a_name(world):
     create(world)
     refused = world.client.post("/workspaces/acme/keys", data={"name": " "})

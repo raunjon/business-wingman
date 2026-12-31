@@ -5,7 +5,8 @@
 <h1>{{ w.name }} <span class="pill{{ ' pill-ok' if w.status == 'active' else ' pill-warn' }}">{{ w.status }}</span></h1>
 
 {% if new_key %}
-<div class="card panel" role="status" id="new-key">
+{# hx-history: htmx keeps no copy of this page in the browser's storage for Back. #}
+<div class="card panel" role="status" id="new-key" hx-history="false">
   <p>{% if webhook_url %}<strong>{{ w.name }}</strong> is made, with its first key,{% else %}Key{% endif %} <strong>{{ new_key[0] }}</strong>. Copy it now: Wingman keeps only a hash, so it can't show it again.</p>
   <p><code class="api-secret">{{ new_key[1] }}</code>
     <button type="button" class="button button-quiet button-small" data-copy="#new-key .api-secret">Copy</button></p>

@@ -21,6 +21,7 @@ from wingman_leads.core.worker import process_due
 from wingman_leads.db.models import (
     CategorySetting,
     Draft,
+    Event,
     KnowledgeVersion,
     Message,
     TemplateDraft,
@@ -247,6 +248,29 @@ def test_settings_are_saved_for_the_chosen_workspace_only(world, two):
     with world.factory() as session:
         found = session.scalars(select(CategorySetting)).all()
         assert {(r.workspace_id, r.mode) for r in found} == {(bolt.id, "auto")}
+
+
+@pytest.mark.parametrize("over_api", [True, False])
+def test_a_settings_change_is_told_to_an_events_address_however_it_was_set(world, over_api):
+    write_folder(world.root / "bolt", "bolt")
+    bolt = make(world, "bolt", events=not over_api)
+    if over_api:
+        events = {"url": "https://bolt.example/events", "secret": bolt.events_secret}
+        put = world.client.put(
+            "/api/integration", headers=bolt.key, json={"relay": None, "events": events}
+        )
+        assert put.status_code == 200, put.text
+    switch(world, "bolt")
+    changes = {
+        "/settings/categories/price/mode": {"mode": "auto"},
+        "/settings/reply-wait": {"seconds": "5"},
+    }
+    for path, data in changes.items():
+        saved = world.client.post(path, data={**data, **mark(bolt)})
+        assert saved.status_code == 303, saved.text
+    told = rows(world, Event, Event.type == "settings.changed", Event.workspace_id == bolt.id)
+    changed = [e.payload["data"]["setting"] for e in told]
+    assert changed == ["category_mode", "reply_wait"]
 
 
 # ---------------------------------------------------------------- the Desk sends as its workspace
