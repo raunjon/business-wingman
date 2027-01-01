@@ -152,7 +152,9 @@ class AppDeps:
         self.workspace_settings.on_change(self.parts.changed)
         if self.holders is None:
             self.holders = Holders(
-                lambda: self.holder, lambda id, old: make_workspace_holder(self, id, old)
+                lambda: self.holder,
+                lambda id, old: make_workspace_holder(self, id, old),
+                active=self.workspace_active,
             )
             self.workspace_settings.on_change(self._knowledge_changed)
 
@@ -269,11 +271,15 @@ class AppDeps:
             key=key,
         )
 
-    def default_active(self) -> bool:
-        """Whether the default workspace is active now: its refresh and sync threads skip a pass
-        while the host has it suspended (BW-124)."""
+    def workspace_active(self, workspace_id: int) -> bool:
+        """Whether the workspace is active now, read from the database: its knowledge refresh and
+        sync skip a pass while the host has it suspended, a webhook's wake included (BW-124)."""
         with self.session_factory() as session:
-            return active(session, DEFAULT_WORKSPACE_ID)
+            return active(session, workspace_id)
+
+    def default_active(self) -> bool:
+        """`workspace_active` for the default workspace, whose threads are the app's own."""
+        return self.workspace_active(DEFAULT_WORKSPACE_ID)
 
     def others(self) -> list[int]:
         """The active workspaces but the default, whose refresh and sync have threads of their

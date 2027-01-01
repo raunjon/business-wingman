@@ -84,9 +84,13 @@ class Holders:
         retry_seconds: float = RETRY_SECONDS,
         wait_seconds: float = WAIT_SECONDS,
         settle: float = 1.0,
+        active: Callable[[int], bool] | None = None,
     ):
         self._default = default
         self._build = build
+        # Whether a workspace is active now: a suspended one's syncer does nothing, even when
+        # GitHub's webhook wakes it (BW-124). None: every workspace is.
+        self._active = active or (lambda workspace_id: True)
         self._retry_seconds = retry_seconds
         self._wait_seconds = wait_seconds
         self._settle = settle
@@ -231,7 +235,10 @@ class Holders:
                 return
             if entry.syncer is None:
                 entry.syncer = SyncThread(
-                    lambda: self.get(workspace_id, retry=True), interval=None, settle=self._settle
+                    lambda: self.get(workspace_id, retry=True),
+                    interval=None,
+                    settle=self._settle,
+                    running=lambda: self._active(workspace_id),
                 )
                 entry.syncer.start()
             entry.syncer.wake()

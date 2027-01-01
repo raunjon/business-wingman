@@ -541,6 +541,28 @@ def test_a_merged_pull_request_syncs_only_its_own_workspace(repos):
     assert repos.client.app.state.github_delivery is None
 
 
+def test_a_suspended_workspaces_repo_is_not_synced_when_github_wakes_it(repos):
+    """PR #141 review: a webhook's wake skips the active-workspace list, so the syncer asks."""
+
+    def set_status(status):
+        with repos.factory() as session:
+            session.get(Workspace, ACME).status = status
+            session.commit()
+
+    assert live_commit(repos, ACME) == "a" * 40  # built before the push
+    set_status("suspended")
+    repos.hubs[ACME].push("b" * 40, files_of("acme"))
+
+    r = deliver(repos, "push", "Acme/Knowledge", HOOK_SECRETS[ACME], ref="refs/heads/master")
+    assert (r.status_code, r.text) == (202, "Sync queued")
+    time.sleep(0.3)
+    assert live_commit(repos, ACME) == "a" * 40
+
+    set_status("active")
+    deliver(repos, "push", "Acme/Knowledge", HOOK_SECRETS[ACME], ref="refs/heads/master")
+    assert wait_for(lambda: live_commit(repos, ACME) == "b" * 40)
+
+
 def test_a_delivery_counts_only_when_its_own_workspaces_secret_signed_it(repos):
     for id in SLUGS:
         assert live_commit(repos, id) == "a" * 40
