@@ -47,7 +47,7 @@ from wingman_leads.core.workspace_settings import WorkspaceSettings
 from wingman_leads.db.base import make_engine, make_session_factory, utcnow
 from wingman_leads.db.models import Draft, Workspace
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
-from wingman_leads.db.workspaces import active_ids
+from wingman_leads.db.workspaces import active, active_ids
 from wingman_leads.knowledge.drafts import DraftStore, leave_repo, repo_source
 from wingman_leads.knowledge.github import Author, GitHubClient
 from wingman_leads.knowledge.holder import (
@@ -268,6 +268,12 @@ class AppDeps:
             base_url=self.settings.public_base_url,
             key=key,
         )
+
+    def default_active(self) -> bool:
+        """Whether the default workspace is active now: its refresh and sync threads skip a pass
+        while the host has it suspended (BW-124)."""
+        with self.session_factory() as session:
+            return active(session, DEFAULT_WORKSPACE_ID)
 
     def others(self) -> list[int]:
         """The active workspaces but the default, whose refresh and sync have threads of their
@@ -566,12 +572,13 @@ def _leave_repo(deps: AppDeps, workspace_id: int, on: Callable[[Session], bool] 
 
 
 def _events_on(deps: AppDeps, workspace_id: int) -> Callable[[Session], bool] | None:
-    """Whether the workspace's knowledge events have somewhere to go; None for the default, whose
-    sessions say (`core/events.py`)."""
+    """Whether the workspace's knowledge events have somewhere to go, set over the API or in its
+    settings (`Integration.events_enabled`); None for the default, whose sessions say
+    (`core/events.py`)."""
     if workspace_id == DEFAULT_WORKSPACE_ID:
         return None
-    ours = deps.workspace_settings
-    return lambda session: ours.resolve(session, workspace_id).events_configured
+    integration = deps.integration
+    return lambda session: integration.events_enabled(workspace_id, session)
 
 
 def _keep_records(
@@ -661,7 +668,11 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
             worker = WorkerThread(deps, interval=deps.settings.worker_interval_seconds)
             worker.start()
             # Only refetches when settings.yaml sets offerings_url; otherwise each pass is a no-op.
-            refresher = RefreshThread(lambda: deps.holder, deps.settings.offerings_refresh_seconds)
+            refresher = RefreshThread(
+                lambda: deps.holder,
+                deps.settings.offerings_refresh_seconds,
+                running=deps.default_active,
+            )
             refresher.start()
             # Checks the repo's base branch for a new commit (BW-111), and syncs soon after
             # GitHub's webhook wakes it (BW-112). With no repo, each pass is a no-op.
@@ -711,7 +722,7 @@ def create_app(deps: AppDeps, *, start_worker: bool = True) -> FastAPI:
     app.state.integration = integration
     # The default workspace's; another's is `Holders.sync_soon`.
     app.state.knowledge_syncer = SyncThread(
-        lambda: deps.holder, deps.settings.knowledge_sync_seconds
+        lambda: deps.holder, deps.settings.knowledge_sync_seconds, running=deps.default_active
     )
     # The last signed delivery from GitHub's webhook, for the Knowledge page: the default
     # workspace's, and the others' by id.

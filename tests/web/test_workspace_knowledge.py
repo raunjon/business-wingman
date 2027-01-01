@@ -35,6 +35,7 @@ from wingman_leads.db.models import (
     Workspace,
 )
 from wingman_leads.knowledge.github import GitHubClient
+from wingman_leads.knowledge.holder import RefreshThread, SyncThread
 from wingman_leads.knowledge.loader import FILES
 from wingman_leads.knowledge.offerings_api import OfferingsApi
 from wingman_leads.knowledge.workspaces import EachWorkspace
@@ -257,6 +258,65 @@ def test_knowledge_events_are_the_workspaces_own(folders):
     assert {id for id, _ in of_others()} == {ACME}
     with folders.factory() as session:
         assert set(session.scalars(select(KnowledgeVersion.workspace_id))) == {1, ACME, ZEN}
+
+
+def test_knowledge_events_go_to_an_address_set_over_the_api_alone(folders):
+    """PR #141 review: `PUT /api/integration`, with nothing in the workspace's settings, turns its
+    knowledge events on too."""
+
+    def of_acme():
+        with folders.factory() as session:
+            return [e.type for e in session.scalars(select(Event)) if e.workspace_id == ACME]
+
+    body = {"relay": None, "events": {"url": "https://acme.example.com/e", "secret": "e" * 40}}
+    assert call(folders, ACME, "put", "/integration", json=body).status_code == 200
+    assert edit(folders, ACME).status_code == 200
+    assert "knowledge.changed" in of_acme()
+
+
+def test_settings_events_go_to_an_address_set_over_the_api_alone(folders):
+    world = folders
+
+    def of_acme():
+        with world.factory() as session:
+            return [e.type for e in session.scalars(select(Event)) if e.workspace_id == ACME]
+
+    body = {"relay": None, "events": {"url": "https://acme.example.com/e", "secret": "e" * 40}}
+    assert call(world, ACME, "put", "/integration", json=body).status_code == 200
+    put = call(world, ACME, "put", "/settings/reply-wait", json={"seconds": 7})
+    assert put.status_code == 200, put.text
+    assert "settings.changed" in of_acme()
+
+
+def test_the_default_workspaces_refresh_and_sync_stop_while_it_is_suspended(world):
+    """PR #141 review: its threads take `deps.holder` directly, so they ask themselves."""
+    assert world.deps.default_active()
+    with world.factory() as session:
+        session.get(Workspace, 1).status = "suspended"
+        session.commit()
+    assert not world.deps.default_active()
+
+    calls = []
+    holder = SimpleNamespace(
+        refresh=lambda: calls.append("refresh"),
+        sync=lambda: calls.append("sync"),
+        repo=object(),
+        drafts=None,
+    )
+    refresher = RefreshThread(holder, 0.01, running=world.deps.default_active)
+    syncer = SyncThread(holder, 0.01, settle=0.01, running=world.deps.default_active)
+    refresher.start()
+    syncer.start()
+    try:
+        time.sleep(0.2)
+        assert calls == []
+        with world.factory() as session:
+            session.get(Workspace, 1).status = "active"
+            session.commit()
+        assert wait_for(lambda: {"refresh", "sync"} <= set(calls))
+    finally:
+        refresher.stop()
+        syncer.stop()
 
 
 def test_offerings_sent_for_one_are_not_anothers(folders):

@@ -467,13 +467,14 @@ def _who(request: Request) -> settings_changes.Who:
 
 
 def _whose(request: Request) -> dict[str, Any]:
-    """The workspace a change is made in, and whether its `settings.changed` has somewhere to go
-    (for the default the session says, core/events.py)."""
+    """The workspace a change is made in, and whether its `settings.changed` has somewhere to go,
+    set over the API or in its settings (for the default the session says, core/events.py)."""
     workspace_id = workspace_of(request)
     default = workspace_id == DEFAULT_WORKSPACE_ID
+    integration = request.app.state.deps.integration
     return dict(
         workspace_id=workspace_id,
-        events_on=None if default else resolved_of(request).events_configured,
+        events_on=None if default else integration.events(workspace_id) is not None,
     )
 
 

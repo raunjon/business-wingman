@@ -977,18 +977,31 @@ def _getter(holder) -> Callable[[], KnowledgeHolder]:
     return holder if callable(holder) else lambda: holder
 
 
-class RefreshThread(threading.Thread):
-    """Calls `holder.refresh()` every `interval` seconds until `stop()`. Never raises."""
+def _always() -> bool:
+    return True
 
-    def __init__(self, holder: KnowledgeHolder | Callable[[], KnowledgeHolder], interval: float):
+
+class RefreshThread(threading.Thread):
+    """Calls `holder.refresh()` every `interval` seconds until `stop()`, skipping a pass while
+    `running()` says no (its workspace is suspended, BW-124). Never raises."""
+
+    def __init__(
+        self,
+        holder: KnowledgeHolder | Callable[[], KnowledgeHolder],
+        interval: float,
+        running: Callable[[], bool] = _always,
+    ):
         super().__init__(name="wingman-offerings", daemon=True)
         self._holder = _getter(holder)
         self._interval = interval
+        self._running = running
         self._stopping = threading.Event()
 
     def run(self) -> None:
         while not self._stopping.wait(self._interval):
             try:
+                if not self._running():
+                    continue
                 self._holder().refresh()
             except Exception as error:
                 log.error("offerings refresh failed: %s", type(error).__name__)
@@ -1005,18 +1018,21 @@ class SyncThread(threading.Thread):
 
     A wake waits until no other wake has come for `settle` seconds, so a burst of pushes runs one
     sync after the last of them instead of one per push. With no `interval`, only a wake syncs.
-    A holder with no repo is left alone (its workspace may get one while Wingman runs)."""
+    A holder with no repo is left alone (its workspace may get one while Wingman runs), and so is
+    everything while `running()` says no (its workspace is suspended, BW-124)."""
 
     def __init__(
         self,
         holder: KnowledgeHolder | Callable[[], KnowledgeHolder],
         interval: float | None,
         settle: float = 1.0,
+        running: Callable[[], bool] = _always,
     ):
         super().__init__(name="wingman-knowledge-sync", daemon=True)
         self._holder = _getter(holder)
         self._interval = interval
         self._settle = settle
+        self._running = running
         self._stopping = threading.Event()
         self._woken = threading.Event()
 
@@ -1034,6 +1050,8 @@ class SyncThread(threading.Thread):
             if self._stopping.is_set():
                 return
             try:
+                if not self._running():
+                    continue
                 holder = self._holder()
             except Exception as error:
                 log.error("knowledge not synced, it isn't ready: %s", type(error).__name__)
