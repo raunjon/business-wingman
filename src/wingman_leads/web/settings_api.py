@@ -2,7 +2,8 @@
 page does.
 
 `GET /api/settings` gives what the page shows: each category's and stage's mode and readiness,
-the drafting model and effort, the reply wait and the WhatsApp connection. Each change goes
+the drafting model and effort, the reply wait, the WhatsApp connection, and whose Claude key is
+used with what is left of its month's budget (BW-125). Each change goes
 through `core.settings_changes`, as the page's buttons do, and is kept with the key's name and
 sent as `settings.changed`. Switching to automatic before a category or stage is ready answers
 409 with its readiness unless the caller passes `force: true`; the change is then marked forced.
@@ -18,11 +19,20 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.assistant.models import EFFORTS, SUPPORTED_MODELS
 from wingman_leads.channels.whatsapp_cloud import CheckError
-from wingman_leads.core import settings_changes
+from wingman_leads.core import claude_accounts, settings_changes
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.reply_wait import MAX_SECONDS, current_wait
+from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID
 from wingman_leads.web import webhooks
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import (
+    PREFIX,
+    ApiError,
+    ErrorBody,
+    holder_of,
+    needs,
+    resolved_of,
+    workspace_of,
+)
 from wingman_leads.web.settings_page import (
     category_stats_for,
     stage_stats_for,
@@ -91,6 +101,28 @@ class WhatsAppOut(BaseModel):
     last_report_at: datetime | None = None
 
 
+class ClaudeOut(BaseModel):
+    """Whose Anthropic key Claude is called with, and what is left on the host's."""
+
+    key: Literal["own", "host"] = Field(
+        description="`own`: the workspace's; `host`: the one whoever hosts Wingman pays for."
+    )
+    key_refused_at: datetime | None = Field(
+        description="When Anthropic refused the workspace's own key; null when it didn't. Drafts "
+        "wait for a person until it is replaced: the host's key isn't used instead."
+    )
+    monthly_cap_usd: float | None = Field(
+        description="The most the workspace may spend on the host's key in a month; null: no cap. "
+        "It doesn't apply to its own key."
+    )
+    month_spend_usd: float = Field(
+        description="Spent on the host's key this month (UTC), at list price."
+    )
+    budget_reached: bool = Field(
+        description="The cap is spent: drafts wait for a person until next month."
+    )
+
+
 class Thresholds(BaseModel):
     min_decided: int
     min_unedited_rate: float
@@ -103,6 +135,7 @@ class SettingsOut(BaseModel):
     drafting: DraftingOut
     reply_wait: ReplyWaitOut
     whatsapp: WhatsAppOut
+    claude: ClaudeOut
     ready_when: Thresholds = Field(description="What makes a category or stage ready.")
 
 
@@ -135,11 +168,24 @@ class ReplyWaitBody(BaseModel):
 class ChangeOut(BaseModel):
     id: int
     at: datetime
-    setting: Literal["category_mode", "stage_mode", "drafting", "reply_wait"]
+    setting: Literal[
+        "category_mode",
+        "stage_mode",
+        "drafting",
+        "reply_wait",
+        "workspace",
+        "workspace_status",
+        "api_key",
+    ] = Field(
+        description="`workspace_status` and `api_key`: the host made, suspended or resumed the "
+        "workspace, or made or revoked a key of it (`target`, its name)."
+    )
     target: str | None
-    before: dict[str, Any]
+    before: dict[str, Any] = Field(
+        description="For `workspace`, the settings that changed, by name; a secret as a hint."
+    )
     after: dict[str, Any]
-    by: str = Field(description="The key's name, or `dashboard`.")
+    by: str = Field(description="The key's name, `dashboard`, or `admin` or `cli` (the host).")
     forced: bool
 
 
@@ -157,15 +203,25 @@ _NOT_READY = {
 }
 
 
-@router.get("", response_model=SettingsOut, responses=_AUTH, summary="How Wingman behaves")
+@router.get(
+    "",
+    dependencies=[needs("knowledge")],
+    response_model=SettingsOut,
+    responses=_AUTH,
+    summary="How Wingman behaves",
+)
 def get_settings(request: Request) -> SettingsOut:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
+    ours, workspace_id = resolved_of(request), workspace_of(request)
     descriptions = {c.id: c.description for c in k.categories}
     with deps.session_factory() as session:
-        choice = current_choice(session, deps.settings)
-        wait = current_wait(session, k.settings.debounce_seconds)
-        whatsapp = whatsapp_status(session, deps.settings)
+        choice = current_choice(session, ours, workspace_id)
+        wait = current_wait(session, k.settings.debounce_seconds, workspace_id)
+        whatsapp = whatsapp_status(session, deps, workspace_id)
+        claude = claude_accounts.status(
+            session, deps.workspace_settings, workspace_id, deps.clock()
+        )
         return SettingsOut(
             knowledge_version=k.version,
             categories=[
@@ -178,7 +234,7 @@ def get_settings(request: Request) -> SettingsOut:
                     replied_myself=c.replied_myself,
                     handled_outside=c.handled_outside,
                 )
-                for c in category_stats_for(session, deps)
+                for c in category_stats_for(session, deps, workspace_id, k)
             ],
             stages=[
                 StageOut(
@@ -190,7 +246,7 @@ def get_settings(request: Request) -> SettingsOut:
                     dismissed=s.dismissed,
                     asks_for_money=s.asks_for_money,
                 )
-                for s in stage_stats_for(session, deps)
+                for s in stage_stats_for(session, deps, workspace_id, k)
             ],
             drafting=DraftingOut(
                 model=choice.model,
@@ -214,15 +270,23 @@ def get_settings(request: Request) -> SettingsOut:
                 last_inbound_at=whatsapp.last_inbound_at,
                 last_report_at=whatsapp.last_report_at,
             ),
+            claude=ClaudeOut(
+                key=claude.paid_by,
+                key_refused_at=claude.key_refused_at,
+                monthly_cap_usd=claude.monthly_cap_usd,
+                month_spend_usd=round(claude.host_spend_usd, 6),
+                budget_reached=claude.budget_reached,
+            ),
             ready_when=Thresholds(
-                min_decided=deps.settings.auto_ready_min_decided,
-                min_unedited_rate=deps.settings.auto_ready_min_unedited_rate,
+                min_decided=ours.auto_ready_min_decided,
+                min_unedited_rate=ours.auto_ready_min_unedited_rate,
             ),
         )
 
 
 @router.put(
     "/categories/{category_id}/mode",
+    dependencies=[needs("knowledge")],
     response_model=CategoryOut,
     responses={
         **_AUTH,
@@ -234,14 +298,16 @@ def get_settings(request: Request) -> SettingsOut:
 )
 def set_category_mode(request: Request, category_id: str, body: ModeBody) -> CategoryOut:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     category = next((c for c in k.categories if c.id == category_id), None)
     if category is None:
         raise ApiError(404, "category_not_found", "No category with this id in the knowledge.")
     if body.mode == "auto" and category.sensitive:
         raise ApiError(422, "sensitive", "A sensitive category's replies always go to a person.")
     with deps.session_factory() as session:
-        stats = _find(category_stats_for(session, deps), "category_id", category_id)
+        stats = _find(
+            category_stats_for(session, deps, workspace_of(request), k), "category_id", category_id
+        )
         _check_ready(body, stats)
         settings_changes.category_mode(
             session,
@@ -251,12 +317,14 @@ def set_category_mode(request: Request, category_id: str, body: ModeBody) -> Cat
             now=deps.clock(),
             who=_who(request),
             ready=stats.ready_for_auto,
+            **_whose(request),
         )
     return next(c for c in get_settings(request).categories if c.id == category_id)
 
 
 @router.put(
     "/stages/{stage_id}/mode",
+    dependencies=[needs("knowledge")],
     response_model=StageOut,
     responses={**_AUTH, **_NOT_FOUND, **_NOT_READY},
     summary="A stage template's mode",
@@ -264,9 +332,11 @@ def set_category_mode(request: Request, category_id: str, body: ModeBody) -> Cat
 )
 def set_stage_mode(request: Request, stage_id: str, body: ModeBody) -> StageOut:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     with deps.session_factory() as session:
-        stats = _find(stage_stats_for(session, deps), "stage_id", stage_id)
+        stats = _find(
+            stage_stats_for(session, deps, workspace_of(request), k), "stage_id", stage_id
+        )
         if stats is None:
             raise ApiError(
                 404, "stage_not_found", "No assistant stage with this id sends a template."
@@ -280,12 +350,14 @@ def set_stage_mode(request: Request, stage_id: str, body: ModeBody) -> StageOut:
             now=deps.clock(),
             who=_who(request),
             ready=stats.ready_for_auto,
+            **_whose(request),
         )
     return next(s for s in get_settings(request).stages if s.id == stage_id)
 
 
 @router.put(
     "/drafting",
+    dependencies=[needs("knowledge")],
     response_model=DraftingOut,
     responses={**_AUTH, 422: {"model": ErrorBody, "description": "`invalid_choice`."}},
     summary="The drafting model and effort",
@@ -295,7 +367,13 @@ def set_drafting(request: Request, body: DraftingBody) -> DraftingOut:
     with deps.session_factory() as session:
         try:
             settings_changes.drafting(
-                session, deps.settings, body.model, body.effort, now=deps.clock(), who=_who(request)
+                session,
+                resolved_of(request),
+                body.model,
+                body.effort,
+                now=deps.clock(),
+                who=_who(request),
+                **_whose(request),
             )
         except ValueError as exc:
             raise ApiError(422, "invalid_choice", str(exc)) from None
@@ -304,6 +382,7 @@ def set_drafting(request: Request, body: DraftingBody) -> DraftingOut:
 
 @router.put(
     "/reply-wait",
+    dependencies=[needs("knowledge")],
     response_model=ReplyWaitOut,
     responses=_AUTH,
     summary="How long to wait for the lead to stop typing",
@@ -314,9 +393,10 @@ def set_reply_wait(request: Request, body: ReplyWaitBody) -> ReplyWaitOut:
         settings_changes.reply_wait(
             session,
             None if body.seconds is None else str(body.seconds),
-            knowledge_seconds=deps.holder.current.settings.debounce_seconds,
+            knowledge_seconds=holder_of(request).current.settings.debounce_seconds,
             now=deps.clock(),
             who=_who(request),
+            **_whose(request),
         )
     return get_settings(request).reply_wait
 
@@ -344,7 +424,8 @@ class NumberOut(BaseModel):
     "Sends nothing.",
 )
 def check_whatsapp(request: Request) -> NumberOut:
-    channel = request.app.state.deps.core.channels.get(webhooks.CHANNEL)
+    core = request.app.state.deps.core_for(workspace_of(request))
+    channel = core.channels.get(webhooks.CHANNEL)
     if channel is None:
         raise ApiError(409, "not_connected", "WhatsApp isn't connected; there is nothing to check.")
     try:
@@ -375,7 +456,7 @@ def history(request: Request) -> History:
                     by=c.by,
                     forced=c.forced,
                 )
-                for c in settings_changes.history(session)
+                for c in settings_changes.history(session, workspace_of(request))
             ]
         )
 
@@ -383,6 +464,18 @@ def history(request: Request) -> History:
 def _who(request: Request) -> settings_changes.Who:
     caller = request.state.api_key
     return settings_changes.Who(by=caller.name, api_key_id=caller.id)
+
+
+def _whose(request: Request) -> dict[str, Any]:
+    """The workspace a change is made in, and whether its `settings.changed` has somewhere to go,
+    set over the API or in its settings (for the default the session says, core/events.py)."""
+    workspace_id = workspace_of(request)
+    default = workspace_id == DEFAULT_WORKSPACE_ID
+    integration = request.app.state.deps.integration
+    return dict(
+        workspace_id=workspace_id,
+        events_on=None if default else integration.events(workspace_id) is not None,
+    )
 
 
 def _find(stats, field: str, wanted: str):

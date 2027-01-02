@@ -97,6 +97,17 @@ def problems_in(source: str, where: str) -> list[str]:
         sources = parents[parents[call]].args if counted else []
         return all(map(plain, [*call.args, *sources])) and (has_scoped or on_columns or counted)
 
+    def on_workspaces_only(call: ast.Call) -> bool:
+        """`select(Workspace).where(...)`: the list of workspaces, with no business model anywhere
+        in the statement."""
+        whole = call
+        while isinstance(parents[whole], ast.Attribute) and isinstance(
+            parents[parents[whole]], ast.Call
+        ):
+            whole = parents[parents[whole]]
+        names = {n.id for n in ast.walk(whole) if isinstance(n, ast.Name)}
+        return "Workspace" in names and not names & business
+
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -107,7 +118,7 @@ def problems_in(source: str, where: str) -> list[str]:
         if name in QUERIES:
             parent = parents[node]
             scoped = called(parent) == "for_workspace" and parent.args[0] is node
-            if not scoped and not on_subqueries_only(node):
+            if not (scoped or on_subqueries_only(node) or on_workspaces_only(node)):
                 found.append(f"{at} {name}() without for_workspace")
         elif name in business and "workspace_id" not in keywords:
             found.append(f"{at} {name}() without workspace_id")
@@ -142,6 +153,8 @@ def test_every_query_and_insert_names_its_workspace():
         "session.scalar(select(func.count()).select_from(Lead))",
         "session.execute(update(Lead).values(stage='x'))",
         "session.get(Lead, 1)",
+        "select(Workspace.id).join(Lead, Lead.workspace_id == Workspace.id)",
+        "select(Workspace.id, Lead.id)",
         "Lead(channel='simulator', external_id='a')",
         "connection.execute(insert(Lead).values(channel='simulator'))",
         "select(for_workspace(select(Lead.id), Lead, 1).scalar_subquery(), Lead.stage)",

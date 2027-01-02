@@ -65,7 +65,7 @@
     and every few minutes.
   </p>
   {% else %}
-  <form method="post" action="/knowledge/edit?file={{ file }}" class="stack">
+  <form method="post" action="/knowledge/edit?file={{ file }}" class="stack">{{ workspace_field(request) }}
     <input type="hidden" name="file" value="{{ file }}">
     <input type="hidden" name="opened" value="{{ opened }}">
     <label for="content" class="visually-hidden">Contents of {{ file }}</label>

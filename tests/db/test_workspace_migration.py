@@ -91,10 +91,9 @@ def config_for(url: str, output=None) -> Config:
     return config
 
 
-@pytest.fixture
-def before(tmp_path):
-    """A database at 0035 holding `ROWS`: (its URL, its alembic config, an engine on it)."""
-    url = f"sqlite:///{tmp_path / 'm.db'}"
+def single_tenant(file: Path) -> tuple[str, Config, Engine]:
+    """A database at 0035 holding `ROWS`: its URL, its alembic config and an engine on it."""
+    url = f"sqlite:///{file}"
     config = config_for(url)
     command.upgrade(config, "0035")
     engine = create_engine(url)
@@ -110,6 +109,13 @@ def before(tmp_path):
                 names = ", ".join(f'"{name}"' for name in row)
                 marks = ", ".join(f":{name}" for name in row)
                 conn.execute(text(f"INSERT INTO {table} ({names}) VALUES ({marks})"), row)
+    return url, config, engine
+
+
+@pytest.fixture
+def before(tmp_path):
+    """See `single_tenant`."""
+    url, config, engine = single_tenant(tmp_path / "m.db")
     yield url, config, engine
     engine.dispose()
 
@@ -258,6 +264,38 @@ def test_the_downgrade_refuses_while_another_workspace_has_rows(before):
         command.downgrade(config, "0035")
 
     assert "workspaces" in inspect(engine).get_table_names()
+
+
+def test_every_workspace_gets_a_webhook_token_and_the_downgrade_drops_it(before):
+    """0038 (BW-123): on a database with workspaces and rows that point at them."""
+    _, config, engine = before
+    command.upgrade(config, "0037")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO workspaces (id, slug, name, status, created_at)"
+                f" VALUES (2, 'acme', 'Acme', 'suspended', '{AT}')"
+            )
+        )
+    old, rows = schema(engine), contents(engine)
+
+    command.upgrade(config, "0038")
+
+    query = text("SELECT id, slug, status, webhook_token FROM workspaces ORDER BY id")
+    with engine.connect() as conn:
+        spaces = conn.execute(query).all()
+        tokens = {token for *_, token in spaces}
+    assert [s[:3] for s in spaces] == [(1, "default", "active"), (2, "acme", "suspended")]
+    assert len(tokens) == 2 and all(len(token) >= 40 for token in tokens)
+    assert contents(engine) == rows
+    with engine.connect() as conn, pytest.raises(IntegrityError, match="UNIQUE"):
+        conn.execute(text("UPDATE workspaces SET webhook_token = 'same'"))
+
+    command.downgrade(config, "0037")
+
+    assert schema(engine) == old and contents(engine) == rows
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM workspaces")).scalar() == 2
 
 
 def test_postgres_drops_the_old_constraints_in_place():

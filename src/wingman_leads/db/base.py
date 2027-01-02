@@ -85,11 +85,11 @@ def make_engine(url: str) -> Engine:
 
 
 def make_session_factory(
-    engine: Engine, *, events: bool | Callable[[], bool] = False
+    engine: Engine, *, events: bool | Callable[[int, Session], bool] = False
 ) -> sessionmaker[Session]:
     """Sessions for `engine`. With `events`, every commit also writes its events for the
-    business's own system (`core.events`); given a callable, whenever it answers True at commit
-    (`Integration.events_enabled`, so events set over the API start at once)."""
+    business's own system (`core.events`); given a callable, for each workspace it answers True
+    about at commit (`Integration.events_enabled`, so events set over the API start at once)."""
     factory = sessionmaker(engine, expire_on_commit=False)
     # A new message, signal or lead event marks the lead for the path's stages (BW-78).
     from wingman_leads.core.stages import watch as watch_stages  # the models import this module

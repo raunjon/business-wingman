@@ -44,7 +44,8 @@ import logging
 import os
 import tempfile
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -88,6 +89,12 @@ SENT_NOT_KEPT = "the offerings could not be kept in the database, so nothing cha
 CHANGED_ON_DISK = (
     "A knowledge file was changed in the folder since the live version was loaded, so nothing "
     "was restored. Reload it on the Settings page, or undo that change, and restore again."
+)
+
+
+RETIRED = (
+    "The knowledge's settings were changed while this ran, so nothing was changed. Try again; "
+    "it then uses the new settings."
 )
 
 
@@ -205,6 +212,8 @@ class KnowledgeHolder:
         self._live_commit: str | None = None
         self.repo_status: RepoStatus | None = None
         self._start_how = "start"
+        # Another holder took this one's place (BW-122): it changes nothing any more.
+        self._retired = False
         self._drafts = None  # drafts.DraftStore, in repo mode once the app keeps drafts (BW-113)
         # Offerings sent over the API (BW-130), and where they are kept.
         self._sent_store = sent
@@ -224,12 +233,35 @@ class KnowledgeHolder:
     def live_commit(self) -> str | None:
         return self._live_commit
 
-    def keep_versions(self, recorder: VersionRecorder) -> None:
+    def keep_versions(self, recorder: VersionRecorder, replaces: str | None = None) -> None:
         """From now on, hand each set of files that goes live to `recorder`, starting with the
-        live one."""
+        live one. `replaces`: the version that was live until this holder took over (its settings
+        changed), so a new version with the same files is announced too."""
         with self._lock:
             self._versions = recorder
-            self._record(self._start_how, self._files, self._live_commit)
+            kept = self._record(self._start_how, self._files, self._live_commit)
+            if kept is None and replaces is not None and replaces != self._current.version:
+                self._went_live("reload")
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Nothing changes this holder's files, version or draft meanwhile: waits for a sync,
+        save or draft operation in progress, and holds up the next. `current` still answers."""
+        drafts = self._drafts.paused() if self._drafts is not None else nullcontext()
+        # The order a sync takes them in.
+        with self._sync_lock, drafts, self._lock:
+            yield
+
+    def retire(self) -> None:
+        """For good, inside `paused()`: another holder has the workspace's files from now on.
+        What is asked of this one later is refused."""
+        self._retired = True
+
+    @property
+    def retired(self) -> bool:
+        """Whether another holder took over. The draft store asks under its own lock, which
+        `paused()` takes, so the answer holds until it lets go."""
+        return self._retired
 
     def keep_drafts(self, store) -> None:
         """In repo mode, the dashboard's and API's edits go to `store` (a `drafts.DraftStore`)
@@ -290,6 +322,8 @@ class KnowledgeHolder:
             raise RuntimeError("put_offerings() needs a SentOfferingsStore")
         body = canonical(offerings)
         with self._lock:
+            if self._retired:
+                return self._refused([RETIRED], code="retired")
             now = datetime.now(UTC)
             if self._sent is not None and self._sent.body == body:
                 knowledge = self._current
@@ -317,6 +351,8 @@ class KnowledgeHolder:
         if self._sent_store is None:
             raise RuntimeError("clear_offerings() needs a SentOfferingsStore")
         with self._lock:
+            if self._retired:
+                return self._refused([RETIRED], code="retired")
             if self._sent is None:
                 # A list kept but not live (it didn't pass at start) is forgotten too, or a
                 # restart with files it fits again would bring it back.
@@ -373,7 +409,8 @@ class KnowledgeHolder:
     def live_snapshot(self) -> tuple[str | None, dict[str, bytes]]:
         """The live commit (repo mode) and the live files, read together."""
         with self._lock:
-            return self._live_commit, dict(self._files.raw)
+            # Without a base commit, a retired holder's draft store refuses to change anything.
+            return None if self._retired else self._live_commit, dict(self._files.raw)
 
     def check_set(self, raw: Mapping[str, bytes]) -> Knowledge:
         """Check a whole set of knowledge files as a save would, fetching the offerings if
@@ -441,6 +478,8 @@ class KnowledgeHolder:
         # The lock serialises reloads and refreshes, so a slow one of older content can never
         # swap in after a newer one. Readers never take it.
         with self._lock:
+            if self._retired:
+                return self._refused([RETIRED], code="retired")
             files = read_folder(self.folder)
             return self._try(files, self._fetch_url(files), how="reload")
 
@@ -474,6 +513,8 @@ class KnowledgeHolder:
         if self._repo is not None:
             return self._refused([from_repo_message(self._repo.name)], code="from_repo")
         with self._lock:
+            if self._retired:
+                return self._refused([RETIRED], code="retired")
             if name == OFFERINGS_FILE and self._sent is not None:
                 return self._refused([OFFERINGS_SENT])
             if name == OFFERINGS_FILE and self.offerings_url is not None:
@@ -557,6 +598,8 @@ class KnowledgeHolder:
             return self._refused([from_repo_message(self._repo.name)], code="from_repo")
         raw = {n: files[n].encode("utf-8") for n in FILES if n in files}
         with self._lock:
+            if self._retired:
+                return self._refused([RETIRED], code="retired")
             live = self._files
             changes = {n: raw.get(n) for n in FILES if raw.get(n) != live.raw.get(n)}
             if not changes:
@@ -676,6 +719,8 @@ class KnowledgeHolder:
         if repo is None:
             raise RuntimeError("sync() needs a repo")
         with self._sync_lock:
+            if self._retired:
+                return self._refused([RETIRED], code="retired")
             try:
                 head = repo.reader.head(repo.branch)
                 if head == self._live_commit:
@@ -754,7 +799,7 @@ class KnowledgeHolder:
         while offerings sent over the API replace the folder's."""
         with self._lock:
             url = self._fetch_url(self._files)
-            if url is None:
+            if url is None or self._retired:
                 return ReloadResult(ok=True, version=self._current.version)
             return self._try(self._files, url)
 
@@ -837,8 +882,7 @@ class KnowledgeHolder:
             fetched = repo.reader.files_at(head, repo.path, FILES)
         except GitHubError as exc:
             log.warning("knowledge not synced at start, starting on the folder: %s", exc)
-            self._repo_checked([str(exc)])
-            return self._start()
+            return self._start_on_folder([str(exc)])
         files = self._repo_files(fetched)
         try:
             knowledge, files = self._start(files)
@@ -846,21 +890,28 @@ class KnowledgeHolder:
             log.warning(
                 "knowledge at %s %s fails its checks, starting on the folder", repo.name, head[:7]
             )
-            self._repo_checked(exc.errors)
-            return self._start()
+            return self._start_on_folder(exc.errors)
         try:
             self._write_synced(files.raw)
         except (OSError, _ChangedOnDisk) as exc:
             reason = exc.strerror if isinstance(exc, OSError) else "it changed while writing"
             problem = f"the knowledge folder could not be written ({reason})"
             log.warning("knowledge not synced at start: %s", problem)
-            self._repo_checked([problem])
-            return self._start()
+            return self._start_on_folder([problem])
         self._live_commit = head
         self._start_how = "sync"
         self._repo_checked([], synced=True)
         log.info("knowledge synced from %s at %s on start", repo.name, head[:7])
         return knowledge, files
+
+    def _start_on_folder(self, problems: list[str]) -> tuple[Knowledge, FolderFiles]:
+        """Start on the folder as it is, as the repo couldn't be used (`problems`). A folder that
+        doesn't pass either (a new workspace's is empty) raises, with the repo's problems first."""
+        self._repo_checked(problems)
+        try:
+            return self._start()
+        except KnowledgeError as exc:
+            raise KnowledgeError(list(dict.fromkeys([*problems, *exc.errors]))) from None
 
     def _start(self, files: FolderFiles | None = None) -> tuple[Knowledge, FolderFiles]:
         files = files if files is not None else read_folder(self.folder)
@@ -920,19 +971,38 @@ class KnowledgeHolder:
         )
 
 
-class RefreshThread(threading.Thread):
-    """Calls `holder.refresh()` every `interval` seconds until `stop()`. Never raises."""
+def _getter(holder) -> Callable[[], KnowledgeHolder]:
+    """A holder, or a function giving the one to use now (it is replaced when the workspace's
+    knowledge settings change, BW-122)."""
+    return holder if callable(holder) else lambda: holder
 
-    def __init__(self, holder: KnowledgeHolder, interval: float):
+
+def _always() -> bool:
+    return True
+
+
+class RefreshThread(threading.Thread):
+    """Calls `holder.refresh()` every `interval` seconds until `stop()`, skipping a pass while
+    `running()` says no (its workspace is suspended, BW-124). Never raises."""
+
+    def __init__(
+        self,
+        holder: KnowledgeHolder | Callable[[], KnowledgeHolder],
+        interval: float,
+        running: Callable[[], bool] = _always,
+    ):
         super().__init__(name="wingman-offerings", daemon=True)
-        self._holder = holder
+        self._holder = _getter(holder)
         self._interval = interval
+        self._running = running
         self._stopping = threading.Event()
 
     def run(self) -> None:
         while not self._stopping.wait(self._interval):
             try:
-                self._holder.refresh()
+                if not self._running():
+                    continue
+                self._holder().refresh()
             except Exception as error:
                 log.error("offerings refresh failed: %s", type(error).__name__)
 
@@ -947,13 +1017,22 @@ class SyncThread(threading.Thread):
     `wake()` (GitHub's webhook, BW-112). Never raises.
 
     A wake waits until no other wake has come for `settle` seconds, so a burst of pushes runs one
-    sync after the last of them instead of one per push."""
+    sync after the last of them instead of one per push. With no `interval`, only a wake syncs.
+    A holder with no repo is left alone (its workspace may get one while Wingman runs), and so is
+    everything while `running()` says no (its workspace is suspended, BW-124)."""
 
-    def __init__(self, holder: KnowledgeHolder, interval: float, settle: float = 1.0):
+    def __init__(
+        self,
+        holder: KnowledgeHolder | Callable[[], KnowledgeHolder],
+        interval: float | None,
+        settle: float = 1.0,
+        running: Callable[[], bool] = _always,
+    ):
         super().__init__(name="wingman-knowledge-sync", daemon=True)
-        self._holder = holder
+        self._holder = _getter(holder)
         self._interval = interval
         self._settle = settle
+        self._running = running
         self._stopping = threading.Event()
         self._woken = threading.Event()
 
@@ -971,12 +1050,21 @@ class SyncThread(threading.Thread):
             if self._stopping.is_set():
                 return
             try:
-                self._holder.sync()
+                if not self._running():
+                    continue
+                holder = self._holder()
+            except Exception as error:
+                log.error("knowledge not synced, it isn't ready: %s", type(error).__name__)
+                continue
+            if holder.repo is None:
+                continue
+            try:
+                holder.sync()
             except Exception as error:
                 log.error("knowledge sync failed: %s", type(error).__name__)
-            if self._holder.drafts is not None:
+            if holder.drafts is not None:
                 # What became of Wingman's pull requests (BW-115); never raises.
-                self._holder.drafts.follow()
+                holder.drafts.follow()
 
     def stop(self, timeout: float = 10) -> None:
         self._stopping.set()

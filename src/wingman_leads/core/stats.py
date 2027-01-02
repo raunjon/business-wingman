@@ -52,7 +52,9 @@ def period_starts(now: datetime, zone: ZoneInfo) -> dict[str, datetime]:
     return {"today": today, "week": week}
 
 
-def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict[str, Numbers]:
+def overview_numbers(
+    session: Session, *, now: datetime, zone: ZoneInfo, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> dict[str, Numbers]:
     """The numbers for "today" and "week" (the last 7 days, today included)."""
     starts = period_starts(now, zone)
     today, week = starts["today"], starts["week"]
@@ -72,7 +74,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
 
     # New leads.
     t, w = session.execute(
-        for_workspace(select(*per_period(Lead.created_at)), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(*per_period(Lead.created_at)), Lead, workspace_id)
     ).one()
     numbers["today"].new_leads, numbers["week"].new_leads = t, w
 
@@ -80,7 +82,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
     t_in, w_in = per_period(Message.created_at, Message.direction == "in")
     t_out, w_out = per_period(Message.created_at, Message.direction == "out")
     row = session.execute(
-        for_workspace(select(t_in, w_in, t_out, w_out), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(t_in, w_in, t_out, w_out), Message, workspace_id).where(
             Message.created_at >= week
         )
     ).one()
@@ -89,9 +91,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
 
     # Replies by how they went out.
     rows = session.execute(
-        for_workspace(
-            select(Draft.status, *per_period(Message.created_at)), Message, DEFAULT_WORKSPACE_ID
-        )
+        for_workspace(select(Draft.status, *per_period(Message.created_at)), Message, workspace_id)
         .select_from(Message)
         .outerjoin(Draft, Draft.id == Message.draft_id)
         .where(went_out, Message.created_at >= week)
@@ -105,7 +105,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
             numbers["week"].replies[how] += w
 
     # Time to first reply.
-    waits = _first_reply_waits(session, since=week)
+    waits = _first_reply_waits(session, since=week, workspace_id=workspace_id)
     for period in PERIODS:
         in_period = [wait for sent_at, wait in waits if sent_at >= starts[period]]
         numbers[period].median_first_reply = median(in_period) if in_period else None
@@ -114,7 +114,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
     # closes 24 elapsed hours after it, so compare the message's time with the period's start
     # moved back 24 h, in UTC (in local time a DST change would make that 23 or 25 h).
     replied = aliased(Message)
-    answered = for_workspace(exists(), replied, DEFAULT_WORKSPACE_ID).where(
+    answered = for_workspace(exists(), replied, workspace_id).where(
         replied.lead_id == Lead.id,
         replied.direction == "out",
         or_(replied.delivery_status.is_(None), replied.delivery_status != "failed"),
@@ -126,7 +126,7 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
         for start in (today_from, week_from)
     )
     t, w = session.execute(
-        for_workspace(select(closed_today, closed_week), Lead, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(closed_today, closed_week), Lead, workspace_id).where(
             Lead.last_inbound_at.is_not(None),
             Lead.last_inbound_at >= week_from,
             Lead.last_inbound_at <= now - REPLY_WINDOW,
@@ -137,7 +137,9 @@ def overview_numbers(session: Session, *, now: datetime, zone: ZoneInfo) -> dict
     return numbers
 
 
-def _first_reply_waits(session: Session, *, since: datetime) -> list[tuple[datetime, timedelta]]:
+def _first_reply_waits(
+    session: Session, *, since: datetime, workspace_id: int
+) -> list[tuple[datetime, timedelta]]:
     """(when we replied, how long the lead had waited) for every reply sent since `since`.
 
     A turn can last days (each message from the lead reopens the window), so each lead's messages
@@ -152,7 +154,7 @@ def _first_reply_waits(session: Session, *, since: datetime) -> list[tuple[datet
         for_workspace(
             select(
                 Message.lead_id.label("lead_id"),
-                for_workspace(select(func.max(earlier.created_at)), earlier, DEFAULT_WORKSPACE_ID)
+                for_workspace(select(func.max(earlier.created_at)), earlier, workspace_id)
                 .where(
                     earlier.lead_id == Message.lead_id,
                     earlier.direction == "out",
@@ -163,7 +165,7 @@ def _first_reply_waits(session: Session, *, since: datetime) -> list[tuple[datet
                 .label("anchor"),
             ),
             Message,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         )
         .where(went_out, Message.created_at >= since)
         .group_by(Message.lead_id)
@@ -173,7 +175,7 @@ def _first_reply_waits(session: Session, *, since: datetime) -> list[tuple[datet
         for_workspace(
             select(Message.lead_id, Message.direction, Message.created_at, went_out),
             Message,
-            DEFAULT_WORKSPACE_ID,
+            workspace_id,
         )
         .join(anchors, anchors.c.lead_id == Message.lead_id)
         .where(or_(anchors.c.anchor.is_(None), Message.created_at > anchors.c.anchor))

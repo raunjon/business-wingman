@@ -417,6 +417,7 @@
   var RETRY_CLOSED = 30000; // ms: after the browser gives up on the stream (a 401 after logout)
   var RECHECK = 5000; // ms: asking again while the server says the window is still open
   var source = null;
+  var of = ""; // the workspace the stream is of
   var ask = null; // the /live request that is out: {xhr, poller, lost}
   var askAgain = false; // something changed while it was out
   var WATCHDOG = 1000; // ms: a change dispatched in view must have started an ask by then
@@ -483,9 +484,21 @@
     });
   });
 
+  // The workspace the page shows (BW-126), as its poller names it; none on the default's.
+  function workspace() {
+    var params = poller();
+    return (params && params.get("ws")) || "";
+  }
+
   function connect() {
-    if (!window.EventSource || source || !document.getElementById("live")) return;
-    source = new EventSource("/events");
+    if (!window.EventSource || !document.getElementById("live")) return;
+    if (source && of === workspace()) return;
+    // A boosted link can bring a page of another workspace: its changes, not the last one's.
+    if (source) source.close();
+    window.wingmanPushed = false;
+    of = workspace();
+    var mine = new EventSource("/events" + (of ? "?ws=" + encodeURIComponent(of) : ""));
+    source = mine;
     source.addEventListener("open", function () {
       // What happened before the stream was up is asked for on the stream's first event, sent
       // once the server has read the cursor it compares against (events.py).
@@ -495,7 +508,7 @@
     source.addEventListener("error", function () {
       window.wingmanPushed = false;
       // The browser reconnects by itself after the stream's `retry`, unless it gave up.
-      if (source.readyState === EventSource.CLOSED) {
+      if (source === mine && mine.readyState === EventSource.CLOSED) {
         source = null;
         setTimeout(connect, RETRY_CLOSED);
       }
@@ -541,6 +554,7 @@
   // as they were when it was left. What changed since was announced while it was away, and
   // while the stream is up nothing polls: ask now, and set the deadline timer for it again.
   document.addEventListener("htmx:historyRestore", function () {
+    connect(); // the page may be another workspace's
     askWhenDue();
     changed();
   });
@@ -596,5 +610,21 @@
     if (!path || path.indexOf("/knowledge/live") !== 0) return;
     var title = document.getElementById("publish-title");
     if (title && title.value !== title.defaultValue) event.preventDefault();
+  });
+})();
+
+// An htmx action the server refused in a suspended workspace, or one whose knowledge isn't ready
+// (BW-126): htmx leaves an error's answer out of the page, so let this one in. The answer says where
+// (the end of the body); a new action takes the last notice away.
+(function () {
+  function clear() {
+    var old = document.getElementById("refused-notice");
+    if (old) old.remove();
+  }
+  document.addEventListener("htmx:beforeRequest", function (event) {
+    if (event.detail.requestConfig.verb !== "get") clear();
+  });
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    if (event.detail.xhr.getResponseHeader("X-Wingman-Refused")) event.detail.shouldSwap = true;
   });
 })();

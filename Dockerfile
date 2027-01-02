@@ -29,6 +29,7 @@ USER wingman
 
 ENV PATH=/app/.venv/bin:$PATH \
     KNOWLEDGE_DIR=/app/knowledge \
+    KNOWLEDGE_ROOT=/data/knowledge \
     DATABASE_URL=sqlite:////data/wingman.db \
     OFFERINGS_SAVED_COPY=/data/offerings.json
 

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.core.delivery import NOT_DELIVERED
 from wingman_leads.db.models import Draft, Lead, Message
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
+from wingman_leads.db.scope import for_workspace
 
 # The lead events that change what a reply should say (BW-93). Outcomes always do.
 EVENTS = frozenset({"payment_received", "cancelled"})
@@ -31,7 +31,7 @@ def waiting(session: Session, lead: Lead, now: datetime) -> None:
     from wingman_leads.core.worker import AUTO_SEND_FAILED
 
     pending = session.scalars(
-        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(Draft), Draft, lead.workspace_id).where(
             Draft.lead_id == lead.id, Draft.status == "pending"
         )
     ).all()
@@ -46,7 +46,7 @@ def waiting(session: Session, lead: Lead, now: datetime) -> None:
             session.add(_hold(draft, warning, now))
             held = True
     unanswered = session.scalar(
-        for_workspace(select(Message.id), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message.id), Message, lead.workspace_id)
         .where(
             Message.lead_id == lead.id,
             Message.direction == "in",
@@ -63,7 +63,7 @@ def _hold(draft: Draft, warning: str, now: datetime) -> Draft:
     """A held "reply not delivered" draft with no reply, carrying the superseded draft's
     warning, as `delivery.needs_answer_again` makes one."""
     return Draft(
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=draft.workspace_id,
         lead_id=draft.lead_id,
         reply="",
         needs_human=True,

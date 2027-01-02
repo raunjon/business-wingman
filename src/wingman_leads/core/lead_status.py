@@ -32,13 +32,13 @@ def for_lead(session: Session, lead: Lead, k: Knowledge) -> LeadStatus:
     if step is not None:
         stage = {"name": step.stage.name, "entered_at": step.at}
     events = session.scalars(
-        for_workspace(select(LeadEvent), LeadEvent, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(LeadEvent), LeadEvent, lead.workspace_id)
         .where(LeadEvent.lead_id == lead.id, LeadEvent.event.not_in(_HIDDEN_EVENTS))
         .order_by(LeadEvent.occurred_at.desc(), LeadEvent.id.desc())
         .limit(EVENTS_SHOWN)
     ).all()
     outcome = session.scalars(
-        for_workspace(select(LeadOutcome), LeadOutcome, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(LeadOutcome), LeadOutcome, lead.workspace_id)
         .where(LeadOutcome.lead_id == lead.id)
         .order_by(LeadOutcome.created_at.desc(), LeadOutcome.id.desc())
         .limit(1)
@@ -59,16 +59,18 @@ def for_lead(session: Session, lead: Lead, k: Knowledge) -> LeadStatus:
     )
 
 
-def mark(session: Session, lead_id: int) -> tuple[int, int]:
+def mark(
+    session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> tuple[int, int]:
     """The newest payment or cancellation and the newest outcome stored for the lead, by id:
     a different mark later means one of them arrived since."""
     event = session.scalar(
-        for_workspace(select(func.max(LeadEvent.id)), LeadEvent, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(LeadEvent.id)), LeadEvent, workspace_id).where(
             LeadEvent.lead_id == lead_id, LeadEvent.event.in_(redraft.EVENTS)
         )
     )
     outcome = session.scalar(
-        for_workspace(select(func.max(LeadOutcome.id)), LeadOutcome, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(LeadOutcome.id)), LeadOutcome, workspace_id).where(
             LeadOutcome.lead_id == lead_id
         )
     )

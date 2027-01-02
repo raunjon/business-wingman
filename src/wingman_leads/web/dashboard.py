@@ -15,11 +15,12 @@ from typing import Annotated
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wingman_leads.assistant.claude import BUDGET_REACHED
 from wingman_leads.assistant.models import model_label
 from wingman_leads.channels.base import SEND_FAILURES, ChannelError
 from wingman_leads.channels.whatsapp_cloud import delivery_failure
@@ -43,9 +44,16 @@ from wingman_leads.db.models import Draft, Lead, LeadEvent, Message
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace, get_in_workspace
 from wingman_leads.knowledge.check import RESERVED_CATEGORY
 from wingman_leads.knowledge.models import BUILTIN_SIGNALS, Faq, Knowledge, Offering, Section
-from wingman_leads.web.auth import require_login
+from wingman_leads.web.page_workspace import (
+    DASHBOARD,
+    chosen,
+    every,
+    holder_of,
+    page_path,
+    workspace_of,
+)
 
-router = APIRouter(dependencies=[Depends(require_login)])
+router = APIRouter(dependencies=DASHBOARD)
 
 # Why an action was refused, keyed by the `error` code in the redirect. Unknown codes show nothing.
 ERRORS = {
@@ -136,7 +144,7 @@ def lead_page(
     dismissed (BW-51). Plain links, so the card works without JavaScript. Opening it marks
     the chat read."""
     with request.app.state.deps.session_factory() as session:
-        mark_seen(session, lead_id)
+        mark_seen(session, lead_id, workspace_of(request))
         session.commit()
     view = draft if draft in DRAFT_VIEWS else "card"
     return _desk(request, lead_id, mode="lead", error=error, show=messages, draft_view=view)
@@ -165,15 +173,20 @@ def _desk(
     the list)."""
     deps = request.app.state.deps
     now = deps.clock()
-    k = deps.holder.current
+    workspace_id = workspace_of(request)
+    k = holder_of(request).current
     with deps.session_factory() as session:
-        live_from = cursor(session)
-        context, selected_id = _chat_list(session, k, now, selected_id, q, open_first)
+        live_from = cursor(session, workspace_id)
+        context, selected_id = _chat_list(
+            session, k, now, selected_id, q, open_first, workspace_id=workspace_id
+        )
         lead = None
         if selected_id is not None:
             try:
                 show = max(show, PAGE_OF_MESSAGES)
-                view = lead_view(session, selected_id, now=now, limit=show)
+                view = lead_view(
+                    session, selected_id, now=now, limit=show, workspace_id=workspace_id
+                )
             except LookupError:
                 raise HTTPException(404, "No such lead") from None
             lead = _lead(session, view, k, now, show, draft_view)
@@ -198,11 +211,13 @@ def _chat_list(
     selected_id: int | None,
     q: str | None,
     open_first: bool = False,
+    *,
+    workspace_id: int,
 ) -> tuple[dict, int | None]:
     """The chat list's part of the page, and which chat is open (the first waiting one, with
     `open_first`)."""
     zone = k.settings.zone
-    chats = all_chats(session, filters=ChatFilter(q=q) if q else None)
+    chats = all_chats(session, filters=ChatFilter(q=q) if q else None, workspace_id=workspace_id)
     # Waiting chats by priority (BW-42): high is direction C's "Urgent" group. Within a
     # group, the lead who has waited longest first; everyone else newest activity first.
     waiting = sorted(
@@ -261,16 +276,19 @@ def _reply_parts(
             draft_view = "none"
     else:
         draft_view = "none"
-    [chat] = all_chats(session, lead_ids=[view.lead.id])
+    workspace_id = view.lead.workspace_id
+    [chat] = all_chats(session, lead_ids=[view.lead.id], workspace_id=workspace_id)
     return {
         "draft": card,
         "draft_view": draft_view,
         "facts": [_fact(c, k) for c in draft.citations] if draft else [],
         "interest": _interest(view.lead),
-        "signals": [_signal(sig, k) for sig in signals.current(session, view.lead.id)],
-        "events": _lead_events(session, view.lead.id, now, k.settings.zone),
+        "signals": [
+            _signal(sig, k) for sig in signals.current(session, view.lead.id, workspace_id)
+        ],
+        "events": _lead_events(session, view.lead, now, k.settings.zone),
         "info": _info(view, chat, k, now, k.settings.zone),
-        "offering": _offering(lead_offerings.current(session, view.lead.id, k), k),
+        "offering": _offering(lead_offerings.current(session, view.lead.id, k, workspace_id), k),
         "stage": _stage(session, view.lead, k),
         "can_send_template": _can_send_template(view.lead, k),
         "conversion": _conversion(session, view.lead, k, now),
@@ -320,6 +338,9 @@ def _live_url(at: Cursor, lead: dict | None, *, q: str | None, desk: bool = True
         params["list"] = 1
         if q:
             params["q"] = q
+    if at.workspace_id != DEFAULT_WORKSPACE_ID:
+        # Whose page it is (BW-126), to tell when the dashboard shows another's.
+        params["ws"] = at.workspace_id
     if lead is not None:
         params |= {
             "lead": lead["lead_id"],
@@ -339,7 +360,7 @@ def _live_url(at: Cursor, lead: dict | None, *, q: str | None, desk: bool = True
 def default_live_url(request: Request) -> str:
     """The poller for a page other than the Desk: it keeps the nav's count and the title."""
     with request.app.state.deps.session_factory() as session:
-        return _live_url(cursor(session), None, q=None, desk=False)
+        return _live_url(cursor(session, workspace_of(request)), None, q=None, desk=False)
 
 
 @router.get("/live")
@@ -358,16 +379,21 @@ def live(
     viewing: int = 0,
     list: int = 0,  # noqa: A002 - the query parameter's name
     q: str | None = None,
+    ws: int = DEFAULT_WORKSPACE_ID,
 ) -> Response:
     """What changed since the page's cursor `c`: 204 when nothing did (one query). Otherwise a
     new poller and the changed parts: the chat list (`list`), the open chat's (`lead`) messages
     after `after`, delivery ticks that moved, and its reply box, but only when the owner hasn't
     typed in it (`typed`). Then a notice says what changed and their words stay. While the chat
-    is on screen (`viewing`), what arrives counts as read."""
+    is on screen (`viewing`), what arrives counts as read. A page of another workspace (`ws`)
+    than the one the dashboard shows now is told so, and nothing of it is touched (BW-126)."""
     deps = request.app.state.deps
+    workspace_id = workspace_of(request)
+    if ws != workspace_id:
+        return _elsewhere(request, ws)
     seen = Cursor.decode(c)
     with deps.session_factory() as session:
-        now_at = cursor(session)
+        now_at = cursor(session, workspace_id)
         now = deps.clock()
         # The reply window closes by the clock alone, with nothing written to the database.
         window_passed = closes is not None and now.timestamp() >= closes
@@ -376,20 +402,15 @@ def live(
         to_mark = lead is not None and bool(viewing) and not read
         if seen == now_at and not window_passed and not to_mark:
             return Response(status_code=204)
-        k = deps.holder.current
         q = (q or "").strip() or None
-        row = (
-            get_in_workspace(session, Lead, lead, DEFAULT_WORKSPACE_ID)
-            if lead is not None
-            else None
-        )
+        row = get_in_workspace(session, Lead, lead, workspace_id) if lead is not None else None
         if row is not None and viewing:
-            mark_seen(session, row.id)
+            mark_seen(session, row.id, workspace_id)
             session.commit()
-            now_at = cursor(session)
+            now_at = cursor(session, workspace_id)
         context: dict = {
             "waiting": session.scalar(
-                for_workspace(select(func.count()), Draft, DEFAULT_WORKSPACE_ID)
+                for_workspace(select(func.count()), Draft, workspace_id)
                 .select_from(Draft)
                 .where(Draft.status == "pending")
             ),
@@ -397,8 +418,12 @@ def live(
             "lead": None,
             "info_open": _info_open(request, row is not None),
         }
+        # Only the Desk needs the knowledge: any other page keeps up without it.
+        k = holder_of(request).current if list or row is not None else None
         if list:
-            context |= _chat_list(session, k, now, row.id if row else None, q)[0]
+            context |= _chat_list(
+                session, k, now, row.id if row else None, q, workspace_id=workspace_id
+            )[0]
         live_lead = None
         if row is not None:
             context |= _live_chat(
@@ -421,6 +446,24 @@ def live(
     return request.app.state.templates.TemplateResponse(request, "live_update.html", context)
 
 
+def _elsewhere(request: Request, page_id: int) -> Response:
+    """The notice for a page of workspace `page_id` when the dashboard shows another. Its poller
+    keeps asking for the same page, for everything (`c` blank) once it is that workspace's turn
+    again; without `closes` and with `read`, which would have it ask over and over meanwhile."""
+    params = {k: v for k, v in request.query_params.items() if k not in _NOT_ASKED_AGAIN}
+    context = {
+        "live_url": f"/live?{urlencode({**params, 'c': '', 'read': 1})}",
+        "page": next((w for w in every(request) if w.id == page_id), None),
+        "now": chosen(request),
+        "next": page_path(request),
+    }
+    return request.app.state.templates.TemplateResponse(request, "live_elsewhere.html", context)
+
+
+# The poller adds the last two to each ask itself.
+_NOT_ASKED_AGAIN = frozenset({"c", "read", "closes", "typed", "viewing"})
+
+
 def _live_chat(
     session: Session,
     lead: Lead,
@@ -438,18 +481,19 @@ def _live_chat(
 ) -> dict:
     """The open chat's part of a live update."""
     zone = k.settings.zone
+    workspace_id = lead.workspace_id
     pending = session.scalar(
-        for_workspace(select(Draft), Draft, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Draft), Draft, workspace_id)
         .where(Draft.lead_id == lead.id, Draft.status == "pending")
         .order_by(Draft.id.desc())
         .limit(1)
     )
     window_open = MessagingCore.window_open(lead, now)
-    new = messages_after(session, lead.id, after)
-    previous = get_in_workspace(session, Message, after, DEFAULT_WORKSPACE_ID) if after else None
+    new = messages_after(session, lead.id, after, workspace_id)
+    previous = get_in_workspace(session, Message, after, workspace_id) if after else None
     # The deliveries tally says that a tick moved, not which: redraw those the page shows.
     moved = seen is None or seen.deliveries != now_at.deliveries
-    ticks = delivered(session, lead.id, first + 1, after) if moved else []
+    ticks = delivered(session, lead.id, first + 1, after, workspace_id) if moved else []
     current = str(pending.id) if pending else "none"
     reply_changed = current != shown_draft or int(window_open) != shown_window
     out = {
@@ -470,7 +514,9 @@ def _live_chat(
         out |= {"notice": notice, "notice_link": notice_link}
     if reply_changed and not typed:
         # A new card (shown as a card, whatever the page's `?draft=` asked of the old one).
-        view = lead_view(session, lead.id, now=now, limit=PAGE_OF_MESSAGES)
+        view = lead_view(
+            session, lead.id, now=now, limit=PAGE_OF_MESSAGES, workspace_id=workspace_id
+        )
         out |= _reply_parts(session, view, k, now, "card")
     # The poller stays on what the reply box was made for until the box itself is replaced.
     live_lead = dict(out)
@@ -483,7 +529,7 @@ def _live_chat(
     # A lead moved or a suggestion confirmed, maybe in another tab (BW-74).
     offering_changed = seen is None or seen.offerings != now_at.offerings
     if offering_changed and "offering" not in out:
-        out["offering"] = _offering(lead_offerings.current(session, lead.id, k), k)
+        out["offering"] = _offering(lead_offerings.current(session, lead.id, k, workspace_id), k)
     # Rescored after a draft, by the hourly sweep or after a rules edit (BW-76).
     interest_changed = seen is None or seen.interest != now_at.interest
     out["interest"] = _interest(lead)
@@ -498,7 +544,7 @@ def _live_chat(
         out["stage"] = _stage(session, lead, k)
         out["can_send_template"] = _can_send_template(lead, k)
         out["conversion"] = _conversion(session, lead, k, now)
-        out["events"] = _lead_events(session, lead.id, now, zone)
+        out["events"] = _lead_events(session, lead, now, zone)
     return {
         "lead": out,
         "live_lead": live_lead,
@@ -567,11 +613,10 @@ def send_draft(
     goes as drafted.
     """
     deps = request.app.state.deps
+    workspace_id = workspace_of(request)
     with deps.session_factory() as session:
         lead_id = session.scalar(
-            for_workspace(select(Draft.lead_id), Draft, DEFAULT_WORKSPACE_ID).where(
-                Draft.id == draft_id
-            )
+            for_workspace(select(Draft.lead_id), Draft, workspace_id).where(Draft.id == draft_id)
         )
         if lead_id is None:
             raise HTTPException(404, "No such draft")
@@ -585,7 +630,7 @@ def send_draft(
             actions.approve(
                 session,
                 draft_id,
-                core=deps.core,
+                core=deps.core_for(workspace_id),
                 now=deps.clock(),
                 final_text=final_text,
                 decided_by="desk",
@@ -612,7 +657,7 @@ def send_draft(
             # in the composer: their edit, or the draft itself when they sent it as drafted.
             if final_text is None:
                 final_text = session.scalar(
-                    for_workspace(select(Draft.reply), Draft, DEFAULT_WORKSPACE_ID).where(
+                    for_workspace(select(Draft.reply), Draft, workspace_id).where(
                         Draft.id == draft_id
                     )
                 )
@@ -633,13 +678,18 @@ def send_draft(
 def reply(request: Request, lead_id: int, text: Annotated[str, Form()] = "") -> Response:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        _require_lead(session, lead_id)
+        _require_lead(session, lead_id, workspace_of(request))
         text = text.replace("\r\n", "\n")
         if not text.strip():
             return _refused(lead_id, "empty")
         try:
             actions.reply_myself(
-                session, lead_id, text.strip(), core=deps.core, now=deps.clock(), decided_by="desk"
+                session,
+                lead_id,
+                text.strip(),
+                core=deps.core_for(workspace_of(request)),
+                now=deps.clock(),
+                decided_by="desk",
             )
         except WindowClosed:
             return _refused(lead_id, "window_closed")
@@ -655,10 +705,12 @@ def choose_offering(
 ) -> Response:
     """The owner says which offering this lead is about (or confirms Wingman's suggestion)."""
     deps = request.app.state.deps
+    workspace_id = workspace_of(request)
+    k = holder_of(request).current
     with deps.session_factory() as session:
-        _require_lead(session, lead_id)
+        _require_lead(session, lead_id, workspace_of(request))
         try:
-            lead_offerings.choose(session, lead_id, offering_id, deps.holder.current, deps.clock())
+            lead_offerings.choose(session, lead_id, offering_id, k, deps.clock(), workspace_id)
         except ValueError:
             raise HTTPException(422, "No such offering") from None
         session.commit()
@@ -674,13 +726,15 @@ def record_event(request: Request, lead_id: int, event: Annotated[str, Form()] =
         raise HTTPException(422, "No such event")
     deps = request.app.state.deps
     now = deps.clock()
+    workspace_id = workspace_of(request)
+    k = holder_of(request).current
     with deps.session_factory() as session:
-        lead = get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID, with_for_update=True)
+        lead = get_in_workspace(session, Lead, lead_id, workspace_id, with_for_update=True)
         if lead is None:
             raise HTTPException(404, "No such lead")
         session.add(
             LeadEvent(
-                workspace_id=DEFAULT_WORKSPACE_ID,
+                workspace_id=workspace_id,
                 lead_id=lead_id,
                 external_id=f"{stages.DESK_PREFIX}{uuid.uuid4()}",
                 event=event,
@@ -688,7 +742,7 @@ def record_event(request: Request, lead_id: int, event: Annotated[str, Form()] =
             )
         )
         session.flush()
-        stages.advance(session, lead, deps.holder.current, now)
+        stages.advance(session, lead, k, now)
         redraft.waiting(session, lead, now)
         session.commit()
     return RedirectResponse(f"/leads/{lead_id}", status_code=303)
@@ -698,13 +752,19 @@ def record_event(request: Request, lead_id: int, event: Annotated[str, Form()] =
 def handled(request: Request, lead_id: int) -> Response:
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        _require_lead(session, lead_id)
-        actions.handled_outside(session, lead_id, now=deps.clock(), decided_by="desk")
+        _require_lead(session, lead_id, workspace_of(request))
+        actions.handled_outside(
+            session,
+            lead_id,
+            now=deps.clock(),
+            decided_by="desk",
+            workspace_id=workspace_of(request),
+        )
     return RedirectResponse("/", status_code=303)
 
 
-def _require_lead(session: Session, lead_id: int) -> None:
-    if get_in_workspace(session, Lead, lead_id, DEFAULT_WORKSPACE_ID) is None:
+def _require_lead(session: Session, lead_id: int, workspace_id: int) -> None:
+    if get_in_workspace(session, Lead, lead_id, workspace_id) is None:
         raise HTTPException(404, "No such lead")
 
 
@@ -848,7 +908,7 @@ def _stage(session: Session, lead: Lead, k: Knowledge) -> dict | None:
     with Mark paid / Cancelled; None when there's no path."""
     if k.path is None:
         return None
-    link = lead_offerings.current(session, lead.id, k)
+    link = lead_offerings.current(session, lead.id, k, lead.workspace_id)
     facts = lead_facts.for_lead(session, lead, link.offering if link else None, k)
     view = stages.stage_view(k.path, lead)
     if view is not None and not view["removed"]:
@@ -885,7 +945,7 @@ def _can_send_template(lead: Lead, k: Knowledge) -> bool:
 
 def _proposal(session: Session, lead: Lead, k: Knowledge) -> dict | None:
     """A template a stage proposes sending, waiting for the owner (BW-81)."""
-    row = template_sends.pending(session, lead.id)
+    row = template_sends.pending(session, lead.id, lead.workspace_id)
     if row is None or row.source != "stage":
         return None
     template = template_sends.pick(k, row.template)
@@ -923,11 +983,11 @@ def _facts(facts: lead_facts.Facts | None) -> dict | None:
 LEAD_EVENTS = 10
 
 
-def _lead_events(session: Session, lead_id: int, now: datetime, zone: ZoneInfo) -> list[dict]:
+def _lead_events(session: Session, lead: Lead, now: datetime, zone: ZoneInfo) -> list[dict]:
     """What the business's own system said happened to the lead (BW-73), newest first."""
     rows = session.scalars(
-        for_workspace(select(LeadEvent), LeadEvent, DEFAULT_WORKSPACE_ID)
-        .where(LeadEvent.lead_id == lead_id)
+        for_workspace(select(LeadEvent), LeadEvent, lead.workspace_id)
+        .where(LeadEvent.lead_id == lead.id)
         .order_by(LeadEvent.occurred_at.desc(), LeadEvent.id.desc())
         .limit(LEAD_EVENTS)
     )
@@ -1008,7 +1068,8 @@ def _notes_and_alerts(
     `failures` replaces the stored check failures (the card re-checks against knowledge now)."""
     alerts: list[str] = []
     notes: list[str] = [draft.needs_human_reason] if draft.needs_human_reason else []
-    if draft.error:
+    # The budget is a reason, already in the notes, and not a fault.
+    if draft.error and draft.error != BUDGET_REACHED:
         alerts.append(f"The assistant couldn't write a reply ({draft.error}).")
     for f in draft.check_failures if failures is None else failures:
         text = f.get("detail") or f.get("code", "")

@@ -16,6 +16,7 @@ from typing import Any
 
 import anthropic
 
+from wingman_leads.assistant.claude import PaidBy, payer
 from wingman_leads.assistant.models import DraftingChoice, supported_model
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE, FolderFiles
 from wingman_leads.setup_agent.prompt import SETUP_PROMPT_VERSION, SYSTEM_PROMPT, USER_TURN
@@ -89,6 +90,8 @@ class SetupRun:
     cache_write_tokens: int = 0
     # Each Claude response's usage (`core.spend.response_usage`), for the spend ledger.
     calls: list[dict] = field(default_factory=list)
+    # Whose key they were made with (BW-125).
+    paid_by: PaidBy = "host"
 
     @property
     def cost_usd(self) -> float | None:
@@ -116,7 +119,7 @@ def run_setup(
     files: FolderFiles,
     offerings_json: bytes | None = None,
 ) -> SetupRun:
-    run = SetupRun(model=choice.model, effort=choice.effort)
+    run = SetupRun(model=choice.model, effort=choice.effort, paid_by=payer(client))
     tools = _Tools(files, offerings_json, run)
     messages: list[dict[str, Any]] = [{"role": "user", "content": USER_TURN}]
     request = _request(choice)

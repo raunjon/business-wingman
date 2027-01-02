@@ -2,7 +2,7 @@
 checked like any save but not live. Leads keep getting the live knowledge until the draft is
 published and merged on GitHub (BW-115).
 
-One draft per Wingman, kept as a `KnowledgeDraft` row with the draft's text of each file it
+One draft per workspace, kept as a `KnowledgeDraft` row with the draft's text of each file it
 changes. A save checks the whole draft set (the live files with the draft's changes) with
 `check_knowledge`, refuses a stale edit, commits through GitHub's Git Data API and only then
 records the new head: a GitHub failure leaves the row as it was, never pointing at a commit
@@ -19,7 +19,7 @@ removed. Every change to the row sends `knowledge.draft_changed` in the same tra
 import difflib
 import logging
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -47,6 +47,10 @@ NOT_SYNCED = (
     "Press Reload on the Settings page once GitHub can be reached."
 )
 NO_DRAFT = "There is no knowledge draft to publish."
+BRANCH_IN_USE = (
+    "Pull request #{number} on GitHub is still open from the branch a new draft would use, so "
+    "nothing was saved: merge or close it there first."
+)
 NOT_REBASED = (
     "The draft couldn't be rebased onto the newest base, so it wasn't published. Try again "
     "once GitHub can be reached."
@@ -155,6 +159,8 @@ class DraftStore:
         base_branch: str = "main",
         labels: Sequence[str] = (),
         link: str = "",
+        workspace_id: int = DEFAULT_WORKSPACE_ID,
+        events_on: Callable[[Session], bool] | None = None,
     ):
         self._holder = holder
         self._sessions = sessions
@@ -165,13 +171,20 @@ class DraftStore:
         self._base_branch = base_branch
         self._labels = [label for label in labels if label]
         self._link = link
+        # Whose draft and PRs these are (BW-122); `events_on`: as `versions.VersionLog`'s.
+        self._workspace_id = workspace_id
+        self._events_on = events_on
         self._lock = threading.Lock()
+
+    def paused(self) -> threading.Lock:
+        """The lock every draft operation takes: held (`with`), none is under way."""
+        return self._lock
 
     # -- reading ---------------------------------------------------------------------------------
 
     def view(self) -> DraftView | None:
         with self._sessions() as session:
-            row = _row(session)
+            row = self._row(session)
             if row is None:
                 return None
             _, live = self._holder.live_snapshot()
@@ -180,7 +193,7 @@ class DraftStore:
     def draft_set(self) -> dict[str, bytes]:
         """The live files with the draft's changes on top (the live files with no draft)."""
         with self._sessions() as session:
-            row = _row(session)
+            row = self._row(session)
             files = dict(row.files) if row is not None else {}
         _, live = self._holder.live_snapshot()
         return _overlay(live, files)
@@ -193,7 +206,7 @@ class DraftStore:
         """`name` as the editor should open it: the draft's text when the draft changes it, the
         live file's otherwise; its `file_version`; and whether it is the draft's."""
         with self._sessions() as session:
-            row = _row(session)
+            row = self._row(session)
             if row is not None and name in row.files:
                 content = _bytes(row.files[name])
                 return content, file_version(content), True
@@ -205,13 +218,13 @@ class DraftStore:
         """The draft's pull request: the open (or opening) one, else the newest one opened for
         this draft (a PR closed without merging still shows). None with no draft."""
         with self._sessions() as session:
-            row = _row(session)
+            row = self._row(session)
             if row is None:
                 return None
             pull = (
-                _open_pull(session, row.branch)
+                self._open_pull(session, row.branch)
                 or session.scalars(
-                    for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
+                    for_workspace(select(KnowledgePull), KnowledgePull, self._workspace_id)
                     .where(
                         KnowledgePull.kind == "draft",
                         KnowledgePull.branch == row.branch,
@@ -228,7 +241,7 @@ class DraftStore:
         """The newest merged draft PR, for the page once its draft is gone."""
         with self._sessions() as session:
             pull = session.scalars(
-                for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
+                for_workspace(select(KnowledgePull), KnowledgePull, self._workspace_id)
                 .where(KnowledgePull.kind == "draft", KnowledgePull.state == "merged")
                 .order_by(KnowledgePull.updated_at.desc(), KnowledgePull.id.desc())
                 .limit(1)
@@ -253,8 +266,8 @@ class DraftStore:
             if base is None:
                 return self._refused([NOT_SYNCED])
             with self._sessions() as session:
-                row = _row(session)
-                if row is not None and _open_pull(session, row.branch) is not None:
+                row = self._row(session)
+                if row is not None and self._open_pull(session, row.branch) is not None:
                     return self._refused([PUBLISHED], code="published")
                 draft_files = dict(row.files) if row is not None else {}
             current = _bytes(draft_files[name]) if name in draft_files else live.get(name)
@@ -283,8 +296,8 @@ class DraftStore:
             if base is None:
                 return self._refused([NOT_SYNCED])
             with self._sessions() as session:
-                row = _row(session)
-                if row is not None and _open_pull(session, row.branch) is not None:
+                row = self._row(session)
+                if row is not None and self._open_pull(session, row.branch) is not None:
                     return self._refused([PUBLISHED], code="published")
             draft = _overlay(live, row.files if row is not None else {})
             changes = {n: raw.get(n) for n in FILES if raw.get(n) != draft.get(n)}
@@ -297,9 +310,14 @@ class DraftStore:
 
     def discard(self) -> DraftResult:
         """Delete the draft branch, then the record. A GitHub failure keeps both."""
+        from wingman_leads.knowledge.holder import RETIRED
+
         with self._lock:
+            if self._holder.retired:
+                # The record is the new holder's now, perhaps of a draft in another repo.
+                return self._refused([RETIRED], code="retired")
             with self._sessions() as session:
-                row = _row(session)
+                row = self._row(session)
             return self._remove(row, "knowledge draft discarded")
 
     def publish(self, title: str | None = None) -> PublishResult:
@@ -310,13 +328,17 @@ class DraftStore:
         PR row is reserved before GitHub is asked: on an unknown outcome it stays `opening` and
         `follow()` looks the PR up by branch; only a sure failure removes it. A draft that already
         has an open PR answers with it (further saves update that PR)."""
+        from wingman_leads.knowledge.holder import RETIRED
+
         result = self._holder.sync()
         with self._lock:
+            if self._holder.retired:
+                return PublishResult(ok=False, errors=[RETIRED], code="retired")
             with self._sessions() as session:
-                row = _row(session)
+                row = self._row(session)
                 if row is None:
                     return PublishResult(ok=False, errors=[NO_DRAFT], code="no_draft")
-                existing = _open_pull(session, row.branch)
+                existing = self._open_pull(session, row.branch)
                 if existing is not None:
                     if existing.state == "opening":
                         return PublishResult(
@@ -359,7 +381,7 @@ class DraftStore:
                 body = self._body(row)
                 now = utcnow()
                 pull = KnowledgePull(
-                    workspace_id=DEFAULT_WORKSPACE_ID,
+                    workspace_id=self._workspace_id,
                     kind="draft",
                     branch=row.branch,
                     title=title,
@@ -379,13 +401,13 @@ class DraftStore:
             except GitHubError as exc:
                 log.warning("knowledge draft not published: %s", exc)
                 with self._sessions() as session:
-                    stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
+                    stored = get_in_workspace(session, KnowledgePull, pull_id, self._workspace_id)
                     if stored is not None:
                         session.delete(stored)
                         session.commit()
                 return PublishResult(ok=False, errors=[str(exc)], code="github")
             with self._sessions() as session:
-                stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
+                stored = get_in_workspace(session, KnowledgePull, pull_id, self._workspace_id)
                 _record_pull(stored, opened)
                 session.commit()
                 view = _pull_view(stored)
@@ -401,8 +423,8 @@ class DraftStore:
         cleared, announced), so the save starts a new draft on the merged knowledge instead of
         landing on the published one. A GitHub failure leaves it to `_commit`'s own check."""
         with self._sessions() as session:
-            row = _row(session)
-            pull = _open_pull(session, row.branch) if row is not None else None
+            row = self._row(session)
+            pull = self._open_pull(session, row.branch) if row is not None else None
             if pull is None or pull.state != "open":
                 return
             pull_id, number = pull.id, pull.number
@@ -439,7 +461,7 @@ class DraftStore:
         with self._lock:
             base, live = self._holder.live_snapshot()
             with self._sessions() as session:
-                pull = _open_kind(session, kind)
+                pull = self._open_kind(session, kind)
                 existing = _pull_view(pull) if pull is not None and pull.state == "open" else None
             head = None
             if existing is not None and base is not None:
@@ -447,7 +469,7 @@ class DraftStore:
             elif after is not None and base is not None:
                 # A new PR will start from the PR it is built on, brought up to date.
                 with self._sessions() as session:
-                    needed = _open_kind(session, after)
+                    needed = self._open_kind(session, after)
                     needed = _pull_view(needed) if needed and needed.state == "open" else None
                 if needed is not None:
                     head = self._caught_up(needed, base, None)
@@ -469,7 +491,7 @@ class DraftStore:
         target = base
         if after is not None:
             with self._sessions() as session:
-                needed = _open_kind(session, after)
+                needed = self._open_kind(session, after)
                 needed = _pull_view(needed) if needed and needed.state == "open" else None
             if needed is not None:
                 # The PR it is built on, itself brought up to date with live first, so its
@@ -485,7 +507,7 @@ class DraftStore:
             head = merged or self._writer.get_pull(pull.number).head_commit or head
             log.info("knowledge change %s: PR #%s brought up to date", pull.kind, pull.number)
         with self._sessions() as session:
-            stored = get_in_workspace(session, KnowledgePull, pull.id, DEFAULT_WORKSPACE_ID)
+            stored = get_in_workspace(session, KnowledgePull, pull.id, self._workspace_id)
             if stored is not None and stored.head_commit != head:
                 stored.head_commit = head
                 stored.updated_at = utcnow()
@@ -523,13 +545,13 @@ class DraftStore:
             if base is None:
                 return PublishResult(ok=False, errors=[NOT_SYNCED], code="github")
             with self._sessions() as session:
-                pull = _open_kind(session, kind)
+                pull = self._open_kind(session, kind)
                 if pull is not None and pull.state == "opening":
                     return PublishResult(
                         ok=False, pull=_pull_view(pull), errors=[PUBLISH_PENDING], code="pending"
                     )
                 existing = _pull_view(pull) if pull is not None else None
-                needed = _open_kind(session, after) if after is not None else None
+                needed = self._open_kind(session, after) if after is not None else None
                 needed = _pull_view(needed) if needed and needed.state == "open" else None
             others = {n: c for n, c in live.items() if n not in FILES}
             overlay, start_from, built_on = dict(live), base, None
@@ -621,7 +643,7 @@ class DraftStore:
             log.warning("knowledge change not committed: %s", exc)
             return PublishResult(ok=False, errors=[str(exc)], code="github")
         with self._sessions() as session:
-            stored = get_in_workspace(session, KnowledgePull, pull.id, DEFAULT_WORKSPACE_ID)
+            stored = get_in_workspace(session, KnowledgePull, pull.id, self._workspace_id)
             stored.head_commit = head
             stored.updated_at = utcnow()
             session.commit()
@@ -636,7 +658,7 @@ class DraftStore:
         stamp = f"wingman/{kind}-{now:%Y%m%d-%H%M}"
         with self._sessions() as session:
             stored = KnowledgePull(
-                workspace_id=DEFAULT_WORKSPACE_ID,
+                workspace_id=self._workspace_id,
                 kind=kind,
                 branch=stamp,
                 title=title[:200],
@@ -667,7 +689,7 @@ class DraftStore:
             self._writer.set_branch(branch, head)
             with self._sessions() as session:
                 get_in_workspace(
-                    session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID
+                    session, KnowledgePull, pull_id, self._workspace_id
                 ).head_commit = head
                 session.commit()
             opened = self._writer.create_pull(branch, self._base_branch, title[:200], body)
@@ -678,13 +700,13 @@ class DraftStore:
         except GitHubError as exc:
             log.warning("knowledge change %s not opened: %s", kind, exc)
             with self._sessions() as session:
-                stale = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
+                stale = get_in_workspace(session, KnowledgePull, pull_id, self._workspace_id)
                 if stale is not None:
                     session.delete(stale)
                     session.commit()
             return PublishResult(ok=False, errors=[str(exc)], code="github")
         with self._sessions() as session:
-            stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
+            stored = get_in_workspace(session, KnowledgePull, pull_id, self._workspace_id)
             _record_pull(stored, opened)
             session.commit()
             view = _pull_view(stored)
@@ -700,7 +722,7 @@ class DraftStore:
         others, for the Knowledge page's list."""
         with self._sessions() as session:
             rows = session.scalars(
-                for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
+                for_workspace(select(KnowledgePull), KnowledgePull, self._workspace_id)
                 .where(KnowledgePull.kind != "draft")
                 .order_by(KnowledgePull.id.desc())
                 .limit(20)
@@ -713,7 +735,7 @@ class DraftStore:
         """Every knowledge PR Wingman opened, the draft's too, newest first, as stored (the
         webhook and the sync keep the rows current; nothing here asks GitHub). Only the open
         and opening ones unless `every`."""
-        query = for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID).order_by(
+        query = for_workspace(select(KnowledgePull), KnowledgePull, self._workspace_id).order_by(
             KnowledgePull.id.desc()
         )
         if not every:
@@ -731,7 +753,7 @@ class DraftStore:
             with self._sessions() as session:
                 ids = list(
                     session.scalars(
-                        for_workspace(select(KnowledgePull.id), KnowledgePull, DEFAULT_WORKSPACE_ID)
+                        for_workspace(select(KnowledgePull.id), KnowledgePull, self._workspace_id)
                         .where(KnowledgePull.state.in_(("opening", "open")))
                         .order_by(KnowledgePull.id)
                     )
@@ -765,7 +787,7 @@ class DraftStore:
     def _published_merged(self, branch: str) -> bool:
         """Whether `branch`'s open PR has merged on GitHub (or can't be checked: unsafe)."""
         with self._sessions() as session:
-            pull = _open_pull(session, branch)
+            pull = self._open_pull(session, branch)
             if pull is None:
                 return False
             if pull.state == "opening":
@@ -780,8 +802,10 @@ class DraftStore:
     def _check_pull(self, pull_id: int) -> PullRequest | None:
         """Bring one PR row up to date with GitHub. Returns GitHub's PR when it has merged and
         the row isn't marked yet (the caller finishes it outside the lock); None otherwise."""
+        if self._holder.retired:
+            return None  # the row may be another repo's: its number means nothing in this one
         with self._sessions() as session:
-            stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
+            stored = get_in_workspace(session, KnowledgePull, pull_id, self._workspace_id)
             if stored is None or stored.state not in ("opening", "open"):
                 return None
             if stored.state == "opening":
@@ -793,7 +817,7 @@ class DraftStore:
                 known = set(
                     session.scalars(
                         for_workspace(
-                            select(KnowledgePull.number), KnowledgePull, DEFAULT_WORKSPACE_ID
+                            select(KnowledgePull.number), KnowledgePull, self._workspace_id
                         ).where(KnowledgePull.number.is_not(None))
                     )
                 )
@@ -839,14 +863,16 @@ class DraftStore:
             log.warning("merged knowledge PR #%d not live yet: %s", pr.number, result.errors)
             return
         with self._lock:
+            if self._holder.retired:
+                return  # the new holder follows what is still open
             with self._sessions() as session:
-                stored = get_in_workspace(session, KnowledgePull, pull_id, DEFAULT_WORKSPACE_ID)
+                stored = get_in_workspace(session, KnowledgePull, pull_id, self._workspace_id)
                 if stored is None or stored.state != "open":
                     return
                 now = utcnow()
                 _record_pull(stored, pr, state="merged")
                 stored.updated_at = now
-                row = _row(session)
+                row = self._row(session)
                 if row is not None and row.branch == stored.branch and stored.kind == "draft":
                     # The draft was frozen while its PR was open, so what merged is all of it
                     # (with whatever reviewers changed on GitHub): nothing of it stays a draft.
@@ -862,6 +888,7 @@ class DraftStore:
                         "version": self._holder.current.version,
                     },
                     now,
+                    **self._to(session),
                 )
                 session.commit()
         log.info("knowledge PR #%d merged and live", pr.number)
@@ -912,6 +939,12 @@ class DraftStore:
             commit_changes = changes
             base = row.base_commit
         try:
+            if row is None:
+                # A new draft resets its branch, so not one with a pull request still open: one
+                # left behind when the knowledge's source changed, or opened by hand.
+                pr = self._writer.find_pull(self.branch, state="open")
+                if pr is not None:
+                    return self._refused([BRANCH_IN_USE.format(number=pr.number)], code="github")
             head = self._writer.commit_files(
                 parent, self._folder, commit_changes, message, self._author
             )
@@ -926,11 +959,11 @@ class DraftStore:
 
         changed = [n for n in FILES if n in files and _bytes(files[n]) != live.get(n)]
         with self._sessions() as session:
-            stored = _row(session)
+            stored = self._row(session)
             now = utcnow()
             if stored is None:
                 stored = KnowledgeDraft(
-                    workspace_id=DEFAULT_WORKSPACE_ID, branch=self.branch, created_at=now
+                    workspace_id=self._workspace_id, branch=self.branch, created_at=now
                 )
                 session.add(stored)
             stored.base_commit = base
@@ -944,7 +977,7 @@ class DraftStore:
             stored.state = "conflict" if conflicts else "open"
             stored.updated_at = now
             session.flush()
-            _announce(session, changed, knowledge.version, [], stored.state, now)
+            self._announce(session, changed, knowledge.version, [], stored.state, now)
             session.commit()
         log.info("knowledge draft: %s committed (%s)", saved or "restored files", head[:7])
         return DraftResult(ok=True, version=knowledge.version)
@@ -954,10 +987,10 @@ class DraftStore:
         if base is None:
             return
         with self._sessions() as session:
-            row = _row(session)
+            row = self._row(session)
             if row is None or row.base_commit == base:
                 return
-            if _open_pull(session, row.branch) is not None:
+            if self._open_pull(session, row.branch) is not None:
                 # Published: the PR's branch is GitHub's now (reviewers push to it, Update branch
                 # brings the base in), and the draft is frozen until it merges or closes.
                 return
@@ -998,7 +1031,7 @@ class DraftStore:
         ):
             return  # still conflicted, and nothing about the draft changed
         with self._sessions() as session:
-            stored = _row(session)
+            stored = self._row(session)
             if stored is None:
                 return
             now = utcnow()
@@ -1013,7 +1046,7 @@ class DraftStore:
             stored.state = "conflict" if conflicts else "open"
             stored.updated_at = now
             session.flush()
-            _announce(session, changed, version, problems, stored.state, now)
+            self._announce(session, changed, version, problems, stored.state, now)
             session.commit()
         if conflicts:
             log.warning("knowledge draft conflicts with the new base: %s", ", ".join(conflicts))
@@ -1030,13 +1063,13 @@ class DraftStore:
             log.warning("empty knowledge draft's branch not deleted: %s", exc)
             return self._refused([str(exc)], code="github")
         with self._sessions() as session:
-            stored = _row(session)
+            stored = self._row(session)
             if stored is not None:
                 now = utcnow()
                 # Deleting the branch closes its PR on GitHub: retire the row with the draft,
                 # so the next draft on the same branch opens a PR of its own.
                 for pull in session.scalars(
-                    for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID).where(
+                    for_workspace(select(KnowledgePull), KnowledgePull, self._workspace_id).where(
                         KnowledgePull.kind == "draft",
                         KnowledgePull.branch == stored.branch,
                         KnowledgePull.state.in_(("opening", "open")),
@@ -1044,13 +1077,105 @@ class DraftStore:
                 ):
                     pull.state, pull.updated_at = "closed", now
                 session.delete(stored)
-                _announce(session, [], None, [], "discarded", now)
+                self._announce(session, [], None, [], "discarded", now)
                 session.commit()
         log.info(why)
         return DraftResult(ok=True, version=self._holder.current.version)
 
     def _refused(self, errors: list[str], code: str | None = None) -> DraftResult:
         return DraftResult(ok=False, version=self._holder.current.version, errors=errors, code=code)
+
+    # -- this workspace's rows ---------------------------------------------------------------------
+
+    def _to(self, session: Session) -> dict:
+        """Whose events these are, and whether that workspace has somewhere to send them."""
+        on = self._events_on(session) if self._events_on is not None else None
+        return {"workspace_id": self._workspace_id, "on": on}
+
+    def _row(self, session: Session) -> KnowledgeDraft | None:
+        return session.scalars(
+            for_workspace(select(KnowledgeDraft), KnowledgeDraft, self._workspace_id)
+            .order_by(KnowledgeDraft.id)
+            .limit(1)
+        ).first()
+
+    def _open_pull(self, session: Session, branch: str) -> KnowledgePull | None:
+        return session.scalars(
+            for_workspace(select(KnowledgePull), KnowledgePull, self._workspace_id)
+            .where(KnowledgePull.branch == branch, KnowledgePull.state.in_(("opening", "open")))
+            .order_by(KnowledgePull.id.desc())
+            .limit(1)
+        ).first()
+
+    def _open_kind(self, session: Session, kind: str) -> KnowledgePull | None:
+        return session.scalars(
+            for_workspace(select(KnowledgePull), KnowledgePull, self._workspace_id)
+            .where(KnowledgePull.kind == kind, KnowledgePull.state.in_(("opening", "open")))
+            .order_by(KnowledgePull.id.desc())
+            .limit(1)
+        ).first()
+
+    def _announce(
+        self,
+        session: Session,
+        files: list[str],
+        version: str | None,
+        problems: list[str],
+        state: str,
+        at: datetime,
+    ) -> None:
+        from wingman_leads.core import events  # core imports knowledge
+
+        events.emit_global(
+            session,
+            "knowledge.draft_changed",
+            {
+                "files": files,
+                "version": version,
+                "checks": "failed" if problems else "passed",
+                "state": state,
+            },
+            at,
+            **self._to(session),
+        )
+
+
+def repo_source(repo: str | None, branch: str, path: str) -> tuple[str, str, str] | None:
+    """What a draft and its pull requests are made on: the repo (GitHub ignores case), its base
+    branch and the folder in it. None without a repo."""
+    return (repo.lower(), branch, path) if repo else None
+
+
+def leave_repo(
+    session: Session,
+    workspace_id: int,
+    now: datetime,
+    events_on: Callable[[Session], bool] | None = None,
+) -> None:
+    """The workspace's knowledge has another `repo_source` now, or none (BW-122): another repo, or
+    another base branch or folder of the same one. Its draft and pull requests are the old one's:
+    the draft's record goes (its branch stays on GitHub), or the next save would build on it and
+    carry the old folder's changes along; and the pull requests are followed no more, as their
+    numbers are the old repo's and their merges go to the old base. Not committed."""
+    from wingman_leads.core import events  # core imports knowledge
+
+    for pull in session.scalars(
+        for_workspace(select(KnowledgePull), KnowledgePull, workspace_id).where(
+            KnowledgePull.state.in_(("opening", "open"))
+        )
+    ):
+        pull.state, pull.updated_at = "closed", now
+    rows = session.scalars(for_workspace(select(KnowledgeDraft), KnowledgeDraft, workspace_id))
+    for row in rows.all():
+        session.delete(row)
+        events.emit_global(
+            session,
+            "knowledge.draft_changed",
+            {"files": [], "version": None, "checks": "passed", "state": "discarded"},
+            now,
+            workspace_id=workspace_id,
+            on=events_on(session) if events_on is not None else None,
+        )
 
 
 def _conflict_message(what: str) -> str:
@@ -1062,24 +1187,6 @@ def _conflict_message(what: str) -> str:
         f"A pull request of Wingman's can't take in what changed since it was opened ({what}). "
         "Merge or close it on GitHub, then try again."
     )
-
-
-def _open_kind(session: Session, kind: str) -> KnowledgePull | None:
-    return session.scalars(
-        for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
-        .where(KnowledgePull.kind == kind, KnowledgePull.state.in_(("opening", "open")))
-        .order_by(KnowledgePull.id.desc())
-        .limit(1)
-    ).first()
-
-
-def _open_pull(session: Session, branch: str) -> KnowledgePull | None:
-    return session.scalars(
-        for_workspace(select(KnowledgePull), KnowledgePull, DEFAULT_WORKSPACE_ID)
-        .where(KnowledgePull.branch == branch, KnowledgePull.state.in_(("opening", "open")))
-        .order_by(KnowledgePull.id.desc())
-        .limit(1)
-    ).first()
 
 
 def _record_pull(stored: KnowledgePull, pr: PullRequest, state: str | None = None) -> None:
@@ -1110,14 +1217,6 @@ def _pull_view(pull: KnowledgePull) -> PullView:
 def _default_title(changed: Sequence[str]) -> str:
     title = "Knowledge: " + ", ".join(changed)
     return title if len(title) <= 200 else title[:197] + "..."
-
-
-def _row(session: Session) -> KnowledgeDraft | None:
-    return session.scalars(
-        for_workspace(select(KnowledgeDraft), KnowledgeDraft, DEFAULT_WORKSPACE_ID)
-        .order_by(KnowledgeDraft.id)
-        .limit(1)
-    ).first()
 
 
 def _settle(
@@ -1182,27 +1281,4 @@ def _view(row: KnowledgeDraft, live: Mapping[str, bytes]) -> DraftView:
         files=files,
         updated_at=row.updated_at,
         created_at=row.created_at,
-    )
-
-
-def _announce(
-    session: Session,
-    files: list[str],
-    version: str | None,
-    problems: list[str],
-    state: str,
-    at: datetime,
-) -> None:
-    from wingman_leads.core import events  # core imports knowledge
-
-    events.emit_global(
-        session,
-        "knowledge.draft_changed",
-        {
-            "files": files,
-            "version": version,
-            "checks": "failed" if problems else "passed",
-            "state": state,
-        },
-        at,
     )

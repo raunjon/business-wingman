@@ -58,6 +58,12 @@ AREAS: list[tuple[str, str, tuple[str, ...]]] = [
         "The Overview's numbers and the outgoing events (EVENTS_URL) still waiting or dead.",
         ("/api/metrics", "/api/events"),
     ),
+    (
+        "Admin",
+        "For the host, with its admin key: make, change, suspend and resume workspaces, make "
+        "and revoke their keys, and see what each spent on Claude.",
+        ("/api/admin",),
+    ),
 ]
 
 _METHODS = {"get", "post", "put", "patch", "delete"}

@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from wingman_leads.assistant.claude import PaidBy
+
 if TYPE_CHECKING:
     from wingman_leads.knowledge.models import SignalDef
 
@@ -134,3 +136,5 @@ class DraftOutcome(BaseModel):
     # Each response's usage, one per attempt (`core.spend.response_usage`), for the spend
     # ledger (BW-85).
     calls: list[dict] = []
+    # Whose key the calls were made with (BW-125).
+    paid_by: PaidBy = "host"

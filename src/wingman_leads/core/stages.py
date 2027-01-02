@@ -22,6 +22,7 @@ Each move is a `LeadStage` row (which becomes the `lead.stage_changed` event) an
 lead (`stage`, `stage_entered_at`, `stage_reason`).
 """
 
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -71,24 +72,25 @@ def watch(factory: sessionmaker) -> None:
 
 
 def _mark_due(session: Session, _context) -> None:
-    lead_ids = {
-        obj.lead_id
-        for obj in session.new
-        if isinstance(obj, Message | LeadSignal | LeadEvent) and obj.lead_id is not None
-    }
-    if lead_ids:
+    due: dict[int, set[int]] = defaultdict(set)
+    for obj in session.new:
+        if isinstance(obj, Message | LeadSignal | LeadEvent) and obj.lead_id is not None:
+            due[obj.workspace_id].add(obj.lead_id)
+    for workspace_id, lead_ids in due.items():
         session.connection().execute(
-            for_workspace(update(Lead.__table__), Lead, DEFAULT_WORKSPACE_ID)
+            for_workspace(update(Lead.__table__), Lead, workspace_id)
             .where(Lead.__table__.c.id.in_(sorted(lead_ids)))
             .values(stage_due=True)
         )
 
 
-def update_due(session: Session, k: Knowledge, now: datetime) -> int:
-    """Work out the stage of every lead marked due, up to `SWEEP_BATCH`. A lead another pass
-    holds is skipped and left for the next. Returns how many were looked at."""
+def update_due(
+    session: Session, k: Knowledge, now: datetime, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> int:
+    """Work out the stage of every lead of the workspace marked due, up to `SWEEP_BATCH`. A
+    lead another pass holds is skipped and left for the next. Returns how many were looked at."""
     leads = session.scalars(
-        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Lead), Lead, workspace_id)
         .where(Lead.stage_due.is_(True))
         .order_by(Lead.id)
         .limit(SWEEP_BATCH)
@@ -103,7 +105,7 @@ def advance(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[L
     """Move `lead` as far along the path as what happened to it says; return the moves."""
     # Cleared with an UPDATE: the flag was set by one the loaded lead may not have seen.
     session.execute(
-        for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
+        for_workspace(update(Lead), Lead, lead.workspace_id)
         .where(Lead.id == lead.id)
         .values(stage_due=False)
     )
@@ -114,7 +116,7 @@ def advance(session: Session, lead: Lead, k: Knowledge, now: datetime) -> list[L
     moves = []
     for step in steps:
         row = LeadStage(
-            workspace_id=DEFAULT_WORKSPACE_ID,
+            workspace_id=lead.workspace_id,
             lead_id=lead.id,
             stage=step.stage.id,
             previous_stage=lead.stage,
@@ -151,7 +153,7 @@ def due_step(session: Session, lead: Lead, k: Knowledge) -> Step | None:
 
 def _new_steps(session: Session, lead: Lead, path: ConversionPath) -> list[Step]:
     """The stages the lead enters from where it is now, oldest first."""
-    steps = replay(path, triggers(session, lead.id))
+    steps = replay(path, triggers(session, lead.id, lead.workspace_id))
     current = index(path, lead.stage)
     if lead.stage is not None and current is None:
         # The path no longer has the lead's stage: only what happened since can move it.
@@ -194,11 +196,13 @@ def index(path: ConversionPath, stage_id: str | None) -> int | None:
     return next((i for i, s in enumerate(path.stages) if s.id == stage_id), None)
 
 
-def triggers(session: Session, lead_id: int) -> list[Trigger]:
+def triggers(
+    session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> list[Trigger]:
     """Everything that happened to the lead that a stage can start on."""
     found: list[Trigger] = []
     first = session.scalars(
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message), Message, workspace_id)
         .where(Message.lead_id == lead_id, Message.direction == "in")
         .order_by(Message.created_at, Message.id)
         .limit(1)
@@ -208,7 +212,7 @@ def triggers(session: Session, lead_id: int) -> list[Trigger]:
             Trigger(first.created_at, "first_message", None, (0, first.id), "First message")
         )
     for m in session.scalars(
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(Message), Message, workspace_id).where(
             Message.lead_id == lead_id, Message.direction == "out", Message.template.is_not(None)
         )
     ):
@@ -218,7 +222,7 @@ def triggers(session: Session, lead_id: int) -> list[Trigger]:
             )
         )
     for s in session.scalars(
-        for_workspace(select(LeadSignal), LeadSignal, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadSignal), LeadSignal, workspace_id).where(
             LeadSignal.lead_id == lead_id
         )
     ):
@@ -226,7 +230,7 @@ def triggers(session: Session, lead_id: int) -> list[Trigger]:
             Trigger(s.created_at, "signal", s.type, (1, s.id), f"Signal {s.type}: “{s.quote}”")
         )
     for e in session.scalars(
-        for_workspace(select(LeadEvent), LeadEvent, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadEvent), LeadEvent, workspace_id).where(
             LeadEvent.lead_id == lead_id
         )
     ):

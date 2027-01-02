@@ -7,7 +7,7 @@ from datetime import datetime
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
 from wingman_leads.core import lead_offerings, priority, stages
@@ -16,9 +16,9 @@ from wingman_leads.core.priority import chat_priority
 from wingman_leads.core.views import PER_PAGE, ChatFilter, ChatSummary, all_chats, count_chats
 from wingman_leads.knowledge.check import RESERVED_CATEGORY
 from wingman_leads.knowledge.models import Knowledge
-from wingman_leads.web.auth import require_login
+from wingman_leads.web.page_workspace import DASHBOARD, holder_of, workspace_of
 
-router = APIRouter(dependencies=[Depends(require_login)])
+router = APIRouter(dependencies=DASHBOARD)
 
 _NOT_TEXT = "Photo, voice note or file"
 # How each channel is named to the owner; `relay` leads come through the business's own system.
@@ -53,9 +53,10 @@ CALL = {"1": "To call"}
 @router.get("/leads")
 def leads(request: Request) -> Response:
     deps = request.app.state.deps
-    k = deps.holder.current
+    workspace_id = workspace_of(request)
+    k = holder_of(request).current
     now = deps.clock()
-    channels = sorted(deps.core.channels)
+    channels = sorted(deps.core_for(workspace_id).channels)
     chosen = _chosen(request.query_params, k, channels)
     filters = ChatFilter(
         status=chosen["status"],
@@ -72,12 +73,19 @@ def leads(request: Request) -> Response:
     rules = priority.rules(k, now)
     page = _page(request.query_params.get("page"))
     with deps.session_factory() as session:
-        total = count_chats(session, filters=filters, rules=rules)
+        total = count_chats(session, filters=filters, rules=rules, workspace_id=workspace_id)
         last_page = max(1, -(-total // PER_PAGE))
         page = min(page, last_page)
         # Whom to deal with first (BW-77): warm, then cool, then cold; the latest writer first.
-        found = all_chats(session, filters=filters, rules=rules, page=page, order="interest")
-        links = lead_offerings.current_many(session, [c.lead.id for c in found], k)
+        found = all_chats(
+            session,
+            filters=filters,
+            rules=rules,
+            page=page,
+            order="interest",
+            workspace_id=workspace_id,
+        )
+        links = lead_offerings.current_many(session, [c.lead.id for c in found], k, workspace_id)
         chats = [chat_row(c, k, now, links[c.lead.id]) for c in found]
     labels = {
         "call": CALL,

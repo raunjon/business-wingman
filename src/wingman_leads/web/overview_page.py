@@ -9,7 +9,7 @@ while open. Loads in a fixed number of queries, however many leads. Needs a logg
 from datetime import timedelta
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
 from wingman_leads.core import conversions, priority
@@ -17,10 +17,10 @@ from wingman_leads.core.categories import tag
 from wingman_leads.core.priority import chat_priority, duration
 from wingman_leads.core.stats import PERIODS, Numbers, overview_numbers
 from wingman_leads.core.views import ChatFilter, all_chats, count_chats, open_by_category
-from wingman_leads.web.auth import require_login
 from wingman_leads.web.leads_page import chat_row, start_of_day
+from wingman_leads.web.page_workspace import DASHBOARD, holder_of, workspace_of
 
-router = APIRouter(dependencies=[Depends(require_login)])
+router = APIRouter(dependencies=DASHBOARD)
 
 HIGH_SHOWN = 5
 RECENT_SHOWN = 8
@@ -29,7 +29,8 @@ RECENT_SHOWN = 8
 @router.get("/overview")
 def overview(request: Request) -> Response:
     deps = request.app.state.deps
-    k = deps.holder.current
+    workspace_id = workspace_of(request)
+    k = holder_of(request).current
     now = deps.clock()
     rules = priority.rules(k, now)
     today = start_of_day(now, k.settings.zone)
@@ -37,7 +38,9 @@ def overview(request: Request) -> Response:
         tiles = [
             {
                 "label": label,
-                "count": count_chats(session, filters=filters, rules=rules),
+                "count": count_chats(
+                    session, filters=filters, rules=rules, workspace_id=workspace_id
+                ),
                 "url": _leads_url(params),
             }
             for _key, label, filters, params in tile_filters(today)
@@ -49,6 +52,7 @@ def overview(request: Request) -> Response:
             page=1,
             per_page=HIGH_SHOWN,
             order="urgent",
+            workspace_id=workspace_id,
         )
         high = [
             {
@@ -59,9 +63,12 @@ def overview(request: Request) -> Response:
             }
             for c in urgent
         ]
-        recent = [chat_row(c, k, now) for c in all_chats(session, page=1, per_page=RECENT_SHOWN)]
+        recent = [
+            chat_row(c, k, now)
+            for c in all_chats(session, page=1, per_page=RECENT_SHOWN, workspace_id=workspace_id)
+        ]
         categories = []
-        for category_id, n in open_by_category(session).items():
+        for category_id, n in open_by_category(session, workspace_id).items():
             t = tag(k, category_id)
             categories.append(
                 {
@@ -74,8 +81,10 @@ def overview(request: Request) -> Response:
                     else _leads_url({"status": "open", "category": category_id}),
                 }
             )
-        numbers = overview_numbers(session, now=now, zone=k.settings.zone)
-        funnels, all_leads = conversions.funnels(session, k)
+        numbers = overview_numbers(
+            session, now=now, zone=k.settings.zone, workspace_id=workspace_id
+        )
+        funnels, all_leads = conversions.funnels(session, k, workspace_id=workspace_id)
     high_total = tiles[3]["count"]
     context = {
         "tiles": tiles,

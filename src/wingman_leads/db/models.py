@@ -1,6 +1,7 @@
 """What Wingman remembers: leads, their messages, drafted replies, per-category modes and the
 drafting model chosen on the Settings page."""
 
+import secrets
 from datetime import date, datetime
 from typing import Any, Literal, get_args
 
@@ -61,6 +62,7 @@ TemplateSendSource = Literal["stage", "desk", "api"]
 # Where an API key came from (BW-84): created on the Settings page, or WINGMAN_API_KEY in .env.
 ApiKeySource = Literal["dashboard", "env"]
 # What a Claude call was for (BW-85). Signals and offering suggestions ride on the draft's call.
+ClaudePaidBy = Literal["own", "host"]
 ClaudeCallKind = Literal["draft", "opening", "setup", "template_draft", "draft_try"]
 WorkspaceStatus = Literal["active", "suspended"]
 
@@ -68,6 +70,10 @@ WorkspaceStatus = Literal["active", "suspended"]
 def _choice(literal: Any, name: str) -> Enum:
     """A string column limited to the literal's values: VARCHAR + CHECK, no native enum."""
     return Enum(*get_args(literal), name=name, native_enum=False, create_constraint=True)
+
+
+def _webhook_token() -> str:
+    return secrets.token_urlsafe(32)
 
 
 def _by(*columns: str) -> Index:
@@ -101,6 +107,7 @@ class Workspace(Base):
     default one (id 1, slug "default") and puts every row there was in it."""
 
     __tablename__ = "workspaces"
+    __table_args__ = (Index("uq_workspaces_webhook_token", "webhook_token", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
@@ -109,6 +116,9 @@ class Workspace(Base):
         _choice(WorkspaceStatus, "workspace_status"), default="active"
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # Its WhatsApp webhook's path, /webhooks/whatsapp/<token> (BW-123): random, so nobody finds
+    # another workspace's by guessing. What proves a delivery is Meta's signature, not this.
+    webhook_token: Mapped[str | None] = mapped_column(String(64), default=_webhook_token)
 
 
 class Lead(InWorkspace, Base):
@@ -304,7 +314,8 @@ class CategorySetting(Base):
 
 class SettingsChange(InWorkspace, Base):
     """One change to how Wingman behaves (BW-90): a category's or stage's mode, the drafting
-    model and effort, or the reply wait, with who made it. Written in the change's own commit,
+    model and effort, the reply wait, or a workspace's own settings (BW-120: secrets as hints
+    only), with who made it. Written in the change's own commit,
     with its `settings.changed` event."""
 
     __tablename__ = "settings_changes"
@@ -312,9 +323,10 @@ class SettingsChange(InWorkspace, Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
-    # category_mode, stage_mode, drafting or reply_wait
+    # category_mode, stage_mode, drafting, reply_wait or workspace; workspace_status or
+    # api_key for what the host did (BW-121)
     setting: Mapped[str] = mapped_column(String(20))
-    # The category's or stage's id; None for drafting and the reply wait.
+    # The category's or stage's id; None for the others.
     target: Mapped[str | None] = mapped_column(String(64))
     before: Mapped[dict[str, Any]] = mapped_column(JSON)
     after: Mapped[dict[str, Any]] = mapped_column(JSON)
@@ -369,6 +381,24 @@ class IntegrationSetting(InWorkspace, Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     # The name of the API key that set them.
     updated_by: Mapped[str] = mapped_column(String(60))
+
+
+class WorkspaceSetting(Base):
+    """One of a workspace's own settings (BW-120, core/workspace_settings.py), by its name in
+    `settings.WorkspaceFields`. No row: not set (for the default workspace, `.env`'s value
+    applies)."""
+
+    __tablename__ = "workspace_settings"
+
+    workspace_id: Mapped[int] = _workspace_key()
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # As text; a secret's is ciphertext (core/secrets.py).
+    value: Mapped[str] = mapped_column(Text)
+    # What may be shown of a secret; null for a setting that isn't one.
+    hint: Mapped[str | None] = mapped_column(String(20))
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # The key's name, or "dashboard".
+    changed_by: Mapped[str] = mapped_column(String(60))
 
 
 class SentOfferings(InWorkspace, Base):
@@ -847,6 +877,23 @@ class ApiCall(InWorkspace, Base):
     day: Mapped[date] = mapped_column(Date, index=True)
 
 
+class ClaudeAccount(InWorkspace, Base):
+    """What a workspace was told about its Claude account (BW-125, core/claude_accounts.py), so it
+    is told once. At most one row a workspace."""
+
+    __tablename__ = "claude_accounts"
+    __table_args__ = (_unique("claude_accounts"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # The first day of the last month its budget was reached in.
+    budget_month: Mapped[date | None] = mapped_column(Date)
+    # A digest of its own key that Anthropic last refused, and when.
+    refused_key: Mapped[str | None] = mapped_column(String(64))
+    refused_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Grows with each change, for the live cursor.
+    revision: Mapped[int] = mapped_column(default=0)
+
+
 class ClaudeCall(InWorkspace, Base):
     """One call Wingman made to Claude, and what it cost (BW-85), against the API key that caused
     it: the key that passed in the message a draft answers, or the key that asked for it. None:
@@ -858,6 +905,10 @@ class ClaudeCall(InWorkspace, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id"), index=True)
     kind: Mapped[str] = mapped_column(_choice(ClaudeCallKind, "claude_call_kind"))
+    # The workspace's own key, or the host's (BW-125). Never the key itself.
+    paid_by: Mapped[str] = mapped_column(
+        _choice(ClaudePaidBy, "claude_call_paid_by"), default="host", server_default="host"
+    )
     # The draft, lead (opening line), setup proposal or template draft it was for.
     ref_id: Mapped[int | None]
     model: Mapped[str] = mapped_column(String(100))

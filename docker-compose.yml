@@ -33,6 +33,8 @@ services:
       # These replace .env's values: inside the container the database is `db` and the knowledge is mounted.
       DATABASE_URL: postgresql+psycopg://wingman:wingman@db/wingman
       KNOWLEDGE_DIR: /app/knowledge
+      # The other workspaces' folders (one each, by slug), in the appdata volume.
+      KNOWLEDGE_ROOT: /data/knowledge
     volumes:
       # Writable: the dashboard's knowledge editor saves into this folder (BW-58).
       - ${KNOWLEDGE_DIR:-./examples/eventco}:/app/knowledge

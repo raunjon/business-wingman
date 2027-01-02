@@ -30,6 +30,7 @@ def isolated_env(monkeypatch, tmp_path):
         "WINGMAN_MODEL",
         "WINGMAN_EFFORT",
         "ANTHROPIC_API_KEY",
+        "HOST_KEY_MONTHLY_CAP_USD",
         "KNOWLEDGE_REPO",
         "KNOWLEDGE_GITHUB_TOKEN",
     ):
@@ -132,7 +133,7 @@ def test_setup_refreshes_templates_first_when_whatsapp_is_set(folder, monkeypatc
     monkeypatch.setattr(
         cli,
         "_refresh_templates",
-        lambda settings, target: refreshed.append(target) or ["1 template unchanged."],
+        lambda ours, version, target: refreshed.append(target) or ["1 template unchanged."],
     )
     monkeypatch.setattr(cli, "run_setup", lambda *a, **k: _run())
     monkeypatch.setattr(cli, "_claude_client", lambda settings: SimpleNamespace())
@@ -153,7 +154,7 @@ def test_setup_leaves_templates_alone_when_the_knowledge_follows_a_repo(folder, 
     monkeypatch.setenv("KNOWLEDGE_REPO", "acme/knowledge")
     monkeypatch.setenv("KNOWLEDGE_GITHUB_TOKEN", "github_pat_secret")
     monkeypatch.setattr(
-        cli, "_refresh_templates", lambda settings, target: refreshed.append(target) or []
+        cli, "_refresh_templates", lambda ours, version, target: refreshed.append(target) or []
     )
     monkeypatch.setattr(cli, "run_setup", lambda *a, **k: _run())
     monkeypatch.setattr(cli, "_claude_client", lambda settings: SimpleNamespace())
@@ -173,3 +174,16 @@ def test_setup_refuses_a_folder_that_doesnt_load(folder, monkeypatch):
 
     assert result.exit_code == 1
     assert "settings.yaml" in result.output
+
+
+def test_setup_stops_when_the_months_budget_is_reached(folder, tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(cli, "run_setup", lambda *a, **k: asked.append(a))
+    monkeypatch.setattr(cli, "_claude_client", lambda settings: SimpleNamespace())
+    monkeypatch.setenv("HOST_KEY_MONTHLY_CAP_USD", "0")
+
+    result = CliRunner().invoke(cli.app, ["setup", str(folder)])
+
+    assert result.exit_code == 1, result.output
+    assert "Claude budget for this month reached" in result.output
+    assert asked == [] and _saved(tmp_path) == []

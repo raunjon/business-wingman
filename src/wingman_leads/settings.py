@@ -1,10 +1,27 @@
-"""Runtime settings, read from the environment and an optional `.env` file."""
+"""Runtime settings, read from the environment and an optional `.env` file.
+
+Two kinds (BW-120). What belongs to one business (its WhatsApp number, relay, events, knowledge
+source, Claude key and model) is declared in `WorkspaceFields`, with the rules that check it. The
+rest is the host's, for the whole process, and is declared on the `BaseSettings` classes.
+
+`Settings` is `.env`: the host's settings, and the default workspace's own values. Each workspace's
+values, stored in the database and checked by the same rules, are a `ResolvedSettings`
+(`core/workspace_settings.py`); code that needs a business's setting reads that, not `Settings`.
+"""
 
 import re
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from cryptography.fernet import Fernet
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from wingman_leads.assistant.models import SUPPORTED_MODELS, Effort, supported_model
@@ -25,10 +42,8 @@ class DatabaseSettings(BaseSettings):
     database_url: str = "sqlite:///./data/wingman.db"
 
 
-class KnowledgeSettings(BaseSettings):
-    """Just the knowledge folder, so `wingman check` runs without the app's secrets."""
-
-    model_config = _ENV
+class KnowledgeFields(BaseModel):
+    """Where one business's knowledge comes from."""
 
     knowledge_dir: Path = Path("./knowledge")
     # Sent as a bearer token when settings.yaml sets offerings_url.
@@ -41,8 +56,6 @@ class KnowledgeSettings(BaseSettings):
     knowledge_branch: str = "master"
     knowledge_path: str = "knowledge"
     knowledge_github_token: SecretStr | None = None
-    # How often the base branch is checked for a new commit.
-    knowledge_sync_seconds: float = Field(default=300, gt=0)
     # Signs GitHub's webhook deliveries (BW-112): with it, a push to the base branch syncs at
     # once. The same value goes in the repo's webhook settings.
     knowledge_webhook_secret: SecretStr | None = None
@@ -122,18 +135,23 @@ class KnowledgeSettings(BaseSettings):
         return self.knowledge_repo is not None and self.knowledge_webhook_secret is not None
 
 
-class TemplatesSettings(KnowledgeSettings):
-    """What reading the WhatsApp account's templates needs (BW-65), so `wingman templates
-    refresh` runs without the app's other secrets. Reading needs only the token and the business
-    account id: a business whose own system sends and receives can still set just these two."""
+class KnowledgeSettings(KnowledgeFields, BaseSettings):
+    """Just the knowledge folder, so `wingman check` runs without the app's secrets."""
 
     model_config = _ENV
+
+    # How often the base branch is checked for a new commit.
+    knowledge_sync_seconds: float = Field(default=300, gt=0)
+
+
+class TemplatesFields(BaseModel):
+    """What reading one business's WhatsApp templates needs (BW-65): only the token and the
+    business account id, so a business whose own system sends and receives can set just these."""
 
     # The token is a permanent system-user token; the business account id is the WhatsApp
     # Business Account that holds the number and its templates.
     whatsapp_access_token: SecretStr | None = None
     whatsapp_business_account_id: str | None = None
-    whatsapp_graph_version: str = DEFAULT_GRAPH_VERSION
 
     @field_validator("whatsapp_access_token", "whatsapp_business_account_id", mode="before")
     @classmethod
@@ -141,13 +159,6 @@ class TemplatesSettings(KnowledgeSettings):
         if isinstance(value, str):
             value = value.strip()
             return value or None
-        return value
-
-    @field_validator("whatsapp_graph_version")
-    @classmethod
-    def _graph_version(cls, value: str) -> str:
-        if not re.fullmatch(r"v\d+\.\d+", value):
-            raise ValueError(f"'{value}' is not a Graph API version; use one like v23.0")
         return value
 
     @property
@@ -158,8 +169,24 @@ class TemplatesSettings(KnowledgeSettings):
         )
 
 
-class Settings(DatabaseSettings, TemplatesSettings):
+class TemplatesSettings(TemplatesFields, KnowledgeSettings):
+    """The templates' settings, so `wingman templates refresh` runs without the app's other
+    secrets."""
+
     model_config = _ENV
+
+    whatsapp_graph_version: str = DEFAULT_GRAPH_VERSION
+
+    @field_validator("whatsapp_graph_version")
+    @classmethod
+    def _graph_version(cls, value: str) -> str:
+        if not re.fullmatch(r"v\d+\.\d+", value):
+            raise ValueError(f"'{value}' is not a Graph API version; use one like v23.0")
+        return value
+
+
+class WorkspaceFields(TemplatesFields, KnowledgeFields):
+    """Everything that is one business's own, with the rules between them (BW-120)."""
 
     # Only the starting values: a model and effort chosen on the Settings page are stored in the
     # database and win over these. Unset, drafts use the cheapest supported model.
@@ -168,28 +195,23 @@ class Settings(DatabaseSettings, TemplatesSettings):
     drafter: Literal["claude", "fake"] = "claude"
     # Read here so a key kept only in `.env` reaches the client; unset, the SDK finds its own
     # credentials (an exported ANTHROPIC_API_KEY or other SDK authentication).
+    # For the default workspace `.env`'s key is the host's, used by every workspace without one of
+    # its own; only a stored one is its own (core/claude_accounts.py).
     anthropic_api_key: SecretStr | None = None
+    # The most a workspace may spend in a UTC month on the host's key, in US dollars at list price
+    # (BW-125). Unset, no cap; 0, nothing. Never applies to its own key.
+    host_key_monthly_cap_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
-    dashboard_password: SecretStr
-    session_secret: SecretStr
-
-    ntfy_url: str | None = None
-    ntfy_topic: str | None = None
-
-    public_base_url: str = "http://localhost:8000"
-    simulator_enabled: bool = True
-    worker_interval_seconds: float = 2.0
-    # With offerings_url in settings.yaml: how often the offerings are fetched again, and where
-    # the last accepted copy is kept for a start while the API is down.
-    offerings_refresh_seconds: float = Field(default=300, gt=0)
-    offerings_saved_copy: Path = Path("./data/offerings.json")
+    # The ntfy topic alerts go to (the server, NTFY_URL, is the host's). Anyone who knows it can
+    # read them, so it is kept like a secret.
+    ntfy_topic: str | None = Field(default=None, repr=False)
 
     # When a category is offered for automatic sending: at least this many drafts decided by
     # the owner, and at least this share of them sent unedited.
     auto_ready_min_decided: int = Field(default=20, ge=1)
     auto_ready_min_unedited_rate: float = Field(default=0.9, ge=0, le=1)
 
-    # WhatsApp Cloud API: with the token (in TemplatesSettings), sending and receiving through a
+    # WhatsApp Cloud API: with the token (in TemplatesFields), sending and receiving through a
     # number. All unset: simulator only. The business account id isn't needed to send; it is what
     # templates are read from.
     whatsapp_phone_number_id: str | None = None
@@ -198,10 +220,6 @@ class Settings(DatabaseSettings, TemplatesSettings):
     # that forwards Meta's payloads signs them with its own secret, set here instead.
     whatsapp_app_secret: SecretStr | None = None
     whatsapp_verify_token: SecretStr | None = None
-
-    # The messaging API for a business's own system: sent as a bearer token. Unset, there is no
-    # API at all (its routes answer 404).
-    wingman_api_key: SecretStr | None = None
 
     # Where replies to leads the business's system passed in are handed for delivery, and the
     # secret that signs each hand-over. Both or neither.
@@ -212,8 +230,6 @@ class Settings(DatabaseSettings, TemplatesSettings):
     # them. Both or neither; without them no events are written.
     events_url: str | None = None
     events_secret: SecretStr | None = None
-    # Seconds between passes that post due events.
-    events_interval_seconds: float = Field(default=5.0, gt=0)
 
     @field_validator("events_url", mode="before")
     @classmethod
@@ -263,21 +279,9 @@ class Settings(DatabaseSettings, TemplatesSettings):
     def relay_configured(self) -> bool:
         return self.relay_send_url is not None and self.relay_secret is not None
 
-    @field_validator("wingman_api_key", mode="before")
-    @classmethod
-    def _api_key(cls, value: object) -> object:
-        if isinstance(value, str):
-            value = value.strip()
-            if not value:
-                return None
-            if len(value) < MIN_API_KEY_LENGTH:
-                raise ValueError(
-                    f"WINGMAN_API_KEY is shorter than {MIN_API_KEY_LENGTH} characters; use a long "
-                    "random value, e.g. from `openssl rand -hex 32`"
-                )
-        return value
-
     @field_validator(
+        "anthropic_api_key",
+        "host_key_monthly_cap_usd",
         "whatsapp_phone_number_id",
         "whatsapp_app_secret",
         "whatsapp_verify_token",
@@ -345,6 +349,98 @@ class Settings(DatabaseSettings, TemplatesSettings):
         if value is not None and supported_model(value) is None:
             names = ", ".join(m.id for m in SUPPORTED_MODELS)
             raise ValueError(f"'{value}' is not a supported model; use one of {names}")
+        return value
+
+
+class ResolvedSettings(WorkspaceFields):
+    """One workspace's settings as they apply now: what it stored, and for the default workspace
+    `.env`'s values where it stored nothing (`core/workspace_settings.py`)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    # Unset for a workspace that has none: never the host's folder.
+    knowledge_dir: Path | None = None
+
+
+class Settings(WorkspaceFields, DatabaseSettings, TemplatesSettings):
+    """All of `.env`: the host's settings, and the default workspace's own values."""
+
+    model_config = _ENV
+
+    dashboard_password: SecretStr
+    session_secret: SecretStr
+
+    ntfy_url: str | None = None
+
+    public_base_url: str = "http://localhost:8000"
+    simulator_enabled: bool = True
+    worker_interval_seconds: float = 2.0
+    # With offerings_url in settings.yaml: how often the offerings are fetched again, and where
+    # the last accepted copy is kept for a start while the API is down.
+    offerings_refresh_seconds: float = Field(default=300, gt=0)
+    offerings_saved_copy: Path = Path("./data/offerings.json")
+    # Where the knowledge folders of workspaces other than the default are (BW-122), each named
+    # after its workspace's slug. The default workspace's is KNOWLEDGE_DIR.
+    knowledge_root: Path = Path("./knowledge/workspaces")
+
+    # The messaging API for a business's own system: sent as a bearer token. Unset, there is no
+    # API at all (its routes answer 404).
+    wingman_api_key: SecretStr | None = None
+
+    # The host's key to the admin API (web/admin_api.py, BW-121), which makes, changes and
+    # suspends workspaces. Unset, there is no admin API (its routes answer 404).
+    wingman_admin_key: SecretStr | None = None
+
+    # Encrypts the secrets workspaces store (core/secrets.py, BW-120): 32 random bytes in base64.
+    # Needed once one is stored; Wingman then refuses to start without it.
+    wingman_secrets_key: SecretStr | None = None
+
+    # Seconds between passes that post due events.
+    events_interval_seconds: float = Field(default=5.0, gt=0)
+
+    @field_validator("wingman_secrets_key", mode="before")
+    @classmethod
+    def _secrets_key(cls, value: object) -> object:
+        if isinstance(value, str):
+            # `openssl rand -base64 32` writes + and /, Fernet reads - and _: the same bytes.
+            value = value.strip().replace("+", "-").replace("/", "_")
+            if not value:
+                return None
+            try:
+                Fernet(value)
+            except ValueError:
+                raise ValueError(
+                    "WINGMAN_SECRETS_KEY must be 32 random bytes in base64, e.g. from "
+                    "`openssl rand -base64 32`"
+                ) from None
+        return value
+
+    @field_validator("wingman_admin_key", mode="before")
+    @classmethod
+    def _admin_key(cls, value: object) -> object:
+        return long_secret(value, "WINGMAN_ADMIN_KEY")
+
+    @model_validator(mode="after")
+    def _separate_admin_key(self) -> Self:
+        if self.wingman_admin_key is not None and self.wingman_admin_key == self.wingman_api_key:
+            raise ValueError(
+                "WINGMAN_ADMIN_KEY must differ from WINGMAN_API_KEY: one opens every workspace's "
+                "administration, the other only the default workspace"
+            )
+        return self
+
+    @field_validator("wingman_api_key", mode="before")
+    @classmethod
+    def _api_key(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+            if len(value) < MIN_API_KEY_LENGTH:
+                raise ValueError(
+                    f"WINGMAN_API_KEY is shorter than {MIN_API_KEY_LENGTH} characters; use a long "
+                    "random value, e.g. from `openssl rand -hex 32`"
+                )
         return value
 
 

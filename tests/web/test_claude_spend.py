@@ -46,7 +46,7 @@ def world(tmp_path):
 
 def make_key(world: World, name: str) -> tuple[int, str]:
     with world.factory() as session:
-        key, secret = api_keys.create(session, name, world.clock())
+        key, secret = api_keys.create(session, 1, name, world.clock())
         return key.id, secret
 
 

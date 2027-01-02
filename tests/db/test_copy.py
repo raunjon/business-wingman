@@ -120,3 +120,20 @@ def test_the_copy_leaves_out_what_the_source_system_set_over_the_api(staging, tm
     with sqlite3.connect(staging) as connection:
         assert connection.execute("SELECT count(*) FROM integration_settings").fetchone() == (1,)
     assert names(target) == ["Asha"]
+
+
+def test_the_copy_leaves_out_the_workspaces_own_settings(staging, tmp_path):
+    # BW-120: their secrets, and a preview without the key they need must still start.
+    with sqlite3.connect(staging) as connection:
+        connection.execute(
+            "INSERT INTO workspace_settings (name, value, hint, changed_at, changed_by)"
+            " VALUES ('relay_secret', 'gAAA', 'set', '2026-12-30 10:00:00', 'host')"
+        )
+    target = tmp_path / "wingman.db"
+
+    copy_database(staging, target)
+
+    with sqlite3.connect(target) as connection:
+        assert connection.execute("SELECT count(*) FROM workspace_settings").fetchone() == (0,)
+    with sqlite3.connect(staging) as connection:
+        assert connection.execute("SELECT count(*) FROM workspace_settings").fetchone() == (1,)

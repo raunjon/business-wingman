@@ -15,7 +15,6 @@ remembers the `file_version` it expects of each file (`seen`), as it was when th
 and then after each of its approvals. Out of date, nothing in it can be approved; run setup again.
 """
 
-import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -26,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from wingman_leads.db.models import SetupProposal
 from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
+from wingman_leads.db.workspaces import WorkspaceLocks
 from wingman_leads.knowledge.check import PATH_FILE, TEMPLATES_FILE
 from wingman_leads.knowledge.github import GitHubConflict, GitHubError
 from wingman_leads.knowledge.holder import KnowledgeHolder
@@ -47,8 +47,8 @@ Key = tuple[str, str]  # (name, language)
 
 # Decisions are made one at a time, each on a fresh copy of its proposal: two tabs deciding at once
 # would otherwise each replace the decisions JSON with their own stale copy. Wingman is one process
-# (decision 77), so a lock is enough.
-_DECIDING = threading.Lock()
+# (decision 77), so a lock is enough. One a workspace: approving can wait on GitHub.
+_DECIDING = WorkspaceLocks()
 
 
 TEMPLATES_KIND = "setup_templates"
@@ -187,9 +187,9 @@ def _relabel(templates: list[Template], proposed: dict[Key, Template], keys: set
     return out
 
 
-def latest(session: Session) -> SetupProposal | None:
+def latest(session: Session, workspace_id: int = DEFAULT_WORKSPACE_ID) -> SetupProposal | None:
     return session.scalars(
-        for_workspace(select(SetupProposal), SetupProposal, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(SetupProposal), SetupProposal, workspace_id)
         .order_by(SetupProposal.id.desc())
         .limit(1)
     ).first()
@@ -226,7 +226,7 @@ def approve(
     """Save the open changes among `ids`: the template changes together, then the path. Each
     save is checked against the file version the proposal expects, so a file edited meanwhile
     (even while this runs) is never overwritten."""
-    with _DECIDING:
+    with _DECIDING(row.workspace_id):
         session.refresh(row)
         return _approve(session, row, holder, ids, now)
 
@@ -316,7 +316,7 @@ def _approve(
 def reject(
     session: Session, row: SetupProposal, holder: KnowledgeHolder, ids: list[str], now: datetime
 ) -> Outcome:
-    with _DECIDING:
+    with _DECIDING(row.workspace_id):
         session.refresh(row)
         refused = _closed(session, row, holder)
         if refused:
@@ -331,7 +331,7 @@ def open_ids(row: SetupProposal) -> list[str]:
 
 
 def _closed(session: Session, row: SetupProposal, holder: KnowledgeHolder) -> Outcome | None:
-    newest = latest(session)
+    newest = latest(session, row.workspace_id)
     if newest is None or newest.id != row.id:
         return Outcome(ok=False, errors=[NOT_LATEST])
     if out_of_date(row, holder):

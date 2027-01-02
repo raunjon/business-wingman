@@ -19,11 +19,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
+from wingman_leads.assistant.claude import BUDGET_REASON, BudgetReached
 from wingman_leads.core import events
 from wingman_leads.core.drafting import current_choice
 from wingman_leads.core.live import cursor
@@ -33,17 +34,18 @@ from wingman_leads.knowledge.holder import CHANGED_SINCE_OPENED
 from wingman_leads.knowledge.loader import build_knowledge, read_folder
 from wingman_leads.knowledge.models import KnowledgeError
 from wingman_leads.knowledge.templates_refresh import refresh_holder
+from wingman_leads.knowledge.workspaces import KnowledgeNotReady
 from wingman_leads.setup_agent import review
 from wingman_leads.setup_agent.agent import run_setup
 from wingman_leads.setup_agent.drafts import COST_NOTE
 from wingman_leads.setup_agent.service import fetch_offerings
 from wingman_leads.setup_agent.store import save_run
 from wingman_leads.web import template_drafts
-from wingman_leads.web.auth import require_login
+from wingman_leads.web.page_workspace import DASHBOARD, KNOWLEDGE, holder_of, workspace_of
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(dependencies=[Depends(require_login)])
+router = APIRouter(dependencies=[*DASHBOARD, KNOWLEDGE])
 
 OLDER = 10  # earlier proposals listed
 NO_CLAUDE = "Claude isn't set up on this server (DRAFTER is fake), so setup can't run here."
@@ -65,7 +67,7 @@ class RunState:
 
 
 class SetupRunner:
-    """At most one setup run at a time, in a background thread."""
+    """A workspace's setup runs: at most one at a time, in a background thread."""
 
     KEEP = 20  # finished runs remembered
 
@@ -112,6 +114,8 @@ class SetupRunner:
             run.state = "done"
         except KnowledgeError as exc:
             self.failure = "The knowledge doesn't load: " + "; ".join(exc.errors)
+        except BudgetReached:
+            self.failure = f"{BUDGET_REASON}."
         except Exception:
             log.exception("setup run failed")
             self.failure = "The run failed; the server log says why."
@@ -131,30 +135,60 @@ class SetupRunner:
             self._thread.join(timeout)
 
 
-def _run_job(deps, api_key_id: int | None = None) -> Callable[[RunState], int]:
+class SetupRunners:
+    """A `SetupRunner` for each workspace (BW-124): one run at a time in each, whatever the others
+    are doing, and a run is known only to its own workspace's."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._runners: dict[int, SetupRunner] = {}
+
+    def of(self, workspace_id: int) -> SetupRunner:
+        with self._lock:
+            return self._runners.setdefault(workspace_id, SetupRunner())
+
+
+def _run_job(deps, api_key_id: int | None, workspace_id: int) -> Callable[[RunState], int]:
     def job(state: RunState) -> int:
+        try:
+            holder = deps.holders.get(workspace_id)
+        except KnowledgeNotReady as exc:
+            raise KnowledgeError(exc.problems) from None
+        ours, source = deps.resolved_for(workspace_id), deps.templates_source_for(workspace_id)
         # In repo mode a refresh is a pull request of its own (BW-116): a run, which only
         # proposes, reads templates.yaml as it is rather than opening one each time.
-        if deps.templates_source is not None and deps.holder.repo is None:
-            outcome = refresh_holder(deps.holder, deps.templates_source)
+        if source is not None and holder.repo is None:
+            outcome = refresh_holder(holder, source)
             if not outcome.ok:
                 log.warning("setup: templates not refreshed: %s", "; ".join(outcome.errors))
-        files = read_folder(deps.holder.folder)
-        body, problems = fetch_offerings(files, deps.settings)
+        files = read_folder(holder.folder)
+        body, problems = fetch_offerings(files, ours)
         try:
             build_knowledge(files, body)
         except KnowledgeError as exc:
             raise KnowledgeError(problems + exc.errors) from None
         with deps.session_factory() as session:
-            choice = current_choice(session, deps.settings)
-            run = run_setup(deps.claude, choice, files, body)
-            row = save_run(session, run, now=deps.clock(), api_key_id=api_key_id, run_id=state.id)
+            choice = current_choice(session, ours, workspace_id)
+            # Its key and cap now: both can have changed since the run was asked for.
+            claude = deps.claude_for(workspace_id)
+            if claude is None:
+                raise RuntimeError("Claude was switched off")
+            claude.check()
+            run = run_setup(claude, choice, files, body)
+            row = save_run(
+                session,
+                run,
+                now=deps.clock(),
+                api_key_id=api_key_id,
+                run_id=state.id,
+                workspace_id=workspace_id,
+            )
             return row.id
 
     return job
 
 
-def _failed(deps) -> Callable[[RunState], None]:
+def _failed(deps, workspace_id: int) -> Callable[[RunState], None]:
     """Sends `setup.proposal_ready` for a run that ended without a proposal."""
 
     def told(run: RunState) -> None:
@@ -164,16 +198,26 @@ def _failed(deps) -> Callable[[RunState], None]:
                 "setup.proposal_ready",
                 {"run_id": run.id, "proposal_id": None, "error": run.failure, "cost_usd": None},
                 deps.clock(),
+                workspace_id=workspace_id,
             )
             session.commit()
 
     return told
 
 
-def start(deps, api_key_id: int | None = None, runner: SetupRunner | None = None):
-    """Start a run from the page or the API: the same job, the same events."""
+def start(
+    deps,
+    runner: SetupRunner,
+    api_key_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
+) -> RunState | None:
+    """Start a run for the workspace, whose `runner` it is, from the page or the API: the same
+    job, the same events. None while its last one is still going."""
     return runner.start(
-        _run_job(deps, api_key_id), deps.clock(), api_key_id=api_key_id, failed=_failed(deps)
+        _run_job(deps, api_key_id, workspace_id),
+        deps.clock(),
+        api_key_id=api_key_id,
+        failed=_failed(deps, workspace_id),
     )
 
 
@@ -185,9 +229,9 @@ def setup_page(request: Request, proposal: int | None = None) -> Response:
 @router.post("/setup/run")
 def start_run(request: Request) -> Response:
     deps = request.app.state.deps
-    if deps.claude is None:
-        raise HTTPException(status_code=409, detail=NO_CLAUDE)
-    start(deps, runner=request.app.state.setup_runner)
+    workspace_id = workspace_of(request)
+    template_drafts.claude_of(deps, workspace_id)
+    start(deps, _runner(request), workspace_id=workspace_id)
     return RedirectResponse("/setup", status_code=303)
 
 
@@ -222,12 +266,13 @@ async def reject(
 
 def _decide(request: Request, pid: int, action, change: str | None, every: str | None):
     deps = request.app.state.deps
+    holder = holder_of(request)
     with deps.session_factory() as session:
-        row = get_in_workspace(session, SetupProposal, pid, DEFAULT_WORKSPACE_ID)
+        row = get_in_workspace(session, SetupProposal, pid, workspace_of(request))
         if row is None:
             raise HTTPException(status_code=404)
         ids = review.open_ids(row) if every else [change] if change else []
-        outcome = action(session, row, deps.holder, ids, deps.clock())
+        outcome = action(session, row, holder, ids, deps.clock())
     if outcome.ok:
         return RedirectResponse("/setup", status_code=303)
     if outcome.code == "github":
@@ -238,10 +283,14 @@ def _decide(request: Request, pid: int, action, change: str | None, every: str |
     return _render(request, pid, failed=outcome, status_code=status)
 
 
+def _runner(request: Request) -> SetupRunner:
+    return request.app.state.setup_runners.of(workspace_of(request))
+
+
 def _state(request: Request, session) -> str:
     """The latest proposal, whether a run is going, and how far the drafts have changed."""
-    running = request.app.state.setup_runner.running
-    now = cursor(session)
+    running = _runner(request).running
+    now = cursor(session, workspace_of(request))
     return f"{now.setup_id}.{int(running)}.{now.drafts}"
 
 
@@ -253,18 +302,14 @@ def _render(
     status_code: int = 200,
 ) -> Response:
     deps = request.app.state.deps
-    runner: SetupRunner = request.app.state.setup_runner
+    workspace_id, holder, runner = workspace_of(request), holder_of(request), _runner(request)
     with deps.session_factory() as session:
-        newest = review.latest(session)
-        row = (
-            newest
-            if pid is None
-            else get_in_workspace(session, SetupProposal, pid, DEFAULT_WORKSPACE_ID)
-        )
+        newest = review.latest(session, workspace_id)
+        row = newest if pid is None else get_in_workspace(session, SetupProposal, pid, workspace_id)
         if pid is not None and row is None:
             raise HTTPException(status_code=404)
         older = session.scalars(
-            for_workspace(select(SetupProposal), SetupProposal, DEFAULT_WORKSPACE_ID)
+            for_workspace(select(SetupProposal), SetupProposal, workspace_id)
             .where(SetupProposal.id != (row.id if row else 0))
             .order_by(SetupProposal.id.desc())
             .limit(OLDER)
@@ -276,22 +321,22 @@ def _render(
             "is_latest": is_latest,
             "changes": changes,
             "open": [c for c in changes if c.state == review.OPEN],
-            "out_of_date": is_latest and bool(changes) and review.out_of_date(row, deps.holder),
+            "out_of_date": is_latest and bool(changes) and review.out_of_date(row, holder),
             "older": [(p, _tally(p)) for p in older],
             "running": runner.running,
             "failure": runner.failure,
-            "can_run": deps.claude is not None,
+            "can_run": deps.claude_for(workspace_id) is not None,
             "state": _state(request, session),
             "failed": failed,
             "card_failed": failed.change if failed else None,
-            "drafts": (drafts := template_drafts.views(session, deps.holder)),
+            "drafts": (drafts := template_drafts.views(session, holder, workspace_id)),
             "drafted": {d.row.purpose: d.row.id for d in drafts},
             "cost_note": COST_NOTE,
-            "can_submit": template_drafts.can_submit(deps),
+            "can_submit": template_drafts.can_submit(deps, workspace_id),
             # In repo mode, the approvals' own pull requests (BW-116).
             "setup_pulls": [
                 p
-                for p in (deps.holder.drafts.changes() if deps.holder.drafts else [])
+                for p in (holder.drafts.changes() if holder.drafts else [])
                 if p.kind in (review.TEMPLATES_KIND, review.PATH_KIND)
                 and p.state in ("opening", "open")
             ],

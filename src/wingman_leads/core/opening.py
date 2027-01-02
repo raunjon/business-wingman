@@ -13,6 +13,7 @@ from typing import Any, Protocol
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wingman_leads.assistant.claude import PaidBy, check_budget, payer
 from wingman_leads.assistant.models import DraftingChoice, supported_model
 from wingman_leads.core import spend
 from wingman_leads.db.models import LeadBrief, Message
@@ -44,13 +45,16 @@ class Written:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Whose key the call was made with (BW-125).
+    paid_by: PaidBy = "host"
 
 
 class OpeningWriter(Protocol):
     def write(
         self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
     ) -> Written:
-        """One or two sentences to open the call with, and what writing them used."""
+        """One or two sentences to open the call with, and what writing them used. Raises
+        `BudgetReached` when the host's key may not be used."""
 
 
 @dataclass(frozen=True)
@@ -61,16 +65,16 @@ class Opening:
     at: datetime | None
 
 
-def current(session: Session, lead_id: int) -> Opening:
+def current(session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID) -> Opening:
     """The cached line, and whether the conversation moved on since."""
     brief = session.scalar(
-        for_workspace(select(LeadBrief), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadBrief), LeadBrief, workspace_id).where(
             LeadBrief.lead_id == lead_id
         )
     )
     if brief is None or brief.opening_line is None:
         return Opening(None, False, None)
-    stale = brief.opening_message_id != _newest(session, lead_id)
+    stale = brief.opening_message_id != _newest(session, lead_id, workspace_id)
     return Opening(brief.opening_line, stale, brief.opening_at)
 
 
@@ -83,54 +87,66 @@ def suggest(
     writer: OpeningWriter,
     now: datetime,
     api_key_id: int | None = None,
+    workspace_id: int = DEFAULT_WORKSPACE_ID,
 ) -> Opening:
     """The cached line when it is still for the newest message; otherwise a new one, stored,
     with the call's spend against `api_key_id` (None: Wingman itself).
 
     Commits what the session holds before asking the model, so no write lock is held during the
-    call (SQLite locks the whole database for a write); the caller commits the line."""
-    newest = _newest(session, lead_id)
-    cached = current(session, lead_id)
+    call (SQLite locks the whole database for a write); the caller commits the line. Raises
+    `BudgetReached` when a new line is needed and the month's budget is spent."""
+    newest = _newest(session, lead_id, workspace_id)
+    cached = current(session, lead_id, workspace_id)
     if cached.line is not None and not cached.stale:
         return cached
-    turns = _turns(session, lead_id)
+    turns = _turns(session, lead_id, workspace_id)
     session.commit()
     written = writer.write(k, name, offering, turns)
-    spend.record(session, written, kind="opening", at=now, api_key_id=api_key_id, ref_id=lead_id)
+    spend.record(
+        session,
+        written,
+        kind="opening",
+        at=now,
+        api_key_id=api_key_id,
+        ref_id=lead_id,
+        workspace_id=workspace_id,
+    )
     line = written.line
     if line:
-        brief = brief_row(session, lead_id)
+        brief = brief_row(session, lead_id, workspace_id)
         brief.opening_line = line.strip()[:MAX_LINE]
         brief.opening_message_id = newest
         brief.opening_at = now
-    return current(session, lead_id)
+    return current(session, lead_id, workspace_id)
 
 
-def brief_row(session: Session, lead_id: int) -> LeadBrief:
+def brief_row(
+    session: Session, lead_id: int, workspace_id: int = DEFAULT_WORKSPACE_ID
+) -> LeadBrief:
     """The lead's brief row, made when first needed."""
     brief = session.scalar(
-        for_workspace(select(LeadBrief), LeadBrief, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(LeadBrief), LeadBrief, workspace_id).where(
             LeadBrief.lead_id == lead_id
         )
     )
     if brief is None:
-        brief = LeadBrief(workspace_id=DEFAULT_WORKSPACE_ID, lead_id=lead_id, notes="")
+        brief = LeadBrief(workspace_id=workspace_id, lead_id=lead_id, notes="")
         session.add(brief)
         session.flush()
     return brief
 
 
-def _newest(session: Session, lead_id: int) -> int | None:
+def _newest(session: Session, lead_id: int, workspace_id: int) -> int | None:
     return session.scalar(
-        for_workspace(select(func.max(Message.id)), Message, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(func.max(Message.id)), Message, workspace_id).where(
             Message.lead_id == lead_id
         )
     )
 
 
-def _turns(session: Session, lead_id: int) -> list[Turn]:
+def _turns(session: Session, lead_id: int, workspace_id: int) -> list[Turn]:
     rows = session.scalars(
-        for_workspace(select(Message), Message, DEFAULT_WORKSPACE_ID)
+        for_workspace(select(Message), Message, workspace_id)
         .where(Message.lead_id == lead_id, Message.body.is_not(None))
         .order_by(Message.id.desc())
         .limit(HISTORY)
@@ -157,6 +173,7 @@ class ClaudeOpener:
     def write(
         self, k: Knowledge, name: str | None, offering: Offering | None, turns: list[Turn]
     ) -> Written:
+        check_budget(self._client)
         choice: DraftingChoice = self._choose()
         lines = [f"Lead's name: {name or 'unknown'}"]
         if offering is not None:
@@ -188,6 +205,7 @@ class ClaudeOpener:
             getattr(usage, "output_tokens", 0) or 0,
             getattr(usage, "cache_read_input_tokens", 0) or 0,
             getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            payer(self._client),
         )
         if response.stop_reason == "refusal":
             return written

@@ -15,16 +15,15 @@ from urllib.parse import quote
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from wingman_leads.core.views import ChatFilter, ChatSummary, all_chats, lead_view
-from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, process_due
+from wingman_leads.core.worker import CLAIM_LEASE_SECONDS, CurrentDrafter, process_due
 from wingman_leads.db.models import Lead
-from wingman_leads.db.scope import DEFAULT_WORKSPACE_ID, for_workspace
-from wingman_leads.web.auth import require_login
+from wingman_leads.db.scope import for_workspace
 from wingman_leads.web.dashboard import (
     AVATAR_COLOURS,
     PAGE_OF_MESSAGES,
@@ -32,8 +31,9 @@ from wingman_leads.web.dashboard import (
     chat_time,
     thread,
 )
+from wingman_leads.web.page_workspace import DASHBOARD, holder_of, workspace_of
 
-router = APIRouter(prefix="/simulator", dependencies=[Depends(require_login)])
+router = APIRouter(prefix="/simulator", dependencies=DASHBOARD)
 
 CHANNEL = "simulator"
 SOURCE = "simulator"
@@ -54,10 +54,11 @@ def page(
     asks for a new lead's name. A phone shows one pane at a time, as on the Desk."""
     deps = request.app.state.deps
     now = deps.clock()
-    zone = deps.holder.current.settings.zone
+    workspace_id = workspace_of(request)
+    zone = holder_of(request).current.settings.zone
     with deps.session_factory() as session:
-        picked = _lead(session, lead) if lead and not new else None
-        chats = all_chats(session, filters=ChatFilter(channel=CHANNEL))
+        picked = _lead(session, lead, workspace_id) if lead and not new else None
+        chats = all_chats(session, filters=ChatFilter(channel=CHANNEL), workspace_id=workspace_id)
         rows = [_row(c, now, zone, picked) for c in chats if c.lead.source == SOURCE]
         context = {
             # A phone opens on the list once there is one to pick from.
@@ -89,10 +90,11 @@ def send(
         raise HTTPException(400, "Type a message first.")
 
     deps = request.app.state.deps
+    workspace_id = workspace_of(request)
     with deps.session_factory() as session:
         if lead:
-            _lead(session, lead)  # 404 for an id that isn't a simulator lead
-        deps.core.receive_inbound(
+            _lead(session, lead, workspace_id)  # 404 for an id that isn't a simulator lead
+        deps.core_for(workspace_id).receive_inbound(
             session,
             channel=CHANNEL,
             external_lead_id=external_id,
@@ -106,7 +108,7 @@ def send(
         )
         session.commit()
         if request.headers.get("HX-Request"):
-            return _fragment(request, session, _lead(session, external_id))
+            return _fragment(request, session, _lead(session, external_id, workspace_id))
     return RedirectResponse(f"/simulator?lead={quote(external_id)}", status_code=303)
 
 
@@ -115,7 +117,9 @@ def messages(request: Request, external_id: str, messages: int = 0) -> Response:
     """The conversation as the lead sees it; the page polls this so replies show up."""
     deps = request.app.state.deps
     with deps.session_factory() as session:
-        return _fragment(request, session, _lead(session, external_id), messages)
+        return _fragment(
+            request, session, _lead(session, external_id, workspace_of(request)), messages
+        )
 
 
 @router.post("/run-due")
@@ -126,11 +130,13 @@ def run_due(request: Request, lead: Annotated[str, Form()] = "") -> Response:
     drafted would make that draft look outdated. Real leads keep their own debounce.
     """
     deps = request.app.state.deps
+    workspace_id = workspace_of(request)
+    k = holder_of(request).current
     now = deps.clock()
     with deps.session_factory() as session:
         lease_start = now - timedelta(seconds=CLAIM_LEASE_SECONDS)
         session.execute(
-            for_workspace(update(Lead), Lead, DEFAULT_WORKSPACE_ID)
+            for_workspace(update(Lead), Lead, workspace_id)
             .where(
                 Lead.source == SOURCE,
                 Lead.draft_due_at.is_not(None),
@@ -144,10 +150,10 @@ def run_due(request: Request, lead: Annotated[str, Form()] = "") -> Response:
         process_due(
             session,
             now=now,
-            knowledge=deps.holder.current,
-            drafter=deps.drafter,
-            core=deps.core,
-            notifier=deps.notifier,
+            knowledge=k,
+            drafter=CurrentDrafter(lambda: deps.drafter_for(workspace_id)),
+            core=deps.core_for(workspace_id),
+            notifier=deps.notifier_for(workspace_id),
             base_url=deps.settings.public_base_url,
             clock=deps.clock,
         )
@@ -157,9 +163,9 @@ def run_due(request: Request, lead: Annotated[str, Form()] = "") -> Response:
     return RedirectResponse(target, status_code=303)
 
 
-def _lead(session: Session, external_id: str) -> Lead:
+def _lead(session: Session, external_id: str, workspace_id: int) -> Lead:
     lead = session.scalar(
-        for_workspace(select(Lead), Lead, DEFAULT_WORKSPACE_ID).where(
+        for_workspace(select(Lead), Lead, workspace_id).where(
             Lead.channel == CHANNEL, Lead.external_id == external_id, Lead.source == SOURCE
         )
     )
@@ -204,10 +210,10 @@ def _picked(request: Request, session: Session, lead: Lead, show: int) -> dict:
 
 def _thread(request: Request, session: Session, lead: Lead, show: int) -> list[dict]:
     deps = request.app.state.deps
-    k = deps.holder.current
+    k = holder_of(request).current
     now = deps.clock()
     show = max(show, PAGE_OF_MESSAGES)
-    view = lead_view(session, lead.id, now=now, limit=show)
+    view = lead_view(session, lead.id, now=now, limit=show, workspace_id=lead.workspace_id)
     here = f"/simulator?lead={quote(lead.external_id)}"
     return thread(view, now, k.settings.zone, show, here=here, lead_side=k.settings.name)
 

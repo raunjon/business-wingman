@@ -6,6 +6,8 @@ files; one that passes is kept in the database, replaces the knowledge folder's 
 (offerings.yaml or offerings_url) and is live at once, sent as one `knowledge.changed` event with
 `how: "sent"`. Sending the same list again changes nothing. `DELETE` goes back to the folder's.
 
+They are the calling key's workspace's own (BW-122).
+
 Auth and error shape are the messaging API's (`web/api.py`).
 """
 
@@ -17,9 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from wingman_leads.knowledge.holder import ReloadResult
 from wingman_leads.knowledge.models import Offering
-from wingman_leads.web.api import PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import PREFIX, ApiError, ErrorBody, holder_of, needs
 
-router = APIRouter(prefix=f"{PREFIX}/offerings")
+router = APIRouter(prefix=f"{PREFIX}/offerings", dependencies=[needs("knowledge")])
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
 # Far above any real list; keeps a request's body bounded.
@@ -66,7 +68,7 @@ _REFUSED = {
 
 @router.get("", response_model=OfferingsOut, responses=_AUTH, summary="The live offerings")
 def offerings(request: Request) -> OfferingsOut:
-    return _out(request.app.state.deps.holder)
+    return _out(holder_of(request))
 
 
 @router.put(
@@ -81,7 +83,7 @@ def offerings(request: Request) -> OfferingsOut:
     "it.",
 )
 def send_offerings(request: Request, body: OfferingsBody) -> OfferingsOut:
-    holder = request.app.state.deps.holder
+    holder = holder_of(request)
     result = holder.put_offerings(body.offerings)
     if not result.ok:
         raise _invalid(result)
@@ -105,7 +107,7 @@ def send_offerings(request: Request, body: OfferingsBody) -> OfferingsOut:
     "again, if it passes the checks. With none sent, changes nothing.",
 )
 def forget_offerings(request: Request) -> OfferingsOut:
-    holder = request.app.state.deps.holder
+    holder = holder_of(request)
     result = holder.clear_offerings()
     if not result.ok:
         if result.code == "folder":
@@ -133,6 +135,8 @@ def _out(holder) -> OfferingsOut:
 
 
 def _invalid(result: ReloadResult) -> ApiError:
+    if result.code == "retired":
+        return ApiError(409, "settings_changed", result.errors[0])
     return ApiError(
         422,
         "invalid_request",

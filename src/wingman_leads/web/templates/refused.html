@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · Wingman{% endblock %}
+{% block content %}
+<section class="card panel" id="refused">
+  <h1>{{ title }}</h1>
+  <p>{{ text }}</p>
+  {% if problems %}<ul class="error">{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul>{% endif %}
+  <div class="refused-actions">
+    {% if switch_to %}
+    {# It names its workspace itself, so it carries no workspace field. #}
+    <form method="post" action="/workspace">
+      <input type="hidden" name="slug" value="{{ switch_to.slug }}">
+      <input type="hidden" name="next" value="{{ next }}">
+      <button type="submit" class="button">Switch to {{ switch_to.name }}</button>
+    </form>
+    {% endif %}
+    {% if reload %}
+    <form method="post" action="/settings/reload">
+      {{ workspace_field(request) }}
+      <button type="submit" class="button">Load it again</button>
+    </form>
+    {% endif %}
+    {% if instead %}<a href="{{ instead[0] }}" class="button button-quiet">{{ instead[1] }}</a>{% endif %}
+  </div>
+</section>
+{% endblock %}

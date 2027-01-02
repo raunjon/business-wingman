@@ -19,7 +19,7 @@
     {% if header_note %}<p class="small muted template-media">{{ header_note }}</p>{% endif %}
     <blockquote class="brief-suggestion template-text">{{ text }}</blockquote>
     {% if error %}<p class="small error" role="alert">{{ error }}</p>{% endif %}
-    <form method="post" action="/leads/{{ lead.id }}/templates" class="brief-form">
+    <form method="post" action="/leads/{{ lead.id }}/templates" class="brief-form">{{ workspace_field(request) }}
       <input type="hidden" name="template" value="{{ chosen.name }}">
       {% for f in fields %}
       <label class="small">{{ f.label }}<input type="text" name="v:{{ f.key }}" value="{{ f.value }}" maxlength="1000"></label>

@@ -38,7 +38,41 @@ new kind of bug.
   - **Workspaces:** every table of business data has a `workspace_id`; every query goes through
     `db/scope.py` (`for_workspace`, `get_in_workspace`) and every insert sets it
     (`tests/db/test_scope.py` checks both). Uniqueness is within a workspace. Scope the select that
-    reads the table, never an outer select of subqueries or an outer-joined model.
+    reads the table, never an outer select of subqueries or an outer-joined model. An API route's
+    workspace is its key's (`web.api.workspace_of`). Claude is called with the workspace's own key or
+    the host's: take the client from `deps.claude_for`, `drafter_for` or `opener_for` for each piece
+    of work, never `deps.claude`, and `check()` it first (the monthly cap); record the spend with
+    the client's `paid_by`, never one worked out again afterwards. Knowledge and settings are each workspace's own: a route declares
+    `needs("knowledge")` and reads `holder_of(request)` and `resolved_of(request)`, never
+    `deps.holder` or `deps.resolved`, which are the default workspace's. Channels, templates and alerts are per workspace: take them from
+    `deps.core_for`, `templates_source_for` and `notifier_for`, never `deps.core`; a core knows
+    only its own workspace's leads. One workspace's slow endpoint must hold up no other's: no
+    shared lock, thread or open transaction while posting (`core/event_sender.py`). Opening
+    a route to every workspace also opens what it leaves for later (a buffered delivery report):
+    check that the background pass that finishes it covers every workspace. A background pass
+    goes over `db.workspaces.active_ids` and asks `active` again under the lock just before it
+    acts (suspended meanwhile); a build, fetch or sync that can be slow runs on the workspace's
+    own thread, and what waits on somebody's server holds a `WorkspaceLocks` lock.
+  - **Dashboard pages:** a page is about the workspace chosen in the header: take it from
+    `web/page_workspace.py` (`workspace_of`, `holder_of`, `resolved_of`), put `DASHBOARD` on its
+    router and `workspace_field(request)` in every POST form (`tests/web/test_dashboard_workspaces.py`
+    checks both the forms and the calls). The session is shared by every tab, so a request from a
+    page of another workspace must be refused, not done in the chosen one. htmx leaves a 4xx out
+    of the page: a refused htmx action needs a way to be seen (`REFUSED`). An answer to a poll
+    never sends `HX-Trigger: wingman:changed`: pollers ask on it, so it would loop.
+  - **Secrets shown once:** besides `Cache-Control: no-store`, the page has `hx-history="false"`:
+    htmx copies pages into localStorage on a boosted link.
+  - **Whether events are on:** a workspace's events address is in its settings or set with
+    `PUT /api/integration`. Let the session say (`events.enabled`), not `events_configured` alone.
+  - **Replaced objects:** a holder (or store) rebuilt when settings change can still be in the hands
+    of a request that got it before. Every method of the old one that writes a row or calls
+    GitHub checks, inside the lock, that it wasn't retired: the rows are the new one's now.
+  - **What a record was made on:** when settings change, compare everything that says where a record
+    belongs (the knowledge's repo, base branch and folder: `drafts.repo_source`), not only the repo.
+  - **Workspace settings:** a business's own settings are read from the resolved settings (stored
+    over `.env`), before any branch on them, in CLI commands too. While a change is being saved,
+    what depends on it (whether events are on) is judged by the settings as changed, not by those
+    in memory, which are replaced only after the commit.
   - **Migrations:** does existing data need a backfill (for example, marking leads `stage_due`)?
     Adding a foreign key (or any constraint) to an existing table makes SQLite rebuild it, which
     fails while other tables point at its rows: add a plain column instead, and test the upgrade

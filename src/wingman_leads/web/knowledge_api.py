@@ -12,6 +12,10 @@ With `KNOWLEDGE_REPO` set (BW-113), saves and restores go into the draft instead
 repo, `knowledge/drafts.py`), checked the same way; `GET /draft` shows it and `DELETE /draft`
 discards it. Leads keep the live knowledge until the draft is published and merged.
 
+Everything here is the calling key's workspace's own (BW-122): its folder or repo, versions, draft
+and pull requests. While its knowledge doesn't load or pass its checks every route here answers
+`409 knowledge_not_ready` with the problems; `POST /reload` tries it again at once.
+
 Auth and error shape are the messaging API's (`web/api.py`).
 """
 
@@ -23,6 +27,7 @@ from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from wingman_leads.assistant.claude import BUDGET_REACHED
 from wingman_leads.channels.whatsapp_templates import FETCH_FAILURES
 from wingman_leads.core import draft_try
 from wingman_leads.knowledge import drafts
@@ -39,10 +44,18 @@ from wingman_leads.knowledge.holder import (
 from wingman_leads.knowledge.loader import FILES, OFFERINGS_FILE
 from wingman_leads.knowledge.templates_refresh import refresh_holder
 from wingman_leads.knowledge.versions import SavedVersion, VersionLog
-from wingman_leads.web.api import MAX_TEXT, PREFIX, ApiError, ErrorBody
+from wingman_leads.web.api import (
+    MAX_TEXT,
+    PREFIX,
+    ApiError,
+    ErrorBody,
+    holder_of,
+    needs,
+    workspace_of,
+)
 from wingman_leads.web.knowledge_page import NO_TEMPLATE_CREDENTIALS
 
-router = APIRouter(prefix=f"{PREFIX}/knowledge")
+router = APIRouter(prefix=f"{PREFIX}/knowledge", dependencies=[needs("knowledge")])
 
 _AUTH = {401: {"model": ErrorBody, "description": "Missing or wrong API key."}}
 _FILE = Annotated[str, Path(description=f"One of: {', '.join(FILES)}.")]
@@ -263,7 +276,8 @@ _REFUSED = {
         "mode, and no commit has been synced to edit on; `pr_merged`: the draft's pull "
         "request merged during the save (read the file again: the edit then starts a new "
         "draft); `published`: the draft is published as a pull request and is changed on "
-        "GitHub until it merges or closes. Nothing written.",
+        "GitHub until it merges or closes; `settings_changed`: the knowledge's settings were "
+        "changed meanwhile (try again). Nothing written.",
     },
     422: {
         "model": ErrorBody,
@@ -285,7 +299,7 @@ _REFUSED = {
     summary="The live version and each file's revision",
 )
 def knowledge(request: Request) -> KnowledgeOut:
-    holder = request.app.state.deps.holder
+    holder = holder_of(request)
     return KnowledgeOut(
         version=holder.current.version,
         files=[_info(holder, name) for name in FILES],
@@ -315,7 +329,7 @@ def repo_out(status: RepoStatus | None) -> RepoOut | None:
     summary="One knowledge file as text",
 )
 def read_file(request: Request, name: _FILE) -> FileText:
-    holder = request.app.state.deps.holder
+    holder = holder_of(request)
     _known(name)
     content, revision, draft = holder.read_for_edit(name)
     return FileText(
@@ -336,7 +350,7 @@ def read_file(request: Request, name: _FILE) -> FileText:
 )
 def save_file(request: Request, name: _FILE, body: SaveBody) -> Changed:
     _known(name)
-    holder = request.app.state.deps.holder
+    holder = holder_of(request)
     text = body.text.replace("\r\n", "\n")
     return _changed(holder.edit(name, text.encode("utf-8"), body.revision), _drafting(holder))
 
@@ -349,7 +363,7 @@ def save_file(request: Request, name: _FILE, body: SaveBody) -> Changed:
     description='As "View the knowledge base" shows them, with the ids drafts cite.',
 )
 def entries(request: Request) -> Entries:
-    k = request.app.state.deps.holder.current
+    k = holder_of(request).current
     return Entries(
         version=k.version,
         business=[Entry(id=f"business:{s.id}", title=s.title, text=s.body) for s in k.business],
@@ -414,7 +428,7 @@ def version(request: Request, version_id: int) -> VersionDetail:
 )
 def restore(request: Request, version_id: int) -> Changed:
     kept = _kept(request, version_id)
-    holder = request.app.state.deps.holder
+    holder = holder_of(request)
     return _changed(holder.edit_restore(kept.files), _drafting(holder))
 
 
@@ -464,7 +478,7 @@ _NO_DRAFT = {
     summary="The draft: the edits not live yet",
 )
 def draft(request: Request) -> DraftOut:
-    holder = request.app.state.deps.holder
+    holder = holder_of(request)
     view = _draft_store(holder).view()
     if view is None:
         raise ApiError(404, "no_draft", "There is no draft: the files are as they are live.")
@@ -519,7 +533,7 @@ def pulls(
         Literal["open", "all"], Query(description="`open` (and opening), or `all`.")
     ] = "open",
 ) -> PullList:
-    holder = request.app.state.deps.holder
+    holder = holder_of(request)
     if not _drafting(holder):
         return PullList(repo=None, pulls=[])
     return PullList(
@@ -541,7 +555,8 @@ def pulls(
         404: {"model": ErrorBody, "description": "`no_draft` or `not_from_repo`."},
         409: {
             "model": ErrorBody,
-            "description": "`draft_failing` (`error.problems`), `conflict`, or `pending`: an "
+            "description": "`draft_failing` (`error.problems`), `conflict`, `settings_changed` "
+            "(where the knowledge comes from changed while this ran), or `pending`: an "
             "earlier publish got no answer from GitHub and Wingman is still looking it up.",
         },
         502: {
@@ -559,7 +574,7 @@ def pulls(
     "`knowledge.published`. Saves after publishing update the same PR.",
 )
 def publish_draft(request: Request, response: Response, body: PublishBody | None = None) -> PullOut:
-    result = _draft_store(request.app.state.deps.holder).publish(body.title if body else None)
+    result = _draft_store(holder_of(request)).publish(body.title if body else None)
     if not result.ok:
         if result.code == "no_draft":
             raise ApiError(404, "no_draft", result.errors[0])
@@ -567,6 +582,8 @@ def publish_draft(request: Request, response: Response, body: PublishBody | None
             unknown = result.errors == [drafts.PUBLISH_UNKNOWN]
             code = "github_unknown" if unknown else "github_failed"
             raise ApiError(502, code, " ".join(result.errors))
+        if result.code == "retired":
+            raise ApiError(409, "settings_changed", result.errors[0])
         extra = {"problems": result.errors} if result.code == "draft_failing" else None
         raise ApiError(409, result.code or "refused", result.errors[0], extra=extra)
     if not result.created:
@@ -577,16 +594,27 @@ def publish_draft(request: Request, response: Response, body: PublishBody | None
 @router.delete(
     "/draft",
     status_code=204,
-    responses={**_AUTH, 404: _NO_DRAFT[404], 502: _REFUSED[502]},
+    responses={
+        **_AUTH,
+        404: _NO_DRAFT[404],
+        409: {
+            "model": ErrorBody,
+            "description": "`settings_changed`: where the knowledge comes from changed while "
+            "this ran; nothing was discarded.",
+        },
+        502: _REFUSED[502],
+    },
     summary="Discard the draft",
     description="Deletes the draft branch, then the draft; `knowledge.draft_changed` is sent "
     "with state `discarded`. When GitHub fails, both are kept.",
 )
 def discard_draft(request: Request) -> Response:
-    store = _draft_store(request.app.state.deps.holder)
+    store = _draft_store(holder_of(request))
     if store.view() is None:
         raise ApiError(404, "no_draft", "There is no draft: the files are as they are live.")
     result = store.discard()
+    if result.code == "retired":
+        raise ApiError(409, "settings_changed", result.errors[0])
     if not result.ok:
         raise ApiError(502, "github_failed", result.errors[0])
     return Response(status_code=204)
@@ -594,6 +622,7 @@ def discard_draft(request: Request) -> Response:
 
 @router.post(
     "/draft/try",
+    dependencies=[needs("knowledge")],
     response_model=TryOut,
     responses={
         **_AUTH,
@@ -603,7 +632,8 @@ def discard_draft(request: Request) -> Response:
         },
         409: {
             "model": ErrorBody,
-            "description": "`draft_failing`: the draft doesn't pass the checks (`error.problems`).",
+            "description": "`draft_failing`: the draft doesn't pass the checks (`error.problems`). "
+            "`budget_reached`: this month's budget on the host's Claude key is spent.",
         },
         422: {
             "model": ErrorBody,
@@ -618,19 +648,26 @@ def discard_draft(request: Request) -> Response:
 )
 def try_the_draft(request: Request, body: TryBody) -> TryOut:
     deps = request.app.state.deps
-    _draft_store(deps.holder)
+    holder = holder_of(request)
+    _draft_store(holder)
     try:
         result = draft_try.try_draft(
-            deps.holder,
+            holder,
             deps.session_factory,
-            deps.drafter,
+            deps.drafter_for(workspace_of(request)),
             deps.clock(),
             lead_id=body.lead_id,
             message=body.message if body.lead_id is None else None,
             api_key_id=request.state.api_key.id,
+            workspace_id=workspace_of(request),
         )
     except draft_try.TryRefused as refused:
-        status = {"draft_failing": 409, "no_input": 422, "empty_lead": 422}.get(refused.code, 404)
+        status = {
+            "draft_failing": 409,
+            BUDGET_REACHED: 409,
+            "no_input": 422,
+            "empty_lead": 422,
+        }.get(refused.code, 404)
         extra = {"problems": refused.problems} if refused.problems else None
         raise ApiError(status, refused.code, refused.message, extra=extra) from None
     return TryOut(
@@ -667,7 +704,7 @@ def _draft_store(holder):
     "syncs from the repo's base branch instead.",
 )
 def reload(request: Request) -> Changed:
-    return _changed(request.app.state.deps.holder.reload())
+    return _changed(holder_of(request).reload())
 
 
 @router.post(
@@ -696,9 +733,11 @@ def reload(request: Request) -> Changed:
 )
 def refresh_templates(request: Request) -> RefreshResult:
     deps = request.app.state.deps
-    if deps.templates_source is None:
+    source = deps.templates_source_for(workspace_of(request))
+    if source is None:
         raise ApiError(409, "no_credentials", NO_TEMPLATE_CREDENTIALS)
-    outcome = refresh_holder(deps.holder, deps.templates_source)
+    holder = holder_of(request)
+    outcome = refresh_holder(holder, source)
     if not outcome.ok:
         if any(e in FETCH_FAILURES.values() for e in outcome.errors):
             raise ApiError(502, "fetch_failed", " ".join(outcome.errors))
@@ -711,7 +750,7 @@ def refresh_templates(request: Request) -> RefreshResult:
         _invalid(outcome.errors)
     report = outcome.report
     return RefreshResult(
-        version=outcome.version or deps.holder.current.version,
+        version=outcome.version or holder.current.version,
         total=report.total,
         added=list(report.added),
         changed=list(report.changed),
@@ -765,6 +804,8 @@ def _changed(result: ReloadResult, draft: bool = False) -> Changed:
         raise ApiError(409, "changed_on_disk", CHANGED_ON_DISK)
     if result.errors == [NOT_SYNCED]:
         raise ApiError(409, "not_synced", NOT_SYNCED)
+    if result.code == "retired":
+        raise ApiError(409, "settings_changed", result.errors[0])
     if result.code == "from_repo":
         raise ApiError(409, "from_repo", result.errors[0])
     if result.code == "pr_merged":
@@ -785,17 +826,21 @@ def _invalid(errors: list[str]) -> None:
     )
 
 
+def _log(request: Request) -> VersionLog:
+    return VersionLog(request.app.state.deps.session_factory, workspace_of(request))
+
+
 def _versions(request: Request) -> tuple[list[SavedVersion], int | None]:
     from wingman_leads.knowledge.versions import as_text
 
-    every = VersionLog(request.app.state.deps.session_factory).recent()
-    live = as_text(request.app.state.deps.holder.live_files)
+    every = _log(request).recent()
+    live = as_text(holder_of(request).live_files)
     # Restoring repeats old files: only the newest copy of the live files is live.
     return every, next((v.id for v in every if v.files == live), None)
 
 
 def _kept(request: Request, version_id: int) -> SavedVersion:
-    kept = VersionLog(request.app.state.deps.session_factory).get(version_id)
+    kept = _log(request).get(version_id)
     if kept is None:
         raise ApiError(404, "unknown_version", "There is no kept version with this id.")
     return kept

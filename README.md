@@ -8,7 +8,7 @@ https://github.com/user-attachments/assets/2a002e42-0238-4576-bee1-d2d28a36e711
 
 *Wingman in 22 seconds: a draft answers a lead from the knowledge, its date, price and link checked green before Send. The leads are the fictional EventCo example.*
 
-> Status: phases 1 to 6 of 8 are done: real WhatsApp, the setup agent, the conversion path, an API for everything the dashboard does, and knowledge kept in a GitHub repo, where every change is a pull request ([Knowledge in a GitHub repo](#knowledge-in-a-github-repo)). Next are evals, metrics and learning from what converted ([Coming next](#coming-next)). Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
+> Status: phases 1 to 6 and 8 of 9 are done: real WhatsApp, the setup agent, the conversion path, an API for everything the dashboard does, knowledge kept in a GitHub repo, where every change is a pull request ([Knowledge in a GitHub repo](#knowledge-in-a-github-repo)), and one Wingman for several businesses ([Hosting Wingman for several businesses](#hosting-wingman-for-several-businesses)). Next are evals, metrics and learning from what converted ([Coming next](#coming-next)). Connect a number through Meta's Cloud API ([Connect WhatsApp](#connect-whatsapp)), or try everything first with the built-in simulator that plays the lead in your browser.
 
 | Simulator: you play the lead | Lead page: the conversation, the draft and your choices |
 |---|---|
@@ -136,7 +136,7 @@ On start, Wingman reads the branch's newest commit, checks it like `wingman chec
 
 To make a merge go live within seconds instead of at the next check, add a webhook to the repo (**Settings → Webhooks → Add webhook**): payload URL `PUBLIC_BASE_URL` + `/webhooks/github`, content type `application/json`, a long random secret (`openssl rand -hex 32`) that you also set as `KNOWLEDGE_WEBHOOK_SECRET`, and the events **Pushes** and **Pull requests**. Wingman checks each delivery's `X-Hub-Signature-256` and refuses (401) one that isn't signed with the secret. A push to the base branch only wakes the sync: the files are always read from GitHub's API, never taken from the delivery, and a burst of pushes runs one sync. Pushes to other branches, other repos and other events are acknowledged and ignored. The knowledge page shows the URL to use and the last signed delivery. Without the secret the route doesn't exist (404) and the regular check still syncs.
 
-While the knowledge follows a repo, the editor and **Restore** don't change what is live: they change the **draft**, a branch in the repo (`KNOWLEDGE_DRAFT_BRANCH`, `wingman/draft` by default). **Check & save** checks the live files with the draft's changes as a save would, and only if every file passes commits the file to the draft branch as `KNOWLEDGE_COMMIT_NAME` <`KNOWLEDGE_COMMIT_EMAIL`>; leads keep getting the live knowledge until the draft is published and merged. A file someone saved into the draft since you opened it is refused, as before; if GitHub fails or doesn't answer, nothing is recorded and the editor says so. The knowledge page's **Draft** panel shows the files the draft changes, their diffs against the live files, whether it passes the checks, and **Discard the draft**, which deletes the branch. When a new commit goes live on the base branch, the draft is rebased onto it: a file the new commit didn't touch is carried over, a file both changed marks the draft in conflict until you save it again (your version wins), and a draft the base now matches is removed. **Try the draft** (on the Draft panel, or `POST /api/knowledge/draft/try` with `{"lead_id": ...}` or `{"message": "..."}`) shows the reply Wingman would draft from the draft knowledge beside the one from the live knowledge, for a lead's conversation or a typed message, each with what it cites and whether it would need a person; nothing is sent or saved, and its two Claude calls are counted like any other (against the API key that asked, else Wingman itself; nothing with `DRAFTER=fake`). It is refused with no draft (`404 no_draft`) or one that doesn't pass the checks (`409 draft_failing`). **Publish as a pull request** (on the Draft panel, with a title you can change from "Knowledge: <changed files>", or `POST /api/knowledge/draft/publish`) syncs first, rebasing the draft if the base moved, then opens a pull request from the draft branch into the base branch, listing the changed files, the check result, the version and a link back to Wingman, with `KNOWLEDGE_PR_LABELS` as labels. It is refused with no draft, a draft that doesn't pass the checks, or one in conflict. Review, approve and merge it on GitHub: Wingman never merges. Until it merges or closes, the draft is frozen: the panel shows "Published as PR #n (open)" and the draft's diff, but saves and restores are refused (`409 published`), and Wingman never moves the PR's branch, not even when the base moves. Change it on GitHub (reviewers push to the branch, **Update branch** brings in the base), or discard the draft, which deletes the branch and so closes the PR. Publishing checks the draft again first, so one whose offerings from `offerings_url` stopped passing is refused (`409 draft_failing`), and one refused while the offerings API was down goes through once it answers again. Wingman follows the pull request on every sync (and at once on a `pull_request` webhook delivery): when it is merged, Wingman syncs the merge, clears the draft and sends `knowledge.published`; edits saved here after that start a new draft. A pull request closed without merging keeps the draft, editable again at once, to change, publish again (a new pull request) or discard; Wingman's next save rebuilds the branch from the draft, so commits pushed to the closed PR aren't kept. If GitHub doesn't answer when the pull request is opened, Wingman looks it up by branch on its next check instead of opening a second one. `GET /api/knowledge/draft` (with the draft's `pull`) and `DELETE /api/knowledge/draft` do the same as the panel over the API; `PUT /api/knowledge/files/{name}` and restores answer `draft: true`. Each change to the draft sends `knowledge.draft_changed`. Wingman's own changes each open a pull request of their own, apart from the draft, on a branch `wingman/<kind>-<yyyymmdd-hhmm>-<n>` with what changed, why and the check result: **Refresh** on the Templates page (`POST /api/knowledge/templates/refresh`, or `wingman templates refresh` without a folder argument), approving the setup agent's changes (one PR for the template purposes and sources, one for `path.yaml`, which is built on the first while that is open so merging it alone brings both), and Meta's decision on a template submitted from Wingman. Each is checked with the live files first, and a change that fails the checks opens nothing. While a kind's PR is open, the next change of that kind adds a commit to it rather than opening another, on top of any commit a reviewer pushed there (a branch that moved while Wingman wrote is never overwritten; the change is refused and can be run again); once that PR has merged, the next change goes live with it first and opens a new one. If other changes went live while it was open, the next change first brings its branch up to date with them, as GitHub's **Update branch** would (a merge made by GitHub, keeping the PR's changes, any commits pushed to it and every other file); if they conflict, the change is refused (`409 conflict`) until the PR is merged or closed on GitHub. A setup approval whose read brings in a merge that changed the files the proposal was made on is refused as out of date. Nothing goes live until the PR is merged on GitHub; then the sync takes it live, rebases the draft and sends `knowledge.published` with the PR's kind. The refresh and approval answers say which PR they opened (`pull` on the API), and the Knowledge page lists **Open changes from Wingman**. `GET /api/knowledge/pulls` lists every knowledge pull request Wingman opened, the published draft's too, newest first, each with its `kind` (`draft`, `templates_refresh`, `setup_templates`, `setup_path` or `template_submission`), `number`, `url`, `title`, `branch`, `state`, `head_commit`, `merge_commit`, `created_at` and `updated_at`: the open and opening ones, or with `state=all` the merged and closed ones too. It reads what Wingman last saw (the sync and the webhook keep it current) and asks GitHub nothing; without a repo it answers `{"repo": null, "pulls": []}`. If GitHub fails, nothing is recorded; if it doesn't answer, Wingman looks the PR up by branch on its next check. A setup run (on the Setup page or `wingman setup` without a folder argument) reads `templates.yaml` as it is instead of refreshing it first. A file edited by hand in the folder is replaced by the next commit. Leave `KNOWLEDGE_REPO` empty to keep using the folder alone.
+While the knowledge follows a repo, the editor and **Restore** don't change what is live: they change the **draft**, a branch in the repo (`KNOWLEDGE_DRAFT_BRANCH`, `wingman/draft` by default). **Check & save** checks the live files with the draft's changes as a save would, and only if every file passes commits the file to the draft branch as `KNOWLEDGE_COMMIT_NAME` <`KNOWLEDGE_COMMIT_EMAIL`>; leads keep getting the live knowledge until the draft is published and merged. A file someone saved into the draft since you opened it is refused, as before; if GitHub fails or doesn't answer, nothing is recorded and the editor says so. The knowledge page's **Draft** panel shows the files the draft changes, their diffs against the live files, whether it passes the checks, and **Discard the draft**, which deletes the branch. When a new commit goes live on the base branch, the draft is rebased onto it: a file the new commit didn't touch is carried over, a file both changed marks the draft in conflict until you save it again (your version wins), and a draft the base now matches is removed. **Try the draft** (on the Draft panel, or `POST /api/knowledge/draft/try` with `{"lead_id": ...}` or `{"message": "..."}`) shows the reply Wingman would draft from the draft knowledge beside the one from the live knowledge, for a lead's conversation or a typed message, each with what it cites and whether it would need a person; nothing is sent or saved, and its two Claude calls are counted like any other (against the API key that asked, else Wingman itself; nothing with `DRAFTER=fake`). It is refused with no draft (`404 no_draft`) or one that doesn't pass the checks (`409 draft_failing`). **Publish as a pull request** (on the Draft panel, with a title you can change from "Knowledge: <changed files>", or `POST /api/knowledge/draft/publish`) syncs first, rebasing the draft if the base moved, then opens a pull request from the draft branch into the base branch, listing the changed files, the check result, the version and a link back to Wingman, with `KNOWLEDGE_PR_LABELS` as labels. It is refused with no draft, a draft that doesn't pass the checks, or one in conflict. Review, approve and merge it on GitHub: Wingman never merges. Until it merges or closes, the draft is frozen: the panel shows "Published as PR #n (open)" and the draft's diff, but saves and restores are refused (`409 published`), and Wingman never moves the PR's branch, not even when the base moves. Change it on GitHub (reviewers push to the branch, **Update branch** brings in the base), or discard the draft, which deletes the branch and so closes the PR. Publishing checks the draft again first, so one whose offerings from `offerings_url` stopped passing is refused (`409 draft_failing`), and one refused while the offerings API was down goes through once it answers again. Wingman follows the pull request on every sync (and at once on a `pull_request` webhook delivery): when it is merged, Wingman syncs the merge, clears the draft and sends `knowledge.published`; edits saved here after that start a new draft. A pull request closed without merging keeps the draft, editable again at once, to change, publish again (a new pull request) or discard; Wingman's next save rebuilds the branch from the draft, so commits pushed to the closed PR aren't kept. If GitHub doesn't answer when the pull request is opened, Wingman looks it up by branch on its next check instead of opening a second one. `GET /api/knowledge/draft` (with the draft's `pull`) and `DELETE /api/knowledge/draft` do the same as the panel over the API; `PUT /api/knowledge/files/{name}` and restores answer `draft: true`. Each change to the draft sends `knowledge.draft_changed`. Wingman's own changes each open a pull request of their own, apart from the draft, on a branch `wingman/<kind>-<yyyymmdd-hhmm>-<n>` with what changed, why and the check result: **Refresh** on the Templates page (`POST /api/knowledge/templates/refresh`, or `wingman templates refresh` without a folder argument), approving the setup agent's changes (one PR for the template purposes and sources, one for `path.yaml`, which is built on the first while that is open so merging it alone brings both), and Meta's decision on a template submitted from Wingman. Each is checked with the live files first, and a change that fails the checks opens nothing. While a kind's PR is open, the next change of that kind adds a commit to it rather than opening another, on top of any commit a reviewer pushed there (a branch that moved while Wingman wrote is never overwritten; the change is refused and can be run again); once that PR has merged, the next change goes live with it first and opens a new one. If other changes went live while it was open, the next change first brings its branch up to date with them, as GitHub's **Update branch** would (a merge made by GitHub, keeping the PR's changes, any commits pushed to it and every other file); if they conflict, the change is refused (`409 conflict`) until the PR is merged or closed on GitHub. A setup approval whose read brings in a merge that changed the files the proposal was made on is refused as out of date. Nothing goes live until the PR is merged on GitHub; then the sync takes it live, rebases the draft and sends `knowledge.published` with the PR's kind. The refresh and approval answers say which PR they opened (`pull` on the API), and the Knowledge page lists **Open changes from Wingman**. `GET /api/knowledge/pulls` lists every knowledge pull request Wingman opened, the published draft's too, newest first, each with its `kind` (`draft`, `templates_refresh`, `setup_templates`, `setup_path` or `template_submission`), `number`, `url`, `title`, `branch`, `state`, `head_commit`, `merge_commit`, `created_at` and `updated_at`: the open and opening ones, or with `state=all` the merged and closed ones too. It reads what Wingman last saw (the sync and the webhook keep it current) and asks GitHub nothing; without a repo it answers `{"repo": null, "pulls": []}`. If GitHub fails, nothing is recorded; if it doesn't answer, Wingman looks the PR up by branch on its next check. A setup run (on the Setup page or `wingman setup` without a folder argument) reads `templates.yaml` as it is instead of refreshing it first. Changing a workspace's repo, base branch or folder in the repo drops its draft and stops following its open pull requests, but changes nothing on GitHub: merge or close those there first, as a new draft is refused while a pull request is still open from its branch. A file edited by hand in the folder is replaced by the next commit. Leave `KNOWLEDGE_REPO` empty to keep using the folder alone.
 
 ### Offerings from your own system
 
@@ -293,7 +293,7 @@ Meta's [WhatsApp Business Tools MCP](https://developers.facebook.com/docs/whatsa
    ```
 
    Set all four of token, phone number ID, app secret and verify token, or none: with only some of them `wingman serve` stops and says which are missing. The business account ID is what [templates](#whatsapp-templates) are read from; the token and the business account ID on their own read templates without connecting the number.
-6. **Point Meta's webhook at Wingman.** On *WhatsApp > Configuration*, set the callback URL to `PUBLIC_BASE_URL` + `/webhooks/whatsapp` (for example `https://wingman.example.com/webhooks/whatsapp`) and the verify token to the same value as `WHATSAPP_VERIFY_TOKEN`, then **Verify and save**. Under *Webhook fields*, subscribe to **messages**, and to **message_template_status_update** and **template_category_update** if you'll submit templates from Wingman.
+6. **Point Meta's webhook at Wingman.** On *WhatsApp > Configuration*, set the callback URL to `PUBLIC_BASE_URL` + `/webhooks/whatsapp` (for example `https://wingman.example.com/webhooks/whatsapp`) and the verify token to the same value as `WHATSAPP_VERIFY_TOKEN`, then **Verify and save**. Under *Webhook fields*, subscribe to **messages**, and to **message_template_status_update** and **template_category_update** if you'll submit templates from Wingman. (A Wingman that hosts several businesses gives each its own callback URL: see [workspaces](#workspaces-and-the-admin-api).)
 7. **Try it.** Send a message from a phone on your list to the test number. Within a few seconds the lead appears in Wingman with a draft; press **Send** and the reply reaches the phone, with ticks on the lead page as WhatsApp reports it delivered and read.
 
 **When nothing arrives:**
@@ -314,7 +314,7 @@ If your business already runs its own system in front of its WhatsApp number (it
 
 That's all. The system sets where replies and events go, with secrets it makes itself ([`PUT /api/integration`](#your-system-where-replies-and-events-go)), and sends its offerings whenever they change ([`PUT /api/offerings`](#offerings-from-your-own-system)). Nothing goes in Wingman's `.env` or `settings.yaml`, and nothing needs a restart. The Settings page then shows the relay and events as "set over the API" and the offerings as "sent by your system". The `.env` values and `offerings_url` described below are only for a system that can't make those calls.
 
-Everything the dashboard can do, your system can do through the API, except signing in, making and revoking keys, and the simulator (a test, `tests/web/test_api_parity.py`, keeps it that way). The API is grouped by area:
+Everything the dashboard can do, your system can do through the API, except signing in and the simulator; making and revoking keys is for the host's [admin API](#workspaces-and-the-admin-api) (a test, `tests/web/test_api_parity.py`, keeps it that way). The API is grouped by area:
 
 | Area | What it covers |
 |---|---|
@@ -328,6 +328,7 @@ Everything the dashboard can do, your system can do through the API, except sign
 | [Your system](#your-system-where-replies-and-events-go) | Where replies to your leads and events go, and the secrets that sign them (`/api/integration`) |
 | [Metrics](#metrics) | The Overview's numbers and the events still waiting or dead (`/api/metrics`, `/api/events`) |
 | [Events](#events-what-happens-in-wingman-posted-to-your-system) | What Wingman posts to your system when something happens |
+| [Admin](#workspaces-and-the-admin-api) | For whoever hosts Wingman, with its own key: making, changing and suspending workspaces, and what each spent on Claude (`/api/admin`) |
 
 The full description is the OpenAPI document at `/api/openapi.json` (it needs the key too). Errors are JSON, `{"error": {"code": "invalid_request", "message": "...", "problems": [...]}}`, with `401` for a missing, wrong or revoked key, `409` when a message id is already used for another lead, and `422` for an invalid body. The document groups the routes by these areas and has an example of every request and response.
 
@@ -339,7 +340,87 @@ On the Settings page, under *API keys*, give the key the name of the system that
 
 **Usage.** Every call made with a key is recorded against it: the method, the route's pattern (such as `/api/messages/{ref}/status`, never the raw path, so no phone number or id is kept), the status and how long it took, never anything from the body. The Settings page shows calls and errors per key per day for the last 30 days, and `GET /api/usage?from=2026-12-01&to=2026-12-23&key=3` gives the same (UTC days, both included; the last 30 days by default). Usage is kept for 90 days.
 
-**Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself.
+**Claude spend.** Every call Wingman makes to Claude is priced at Claude's list prices and recorded against the key that caused it: a draft counts against the key that passed in the message it answers (`POST /api/messages/inbound`), and an opening line, setup run or template draft asked for through the API against the key that asked. The rest (the dashboard, Cloud API and simulator leads, the CLI) is *Wingman itself*. The Settings page and `GET /api/usage` show, per key per day, the Claude calls, their cost in US dollars and their tokens next to the API calls, so you can bill each system for what it uses. Drafts from before this release were priced from their stored tokens and count as Wingman itself. `paid_by` splits the same calls by whose Anthropic key they were made with: the workspace's `own`, or the `host`'s (see [Claude keys and caps](#claude-keys-and-caps)).
+
+### Workspaces and the admin API
+
+A workspace is one business in a Wingman that hosts several: its own leads, settings and API keys. A new or upgraded Wingman has one, `default`, and needs nothing from this section. To set one up for a business, step by step, see [Hosting Wingman for several businesses](#hosting-wingman-for-several-businesses).
+
+**A key opens one workspace.** Nothing in a call says which workspace it is for: the key does. Lists and counts hold only that workspace's rows, and another workspace's id answers `404`, exactly like an id that doesn't exist. A key made on the Settings page opens the workspace the dashboard shows then; `WINGMAN_API_KEY` opens the default one.
+
+**What a workspace has of its own.** Its knowledge, its channels, its Claude key or a budget on the host's, and its background work (its leads' drafts, stage moves, automatic templates and events), all described below. Its system does with its key what the default workspace's does.
+
+**The dashboard is the host's.** One password opens it, for every workspace; the businesses themselves don't log in. It shows one workspace at a time:
+
+- **Switching:** once there is a second workspace, the header names the one shown, with its status, and its menu changes it. Every page then shows and changes that workspace only. The choice goes for every tab. A page still open on another workspace says so, keeps what you typed and offers to switch back; until then nothing can be sent or saved from it. The address of a lead of another workspace answers "not found", with a button to switch.
+- **A suspended workspace** can be looked at, not changed, until it is resumed.
+- **The Workspaces page** (`/workspaces`, linked at the bottom of Settings) lists them with their leads, spend this month on the host's Claude key and its cap, last activity, and whether their knowledge and channels are ready. There you make a workspace (its first key and webhook URL are shown this once; the admin API also gives the URL later), change its [own settings](#configuration), make and revoke its keys, and suspend or resume it. A stored secret shows only as a hint; leaving its box blank keeps it. The settings that belong to the whole server are listed there too, read-only: they are set in `.env`.
+
+**How background work is shared.** Each pass goes over every active workspace, with that workspace's own knowledge, channels and settings:
+
+- **Drafting:** the workspaces take turns, one lead at a time, so many waiting leads in one don't hold up another's. After 30 seconds a pass starts no more leads once each workspace has had one; the rest are still due and the next pass takes them, again in turns. With only one active workspace a pass has no such limit. Drafts are still written one after another, so a slow answer from Claude delays the next turn by that much.
+- **A workspace whose knowledge isn't ready** is skipped, with the reason in the log once, and tried again about once a minute; its leads stay due and nobody else's wait.
+- **Events, offerings and repos:** each workspace's events are sent on a thread of its own, and its `offerings_url` and repo are checked on threads of their own at the host's intervals, so a slow address delays only its own workspace.
+- **A suspended workspace** gets none of this. A lead picked just before is not drafted, a draft being written then is not sent, and its leads stay due and its events pending until it is resumed.
+- **Setup runs:** one at a time in each workspace.
+
+**Knowledge per workspace.** Each workspace has its own knowledge, offerings, versions, draft and pull requests:
+
+- **A folder:** `<KNOWLEDGE_ROOT>/<slug>` on the server (`./knowledge/workspaces/acme-events`), holding the same files as any [knowledge folder](#your-own-business). Put them there, check them with `uv run wingman check --workspace acme-events`, then call `POST /api/knowledge/reload` with the workspace's key. The default workspace keeps using `KNOWLEDGE_DIR`; `knowledge_dir` can't be set for another.
+- **Or a repo:** store `knowledge_repo` and `knowledge_github_token` in its settings (and `knowledge_webhook_secret` for the [webhook](#knowledge-in-a-github-repo), at the same `/webhooks/github` address); Wingman fills the folder from it. A repo belongs to one workspace: a second one that names it is refused. A delivery counts only for the workspace whose repo it names, and only when signed with that workspace's secret. Without the webhook, a merge is found by the regular check (`KNOWLEDGE_SYNC_SECONDS`), or at once with `POST /api/knowledge/reload`.
+- **Offerings:** sent with that workspace's key (`PUT /api/offerings`), or fetched from the `offerings_url` in its `settings.yaml` with its own `offerings_api_token`. Its last fetched copy is kept beside `OFFERINGS_SAVED_COPY`, as `offerings.<slug>.json`.
+
+While a workspace's knowledge doesn't load or doesn't pass its checks, the calls that need it answer `409` with the code `knowledge_not_ready` and what is wrong in `problems`; Wingman and the other workspaces keep running. Fix the files or the settings: Reload tries again at once, any other call after a few seconds. A change of a workspace's knowledge settings applies to its next call, without a restart.
+
+**Each workspace has its own channels**, from its own settings and never another's:
+
+- **WhatsApp:** its number is connected with its `whatsapp_*` settings, and Meta calls it on its own path: give Meta the `whatsapp_webhook_url` that the admin API shows for the workspace (`PUBLIC_BASE_URL` + `/webhooks/whatsapp/<token>`, a random token made with the workspace) and its own verify token. A delivery not signed with that workspace's app secret is `401`; one for a phone number that isn't the workspace's is refused with `403` and logged, never stored. `/webhooks/whatsapp` stays the default workspace's. So each number needs its own callback URL at Meta, for example from a Meta app of its own. A workspace without these settings has no WhatsApp channel.
+- **Relay and events:** its replies and events go to the addresses its own system sets with [`PUT /api/integration`](#your-system-where-replies-and-events-go), or its settings', signed with its own secrets. Without a relay address its replies are refused; without an events address its events aren't kept. An events address that is slow or down delays nobody else's events.
+- **Alerts:** they go to its own `ntfy_topic`; without one, to the `NTFY_TOPIC` in `.env`, with the workspace's name in the title.
+
+#### Claude keys and caps
+
+**Whose key.** A workspace with an `anthropic_api_key` in its settings is drafted for with that key: its drafts, opening lines, setup runs and template drafts all use it. One without uses the host's, the `ANTHROPIC_API_KEY` in `.env`. Its `wingman_model`, `wingman_effort` and `drafter` are its own too. Each call is recorded with who paid, `own` or `host`, never with the key. For the default workspace, the key in `.env` is the host's; one stored for it over the admin API is its own.
+
+**A monthly cap on the host's key.** Set `host_key_monthly_cap_usd` in a workspace's settings (`HOST_KEY_MONTHLY_CAP_USD` in `.env` for the default one; blank for no cap). It counts what the workspace spent on the host's key in the calendar month (UTC), at Claude's list prices. Once that is reached:
+
+- its drafts go to a person, with the reason "Claude budget for this month reached";
+- setup runs, template drafts, trying a knowledge draft and new opening lines answer `409` with the code `budget_reached`;
+- it gets one alert and one `workspace.budget_reached` event that month.
+
+A new month, a higher cap or a key of its own applies from the next call. A workspace on its own key is never capped. The cap is a soft stop, checked before each piece of work: a call's cost is known only once Claude has answered, so two drafts written at once just under the cap both go through, a setup run that has started finishes, and a call on a model without a list price counts as nothing. Leave a little room below what you really can't exceed.
+
+**An own key that Anthropic refuses** (`401`) is never replaced by the host's. The workspace gets an alert, its drafts go to a person until the key is changed, and `GET /api/settings` says since when in `claude.key_refused_at`, beside whose key is used, the cap and what is spent.
+
+**What to bill.** `GET /api/admin/usage?month=2026-12` lists every workspace's calls and spend in that month, on the host's key and on its own.
+
+**The admin API** is for whoever hosts Wingman. Set `WINGMAN_ADMIN_KEY` (`openssl rand -hex 32`) and send it as `Authorization: Bearer <key>`; unset, every route below answers `404`. It opens nothing but these routes, and a workspace's key gets `401` on them:
+
+```bash
+curl -X POST http://localhost:8000/api/admin/workspaces \
+  -H "Authorization: Bearer $WINGMAN_ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"slug": "acme-events", "name": "Acme Events", "settings": {"wingman_effort": "low"}}'
+```
+
+| Route | What it does |
+|---|---|
+| `POST /api/admin/workspaces` | Makes a workspace and its first key, named `operator`. The key's `secret` is in this answer only. `409 slug_taken` if the slug is used |
+| `GET /api/admin/workspaces`, `GET .../{slug}` | Every workspace; one with its status, stored settings (a secret only as a hint), keys, last activity and the `whatsapp_webhook_url` to give Meta |
+| `PUT .../{slug}/settings` | Changes the [workspace's settings](#configuration) given, by their `.env` names in lower case; `null` clears one. `422` with `problems` if they don't pass, and then nothing changes |
+| `POST .../{slug}/keys`, `DELETE .../{slug}/keys/{id}` | Makes another key (its secret shown once); revokes one at once |
+| `POST .../{slug}/suspend`, `POST .../{slug}/resume` | A suspended workspace's keys get `403` with the code `workspace_suspended`, and WhatsApp messages to its number are answered `200` and dropped, not stored; its background work stops and its events wait; its data is kept |
+| `GET /api/admin/usage?month=YYYY-MM` | What each workspace spent on Claude in the month (UTC; this one by default), on the host's key and on its own, with its cap |
+
+There is no deleting a workspace. Each change is kept in that workspace's settings history (`GET /api/settings/history`) and logged, and never sent to another workspace's events address.
+
+The same from the command line, on the server:
+
+```bash
+uv run wingman workspaces create acme-events "Acme Events" --settings settings.json
+uv run wingman workspaces list
+uv run wingman workspaces suspend acme-events
+uv run wingman workspaces resume acme-events
+```
 
 ### Your system: where replies and events go
 
@@ -352,9 +433,9 @@ curl -X PUT https://wingman.example.com/api/integration \
        "events": {"url": "https://your-system.example.com/wingman/events", "secret": "..."}}'
 ```
 
-Send both parts every time; each replaces the last, and `null` clears one. Each address must be `http://` or `https://` and each secret at least 32 characters (`openssl rand -hex 32`); anything else is `422` and changes nothing. Make the secrets in your system and keep them there: Wingman never shows one again. `GET /api/integration` says what applies now, without the secrets: `{"relay": {"send_url", "secret_set", "source"}, "events": {"url", "secret_set", "source"}, "updated_at"}`, where `source` is `api` (set here), `env` (from `.env`) or null (nothing set).
+Send both parts every time; each replaces the last, and `null` clears one. Each address must be `http://` or `https://` and each secret at least 32 characters (`openssl rand -hex 32`); anything else is `422` and changes nothing. Make the secrets in your system and keep them there: Wingman never shows one again. `GET /api/integration` says what applies now, without the secrets: `{"relay": {"send_url", "secret_set", "source"}, "events": {"url", "secret_set", "source"}, "updated_at"}`, where `source` is `api` (set here), `settings` (stored in the [workspace's settings](#configuration)), `env` (from `.env`) or null (nothing set).
 
-What your system sets here wins over `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/`EVENTS_SECRET` in `.env`; with a part set to `null`, `.env`'s values apply again. Those stay for running Wingman without a system that sets them. The Settings page shows each address and where it came from.
+Both routes are about the workspace whose key calls them. What your system sets here wins over `RELAY_SEND_URL`/`RELAY_SECRET` and `EVENTS_URL`/`EVENTS_SECRET` in `.env`, and over the same settings stored for the workspace; with a part set to `null`, those apply again. Those stay for running Wingman without a system that sets them. The Settings page shows each address and where it came from.
 
 ### Messages
 
@@ -574,9 +655,12 @@ Once your system sets an events address and secret with [`PUT /api/integration`]
 | `lead.insight` | Wingman notices something new about the lead, or a signal changes strength | `signal`: `type`, `strength` (`weak`, `clear`), `kind`, `objection` (the kind of an objection, kept for older systems), `quote` (the lead's own words), `message_id`; `previous` |
 | `knowledge.changed` | A new version of the knowledge went live: an editor or API save, a Reload, a restore, files changed while Wingman was down, new offerings at `offerings_url`, offerings your system sent (`PUT /api/offerings`) or forgot (`DELETE`), or a sync from the knowledge repo. `lead` is null | `version` (the knowledge version id drafts record), `files` (the files that changed; empty when only the offerings did), `how` (`save`, `reload`, `restore`, `start`, `refresh`, `sync`, `sent`) |
 | `knowledge.synced` | With `KNOWLEDGE_REPO` set, the knowledge was synced from a new commit on the repo's base branch (sent after `knowledge.changed` when files changed). `lead` is null | `commit` (the commit now live), `version` |
-| `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`), `target`, `before`, `after`, `by` (the key's name, or `dashboard`), `forced` |
+| `knowledge.draft_changed` | With `KNOWLEDGE_REPO` set, the knowledge draft changed: an edit or restore was saved into it, a new live commit rebased it or put it in conflict, or it was discarded. `lead` is null | `files` (the files the draft changes), `version` (null when it doesn't pass or was discarded), `checks` (`passed`, `failed`), `state` (`open`, `conflict`, `discarded`) |
+| `knowledge.published` | A pull request Wingman opened on the knowledge repo was merged and its knowledge is live. Sent once per pull request. `lead` is null | `pr` (its number), `url`, `kind`, `commit` (the merge commit), `version` |
+| `settings.changed` | A mode, the drafting choice or the reply wait changed, on the Settings page or through `/api/settings`, or a [workspace's own settings](#configuration) did. `lead` is null | `setting` (`category_mode`, `stage_mode`, `drafting`, `reply_wait`, `workspace`), `target`, `before`, `after` (for `workspace`, only the settings that changed, a secret as a hint), `by` (the key's name, or `dashboard`), `forced` |
 | `setup.proposal_ready` | A setup run finished (from the Setup page or `POST /api/setup/runs`). `lead` is null | `run_id`, `proposal_id` (null when it failed before proposing), `error`, `cost_usd` |
 | `template.status_changed` | Meta reviewed a submitted template draft, or changed its category; an approved one is in templates.yaml by then. `lead` is null | `draft_id`, `name`, `language`, `meta_id`, `status`, `reason`, `category`, `recategorised` |
+| `workspace.budget_reached` | The workspace has spent its [monthly cap](#claude-keys-and-caps) on the host's Claude key. Sent once a month. `lead` is null | `month` (`YYYY-MM`), `cap_usd`, `spent_usd` |
 
 Each is one JSON POST:
 
@@ -590,48 +674,139 @@ Each is one JSON POST:
 }
 ```
 
-with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. To check from your side, `GET /api/events?status=dead` (or `pending`; `limit`, and `cursor` from `next_cursor`) lists them with their attempts and the last error (a status code or an error type), and `POST /api/events/{id}/retry` sends a dead one again, with a fresh 24 hours: it goes before the lead's later waiting events, so those still arrive after it (events of the lead already delivered while it was dead stay delivered). A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
+with the headers `X-Wingman-Event`, `X-Wingman-Event-Id`, `X-Wingman-Timestamp` and `X-Wingman-Signature-256`, signed exactly like replies to the relay (check it the same way, with `EVENTS_SECRET`). Answer 2xx to accept. Anything else, or no answer, is tried again after 1, 5 and 15 minutes, then hourly; after 24 hours the event is marked dead and listed on the Settings page. To check from your side, `GET /api/events?status=dead` (or `pending`; `limit`, and `cursor` from `next_cursor`) lists them with their attempts and the last error (a status code or an error type), and `POST /api/events/{id}/retry` sends a dead one again, with a fresh 24 hours: it goes before the lead's later waiting events, so those still arrive after it (events of the lead already delivered while it was dead stay delivered). A lead's events arrive in order: a later one waits until the earlier one is delivered. An event can arrive twice (for example when your answer was lost), so de-duplicate on `id`. Each workspace's events go to its own address only: a workspace that has none writes no `knowledge.*` or `settings.changed` event, and nobody else hears of its changes. A suspended workspace's wait until it is resumed. The event is written in the same transaction as the change, so a change that was rolled back sends nothing. The OpenAPI document at `/api/openapi.json` lists the events under `webhooks`.
+
+## Hosting Wingman for several businesses
+
+One Wingman can serve many businesses. Each is a **workspace**, with its own leads, knowledge, WhatsApp number, relay, events and API keys, and never sees another's. You, the host, run the server, hold the dashboard's password and the admin key, and make the workspaces; each business works from its own system, over the API, with a key that opens only its workspace. This section is the steps in order; [Workspaces and the admin API](#workspaces-and-the-admin-api) has the details. Your own business, if you have one here, stays the `default` workspace, set in `.env` as before.
+
+**1. Prepare the server, once.** Run it at a public HTTPS address, set these in `.env` and restart:
+
+```
+PUBLIC_BASE_URL=https://wingman.example.com   # the webhook URLs you hand out start with it
+WINGMAN_ADMIN_KEY=...      # openssl rand -hex 32: your key to the admin API
+WINGMAN_SECRETS_KEY=...    # openssl rand -base64 32: encrypts the businesses' tokens and secrets
+ANTHROPIC_API_KEY=...      # your Claude key, for businesses without one of their own
+```
+
+Keep a copy of `WINGMAN_SECRETS_KEY` apart from the database: without it the stored secrets are lost and Wingman won't start. Give nobody the admin key: it opens every workspace's administration.
+
+**2. Make a workspace.** On the dashboard, **Settings → Workspaces**; or with the admin API (or `wingman workspaces create`):
+
+```bash
+curl -X POST https://wingman.example.com/api/admin/workspaces \
+  -H "Authorization: Bearer $WINGMAN_ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"slug": "acme-events", "name": "Acme Events", "settings": {"host_key_monthly_cap_usd": 20}}'
+```
+
+The slug can't be changed later. The answer has the workspace's first API key (`key.secret`, shown only this once) and its `whatsapp_webhook_url`.
+
+**3. Give the business** three things:
+
+- Wingman's address, `https://wingman.example.com`;
+- its API key, by a safe way: it is a password to all its leads. Its developers start at [Use Wingman from your own system](#use-wingman-from-your-own-system);
+- its webhook URL, `https://wingman.example.com/webhooks/whatsapp/<token>`, if Wingman is to answer on the business's own WhatsApp number. A business whose own system receives and sends its messages doesn't need it.
+
+**4. Get back from the business** what its workspace needs. Only the knowledge is always needed:
+
+| What | How it gets into Wingman |
+|---|---|
+| **Its knowledge:** the files in [Your own business](#your-own-business), in a GitHub repo | Store `knowledge_repo` and `knowledge_github_token` (a token for that repo alone), and `knowledge_branch` and `knowledge_path` if they aren't `master` and `knowledge`. For merges to go live in seconds, also a `knowledge_webhook_secret`, which the business puts in [the repo's webhook](#knowledge-in-a-github-repo) |
+| **or the files themselves**, with no repo | Put them in its folder on the server (below) |
+| **Relay and events:** the URLs its system receives replies and events at, with a secret of at least 32 characters for each | Its system sets them itself with its key, [`PUT /api/integration`](#your-system-where-replies-and-events-go), and you do nothing. If it can't, store `relay_send_url` and `relay_secret`, `events_url` and `events_secret` |
+| **Offerings**, if its system keeps them | Its system sends them with its key, [`PUT /api/offerings`](#offerings-from-your-own-system) |
+| **WhatsApp**, to answer on its own number: steps 1 to 4 of [Connect WhatsApp](#connect-whatsapp), done in its own Meta account | Store `whatsapp_access_token`, `whatsapp_phone_number_id`, `whatsapp_app_secret` and `whatsapp_verify_token` (any long random value), and `whatsapp_business_account_id` for its templates. **Then** the business does step 6, with its own webhook URL and that verify token: the URL answers `404` until the four are stored |
+| **Claude:** a key of its own, or yours | Its own: store `anthropic_api_key`; it pays Anthropic itself. Yours: store nothing, and set `host_key_monthly_cap_usd`, the most it may spend on your key in a month (without one there is no limit). See [Claude keys and caps](#claude-keys-and-caps) |
+| **Alerts:** an [ntfy](https://ntfy.sh) topic of its own | Store `ntfy_topic`. Without one, its alerts come to yours (with `NTFY_URL` and `NTFY_TOPIC` set), with its name in the title |
+
+Store settings on the workspace's page of the dashboard, or with the admin API. They apply without a restart; with secrets in a file, they stay out of your shell's history:
+
+```bash
+# acme.json: {"settings": {"knowledge_repo": "acme/wingman-knowledge", "knowledge_github_token": "..."}}
+curl -X PUT https://wingman.example.com/api/admin/workspaces/acme-events/settings \
+  -H "Authorization: Bearer $WINGMAN_ADMIN_KEY" -H "Content-Type: application/json" -d @acme.json
+```
+
+Without a repo, the files go in `<KNOWLEDGE_ROOT>/<slug>`: `./knowledge/workspaces/acme-events`, or with Docker, inside the app's volume:
+
+```bash
+docker compose exec app mkdir -p /data/knowledge/acme-events
+tar -C ./acme-events -cf - . | docker compose exec -T app tar -xf - -C /data/knowledge/acme-events
+```
+
+**5. Check that it works**, with the business's key:
+
+```bash
+curl -X POST https://wingman.example.com/api/knowledge/reload -H "Authorization: Bearer $ACME_KEY"
+curl https://wingman.example.com/api/settings -H "Authorization: Bearer $ACME_KEY"
+curl https://wingman.example.com/api/integration -H "Authorization: Bearer $ACME_KEY"
+```
+
+The first loads the knowledge, or answers `409 knowledge_not_ready` or `422 invalid_knowledge` with each problem to fix. The second says whether WhatsApp is connected and whose Claude key is used, the third where replies and events go. Then have a test lead write, through the business's system ([Messages](#messages)) or to its number: about half a minute later `GET /api/drafts` has a draft, and `POST /api/drafts/{id}/send` sends it through the business's relay or number. The same lead is on your dashboard once you switch to the workspace.
+
+**6. From then on:**
+
+- **Bill:** `GET /api/admin/usage?month=2026-12` says what each business spent on your Claude key and on its own. At its cap a business gets a `workspace.budget_reached` event, and its drafts wait for a person until next month or a higher cap.
+- **Replace a key:** make another (`POST /api/admin/workspaces/acme-events/keys` with `{"name": "operator 2"}`), give it to the business, then revoke the old one.
+- **Pause a business:** suspend it. Its key is refused and its background work stops; its data is kept, and resuming goes on where it stopped. WhatsApp messages that arrive meanwhile are not kept.
+- **Back up** the database, the knowledge folders (`KNOWLEDGE_ROOT`) of businesses without a repo, and `WINGMAN_SECRETS_KEY`.
 
 ## Configuration
 
-All settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
+Settings come from `.env` (or the environment). [`.env.example`](.env.example) lists them with comments.
+
+They are of two kinds. **The host's settings** are for the whole Wingman process and are only ever read from `.env`:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | | Claude API key. Not needed with `DRAFTER=fake`. |
 | `DASHBOARD_PASSWORD` | *required* | Password for the dashboard. |
 | `SESSION_SECRET` | *required* | Signs the login cookie. Any long random string. |
 | `DATABASE_URL` | `sqlite:///./data/wingman.db` | SQLite or Postgres (`postgresql+psycopg://...`). `docker compose` sets its own Postgres address. |
-| `KNOWLEDGE_DIR` | `./examples/eventco` | The knowledge folder. `docker compose` mounts it into the app, writable, so the dashboard can save edits. |
+| `NTFY_URL` | | An [ntfy](https://ntfy.sh) server (`https://ntfy.sh`, or your own) for push notifications; also needs a topic (`NTFY_TOPIC`, below). |
+| `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
+| `WINGMAN_API_KEY` | | An API key for your own system (at least 32 characters), kept as the key "from .env". Prefer keys made on the Settings page; see [Use Wingman from your own system](#use-wingman-from-your-own-system). |
+| `WINGMAN_ADMIN_KEY` | | The host's key to the [admin API](#workspaces-and-the-admin-api) (at least 32 characters, and not the same as `WINGMAN_API_KEY`). Unset, there is no admin API. |
+| `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
+| `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
+| `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing, in every active [workspace](#workspaces-and-the-admin-api). |
+| `OFFERINGS_REFRESH_SECONDS` | `300` | How often offerings from `offerings_url` are fetched again. |
+| `KNOWLEDGE_SYNC_SECONDS` | `300` | How often the base branch is checked for a new commit. |
+| `WINGMAN_SECRETS_KEY` | | Encrypts the secrets workspaces store in the database: `openssl rand -base64 32`. Needed once one is stored (below). |
+| `WHATSAPP_GRAPH_VERSION` | `v23.0` | Graph API version for every call. |
+| `OFFERINGS_SAVED_COPY` | `./data/offerings.json` (`/data/offerings.json` in Docker) | Where the last accepted offerings are kept, for a start while the API is down. Another workspace's are beside it, as `offerings.<slug>.json`. |
+| `KNOWLEDGE_ROOT` | `./knowledge/workspaces` (`/data/knowledge` in Docker) | Holds the knowledge folder of each workspace but the default, named after its slug; see [Workspaces](#workspaces-and-the-admin-api). |
+
+**A workspace's settings** belong to one business. Those in `.env` are the default workspace's (the only one a new or upgraded Wingman has):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | | Claude API key. Not needed with `DRAFTER=fake`. The one in `.env` is the host's, used for every workspace that stores none of its own; see [Claude keys and caps](#claude-keys-and-caps). |
+| `HOST_KEY_MONTHLY_CAP_USD` | | The most the workspace may spend on the host's Claude key in a calendar month (UTC), in US dollars at list price. Blank: no cap. Doesn't apply to a key of its own. |
+| `KNOWLEDGE_DIR` | `./examples/eventco` | The default workspace's knowledge folder. `docker compose` mounts it into the app, writable, so the dashboard can save edits. |
 | `WINGMAN_MODEL` | cheapest: `claude-haiku-5-5` | Starting Claude model for drafts: `claude-haiku-5-5`, `claude-sonnet-5-5` or `claude-opus-5-5`. A model chosen on the Settings page is stored in the database and takes over. |
 | `WINGMAN_EFFORT` | `medium` | Starting effort: `low`, `medium` or `high`. Also changeable on the Settings page. |
 | `DRAFTER` | `claude` | `claude`, or `fake` to run without an API key. |
-| `NTFY_URL`, `NTFY_TOPIC` | | Optional [ntfy](https://ntfy.sh) push notification when a draft needs you. |
-| `PUBLIC_BASE_URL` | `http://localhost:8000` | Where the dashboard is reachable; used in notification links. |
-| `WINGMAN_API_KEY` | | An API key for your own system (at least 32 characters), kept as the key "from .env". Prefer keys made on the Settings page; see [Use Wingman from your own system](#use-wingman-from-your-own-system). |
+| `NTFY_TOPIC` | | The topic a push notification goes to when a draft needs you. The one in `.env` also gets the alerts of other workspaces that have none, with the workspace's name in the title. Anyone who knows it can read them, so it is kept as a secret. |
 | `RELAY_SEND_URL`, `RELAY_SECRET` | | Where replies to leads your own system passed in are handed for delivery, and the secret (at least 32 characters) that signs each one. Both, or neither. Only if no system sets them over the API: values set with `PUT /api/integration` win over these. |
 | `EVENTS_URL`, `EVENTS_SECRET` | | Where events (messages, drafts, stages, outcomes, conversions, interest and insights; see [Events](#events-what-happens-in-wingman-posted-to-your-system)) are posted for your own system, and the secret (at least 32 characters) that signs each one. Both, or neither. Only if no system sets them over the API: values set with `PUT /api/integration` win over these. |
-| `EVENTS_INTERVAL_SECONDS` | `5.0` | Seconds between passes that post waiting events. |
-| `SIMULATOR_ENABLED` | `true` | Turns the built-in lead simulator on or off. |
-| `WORKER_INTERVAL_SECONDS` | `2.0` | Seconds between background passes that draft replies to leads who have finished typing. |
 | `AUTO_READY_MIN_DECIDED` | `20` | A category is offered for automatic sending once you have decided at least this many of its drafts... |
 | `AUTO_READY_MIN_UNEDITED_RATE` | `0.9` | ...and sent at least this share of them unedited. |
 | `OFFERINGS_API_TOKEN` | | Sent as a bearer token when `settings.yaml` sets `offerings_url`. Only if no system sends the offerings over the API (`PUT /api/offerings`). |
-| `OFFERINGS_REFRESH_SECONDS` | `300` | How often offerings from `offerings_url` are fetched again. |
 | `KNOWLEDGE_REPO` | | A GitHub repo (`owner/name`) the knowledge follows; see [Knowledge in a GitHub repo](#knowledge-in-a-github-repo). Unset: the folder is the knowledge. |
 | `KNOWLEDGE_BRANCH` | `master` | The repo's base branch: what is live. |
 | `KNOWLEDGE_PATH` | `knowledge` | The folder in the repo that holds the knowledge files (empty for the repo's root). |
 | `KNOWLEDGE_GITHUB_TOKEN` | | A fine-grained GitHub token for that one repo (Contents: Read and write; Pull requests: Read and write), required with `KNOWLEDGE_REPO`. Never shown or logged. |
-| `KNOWLEDGE_SYNC_SECONDS` | `300` | How often the base branch is checked for a new commit. |
 | `KNOWLEDGE_DRAFT_BRANCH` | `wingman/draft` | The branch the editor's and API's changes are committed to until published. Must differ from `KNOWLEDGE_BRANCH`. |
 | `KNOWLEDGE_COMMIT_NAME` | `Wingman` | The author name of Wingman's draft commits. |
 | `KNOWLEDGE_COMMIT_EMAIL` | `wingman@users.noreply.github.com` | The author email of Wingman's draft commits. |
 | `KNOWLEDGE_PR_LABELS` | | Labels for the pull requests Wingman opens on the knowledge repo, comma-separated. |
 | `KNOWLEDGE_WEBHOOK_SECRET` | | The secret (at least 32 characters) of the repo's GitHub webhook, so a push to the base branch syncs at once. The webhook URL is `PUBLIC_BASE_URL` + `/webhooks/github`. |
-| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`. |
+| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | | Connect a number through Meta's WhatsApp Cloud API: all four, or none for the simulator only. Meta's webhook URL is `PUBLIC_BASE_URL` + `/webhooks/whatsapp`; [another workspace's](#workspaces-and-the-admin-api) has a token after it. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | | The WhatsApp Business Account that holds the number and its templates. With `WHATSAPP_ACCESS_TOKEN` alone (no number connected), it lets Wingman read your templates. |
-| `WHATSAPP_GRAPH_VERSION` | `v23.0` | Graph API version for every call. |
-| `OFFERINGS_SAVED_COPY` | `./data/offerings.json` (`/data/offerings.json` in Docker) | Where the last accepted offerings are kept, for a start while the API is down. |
+
+A workspace's settings can also be stored in the database, one set per workspace, through the [admin API](#workspaces-and-the-admin-api). For the default workspace a stored value wins over `.env`, and `.env` applies wherever nothing is stored, so an existing deployment changes nothing. Any other workspace has only what is stored for it: it never gets a value, a token or a folder from `.env` (without a Claude key of its own, its calls are made on the host's, but it is never shown it). They are checked by the same rules as `.env` (both or neither for the relay and the events, secrets of at least 32 characters) as a whole, and a change that doesn't pass writes nothing. Each change is kept in the settings history and sent as `settings.changed`. It applies without a restart. If the default workspace's new knowledge settings lead to knowledge that doesn't load or pass its checks, the version that was live stays and the log says why.
+
+Stored secrets (tokens, secrets, the Claude key and the ntfy topic) are encrypted with `WINGMAN_SECRETS_KEY` and never shown again, only a hint such as their last four characters. Without the key none can be stored, and once one is, Wingman refuses to start without the key it was stored with. Keep a copy of it apart from the database: a lost key can't be recovered, and changing it isn't supported yet (the secrets would have to be set again). `wingman check` without `--workspace`, and `wingman templates refresh` with a folder argument (or without `DASHBOARD_PASSWORD` and `SESSION_SECRET` set), read only `.env`.
 
 ## How it works
 
@@ -651,7 +826,8 @@ The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-16-wing
 5. ~~**APIs for outside systems:** everything the dashboard does, through the API (one lead's details and its offering, call briefs, template proposals, knowledge, the setup agent and template drafts, settings and numbers), with an API key per system and a record of each key's calls and Claude spend.~~ Done (see [Use Wingman from your own system](#use-wingman-from-your-own-system)).
 6. ~~**Knowledge in a GitHub repo:** the knowledge folder follows a repo's base branch; a dashboard edit is a draft you can try against a lead, **Publish** opens a pull request, and a merge goes live. Wingman's own changes (templates refresh, the setup agent) open pull requests of their own.~~ Done (see [Knowledge in a GitHub repo](#knowledge-in-a-github-repo)).
 7. **Evals, metrics and learning** from what converted.
-8. **MCP server**, so you can ask Claude "who's warm today?", built on the same API.
+8. ~~**Workspaces:** one Wingman for many businesses, each with its own leads, knowledge, WhatsApp number, relay and events, and API keys, created through a host admin API or the dashboard; each uses its own Claude key or the host's, with a monthly cap.~~ Done (see [Hosting Wingman for several businesses](#hosting-wingman-for-several-businesses)).
+9. **MCP server**, so you can ask Claude "who's warm today?", built on the same API.
 
 Wingman uses the official WhatsApp Cloud API. It is not affiliated with or endorsed by WhatsApp or Meta.
 

@@ -44,7 +44,7 @@
       <div class="card-actions">
         <a href="{{ here }}?draft=dismiss" class="card-button" hx-boost="true">Dismiss</a>
         <a href="{{ here }}?draft=edit" class="card-button card-edit" hx-boost="true">Edit</a>
-        <form method="post" action="/drafts/{{ draft.id }}/send">
+        <form method="post" action="/drafts/{{ draft.id }}/send">{{ workspace_field(request) }}
           {% if draft.buttons %}{{ without_buttons("card-without") }}{% endif %}
           <button type="submit" class="button card-send">Send</button>
         </form>
@@ -78,7 +78,7 @@
     {% if error %}<p class="banner banner-error" role="alert">{{ error }}</p>{% endif %}
     {% if lead.window_open %}
     {% if lead.draft_view == "edit" %}
-    <form method="post" action="/drafts/{{ draft.id }}/send" class="composer composer-edit">
+    <form method="post" action="/drafts/{{ draft.id }}/send" class="composer composer-edit">{{ workspace_field(request) }}
       <p class="composer-mode">Editing Wingman's draft. <a href="{{ here }}" hx-boost="true">Cancel</a></p>
       <label for="final_text" class="visually-hidden">Reply to {{ lead.name }}</label>
       {% if draft.buttons %}
@@ -86,7 +86,7 @@
       {% endif %}
       <textarea id="final_text" name="final_text" rows="1" required{% if lead.composer_text is not none %} data-edited{% endif %}>{{ draft.reply if lead.composer_text is none else lead.composer_text }}</textarea>
     {% else %}
-    <form method="post" action="/leads/{{ lead.lead_id }}/reply" class="composer">
+    <form method="post" action="/leads/{{ lead.lead_id }}/reply" class="composer">{{ workspace_field(request) }}
       <label for="text" class="visually-hidden">Reply to {{ lead.name }}</label>
       <textarea id="text" name="text" rows="1" required{% if lead.composer_text %} data-edited{% endif %} placeholder="{% if lead.draft_view == 'card' %}Write your own reply{% else %}Write your reply{% endif %}">{{ lead.composer_text or "" }}</textarea>
     {% endif %}
